@@ -28,7 +28,7 @@ python3 scripts/cinematic_frame.py input.jpg -o out.jpg --format univisium --rec
 python3 scripts/cinematic_frame.py input.jpg -o canvas.png --mode outpaint-canvas --format xpan
 ```
 
-扩图模式同时产出 `canvas_mask.png`（白区待生成）与 `canvas_prompt.txt`，提示词模板见 `references/prompt-templates.md`，风格实测数据见 `references/style-dna.md`。
+扩图模式同时产出 `canvas_mask.png`（白区待生成）与 `canvas_prompt.txt`，提示词模板见 `references/prompt-templates.md`，风格实测数据见 `references/style-dna.md、references/scene-grading.md（73 张理光参考图场景调色逻辑）`。
 
 ## 铁律
 

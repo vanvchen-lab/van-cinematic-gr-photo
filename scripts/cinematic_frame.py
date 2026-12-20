@@ -22,6 +22,11 @@ RECIPES = {
     "positive": dict(ev=-0.55, sat=1.18, s=0.42, teal=0.55, warm=0.55, grain=0.45),
     "negative": dict(ev=-0.35, sat=0.92, s=0.30, teal=0.40, warm=0.45, grain=0.50),
     "bleach":   dict(ev=-0.65, sat=0.68, s=0.58, teal=0.35, warm=0.30, grain=0.65),
+    # 2026-12-20 73张理光参考图蒸馏新增场景配方（见 references/scene-grading.md）
+    "golden":   dict(ev=-0.50, sat=1.14, s=0.44, teal=0.42, warm=0.85, grain=0.45),
+    "bluehour": dict(ev=-0.40, sat=1.05, s=0.38, teal=0.80, warm=0.45, grain=0.50),
+    "neon":     dict(ev=-0.70, sat=1.16, s=0.60, teal=0.55, warm=0.75, grain=0.70),
+    "portrait": dict(ev=-0.32, sat=0.95, s=0.26, teal=0.25, warm=0.55, grain=0.45),
 }
 
 def strip_bars(im, thresh=22):
