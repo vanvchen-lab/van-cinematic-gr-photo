@@ -7,7 +7,10 @@ Deterministic grade + letterbox measured from van's 20 reference photos:
 Outpaint mode writes a canvas + mask (white = generate) + prompt file.
 Requires Pillow + numpy.
 """
-import argparse, sys
+
+import tempfile, hashlib
+from contextlib import contextmanager
+import argparse, json, math, os, sys
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
@@ -19,250 +22,523 @@ FORMATS = {
 }
 RECIPES = {
     # exposure EV, saturation, contrast S strength, shadow teal, highlight warm, grain
-    "positive": dict(ev=-0.79, sat=1.17, s=0.65, teal=0.84, warm=0.77, grain=0.43, mid=0.15, halation=0.35),
-    "negative": dict(ev=-0.52, sat=0.82, s=0.40, teal=0.28, warm=0.85, grain=0.48, mid=0.45, halation=0.25),
-    "bleach": dict(ev=-1.04, sat=0.66, s=0.99, teal=0.54, warm=0.78, grain=0.59, mid=0.0, halation=0.8),
-    "golden": dict(ev=-0.69, sat=1.09, s=0.62, teal=0.70, warm=1.23, grain=0.43, mid=0.5, halation=0.6),
-    "bluehour": dict(ev=-0.55, sat=1.01, s=0.54, teal=1.13, warm=0.76, grain=0.48, mid=0.1, halation=0.5),
-    "neon": dict(ev=-0.69, sat=1.11, s=0.70, teal=0.98, warm=0.93, grain=0.61, mid=0.2, halation=1.0),
-    "portrait": dict(ev=-0.42, sat=0.95, s=0.38, teal=0.44, warm=0.74, grain=0.39, mid=0.4, halation=0.3),
-    "alpine": dict(ev=-0.48, sat=1.03, s=0.47, teal=0.48, warm=0.65, grain=0.41, mid=0.2, halation=0.25),
-    "window": dict(ev=-0.72, sat=0.87, s=0.73, teal=0.37, warm=0.57, grain=0.46, mid=0.1, halation=0.3),
+    "positive": dict(
+        ev=-0.79,
+        sat=1.17,
+        s=0.65,
+        teal=0.84,
+        warm=0.77,
+        grain=0.43,
+        mid=0.15,
+        halation=0.35,
+    ),
+    "negative": dict(
+        ev=-0.52,
+        sat=0.82,
+        s=0.40,
+        teal=0.28,
+        warm=0.85,
+        grain=0.48,
+        mid=0.45,
+        halation=0.25,
+    ),
+    "bleach": dict(
+        ev=-1.04,
+        sat=0.66,
+        s=0.99,
+        teal=0.54,
+        warm=0.78,
+        grain=0.59,
+        mid=0.0,
+        halation=0.8,
+    ),
+    "golden": dict(
+        ev=-0.69,
+        sat=1.09,
+        s=0.62,
+        teal=0.70,
+        warm=1.23,
+        grain=0.43,
+        mid=0.5,
+        halation=0.6,
+    ),
+    "bluehour": dict(
+        ev=-0.55,
+        sat=1.01,
+        s=0.54,
+        teal=1.13,
+        warm=0.76,
+        grain=0.48,
+        mid=0.1,
+        halation=0.5,
+    ),
+    "neon": dict(
+        ev=-0.69,
+        sat=1.11,
+        s=0.70,
+        teal=0.98,
+        warm=0.93,
+        grain=0.61,
+        mid=0.2,
+        halation=1.0,
+    ),
+    "portrait": dict(
+        ev=-0.42,
+        sat=0.95,
+        s=0.38,
+        teal=0.44,
+        warm=0.74,
+        grain=0.39,
+        mid=0.4,
+        halation=0.3,
+    ),
+    "alpine": dict(
+        ev=-0.48,
+        sat=1.03,
+        s=0.47,
+        teal=0.48,
+        warm=0.65,
+        grain=0.41,
+        mid=0.2,
+        halation=0.25,
+    ),
+    "window": dict(
+        ev=-0.72,
+        sat=0.87,
+        s=0.73,
+        teal=0.37,
+        warm=0.57,
+        grain=0.46,
+        mid=0.1,
+        halation=0.3,
+    ),
     # GR in-camera family added 2026-12-20: monochrome x2, cross process,
     # retro, direct-flash. tk = tone key (highlight/shadow pivot shift).
-    "mono": dict(ev=-0.35, sat=0.0, s=0.55, teal=0.0, warm=0.0, grain=0.55, mid=0.0, halation=0.2, tk=0.0),
-    "hardmono": dict(ev=-0.75, sat=0.0, s=1.05, teal=0.0, warm=0.0, grain=0.65, mid=0.0, halation=0.35, tk=-0.06),
-    "cross": dict(ev=-0.45, sat=1.05, s=0.75, teal=0.9, warm=0.35, grain=0.5, mid=0.0, halation=0.4, tk=0.03),
-    "retro": dict(ev=-0.25, sat=0.72, s=0.32, teal=0.25, warm=0.95, grain=0.6, mid=0.55, halation=0.3, tk=0.08),
-    "flash": dict(ev=-0.55, sat=1.02, s=0.7, teal=0.45, warm=0.6, grain=0.45, mid=0.15, halation=0.7, tk=-0.04),
+    "mono": dict(
+        ev=-0.35,
+        sat=0.0,
+        s=0.55,
+        teal=0.0,
+        warm=0.0,
+        grain=0.55,
+        mid=0.0,
+        halation=0.2,
+        tk=0.0,
+    ),
+    "hardmono": dict(
+        ev=-0.75,
+        sat=0.0,
+        s=1.05,
+        teal=0.0,
+        warm=0.0,
+        grain=0.65,
+        mid=0.0,
+        halation=0.35,
+        tk=-0.06,
+    ),
+    "cross": dict(
+        ev=-0.45,
+        sat=1.05,
+        s=0.75,
+        teal=0.9,
+        warm=0.35,
+        grain=0.5,
+        mid=0.0,
+        halation=0.4,
+        tk=0.03,
+    ),
+    "retro": dict(
+        ev=-0.25,
+        sat=0.72,
+        s=0.32,
+        teal=0.25,
+        warm=0.95,
+        grain=0.6,
+        mid=0.55,
+        halation=0.3,
+        tk=0.08,
+    ),
+    "flash": dict(
+        ev=-0.55,
+        sat=1.02,
+        s=0.7,
+        teal=0.45,
+        warm=0.6,
+        grain=0.45,
+        mid=0.15,
+        halation=0.7,
+        tk=-0.04,
+    ),
 }
+
 
 def strip_bars(im, thresh=22):
     a = np.asarray(im).max(axis=2)
-    dark = a <= thresh
-    rows = np.where(dark.mean(axis=1) < 0.98)[0]
-    cols = np.where(dark.mean(axis=0) < 0.98)[0]
-    if len(rows) == 0 or len(cols) == 0:
-        return im
-    return im.crop((int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1))
+
+    # Require flat, paired margins with a visible transition on both sides.
+    def margins(lines):
+        flat = (lines.max(1) <= thresh) & (lines.std(1) < 2)
+        active = np.flatnonzero(~flat)
+        if not active.size:
+            return 0, len(lines)
+        lo, hi = int(active[0]), int(active[-1]) + 1
+        if min(lo, len(lines) - hi) < 2 or abs(lo + hi - len(lines)) > max(
+            3, lo * 0.15
+        ):
+            return 0, len(lines)
+        if (
+            min(lines[lo].mean(), lines[hi - 1].mean())
+            < max(lines[0].mean(), lines[-1].mean()) + 5
+        ):
+            return 0, len(lines)
+        return lo, hi
+
+    y, b = margins(a)
+    x, r = margins(a[y:b].T)
+    return im.crop((x, y, r, b))
+
 
 def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
     w, h = im.size
+    # Outpaint canvases are built at round(H*ratio); never shave a row/col off.
+    if w == round(h * ratio) or h == round(w / ratio):
+        return im
     cur = w / h
     if cur > ratio:
-        nw = int(h * ratio); x = int((w - nw) * focal_x)
+        nw = int(h * ratio)
+        x = int((w - nw) * focal_x)
         return im.crop((x, 0, x + nw, h))
-    nh = int(w / ratio); y = int((h - nh) * focal_y)
+    nh = max(1, int(w / ratio))
+    y = int((h - nh) * focal_y)
     return im.crop((0, y, w, y + nh))
 
-def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spatial=True, hdf=0.0, drc=0.0, clarity=0.0):
+
+def grade(
+    im,
+    recipe,
+    strength=1.0,
+    grain_scale=1.0,
+    seed=7,
+    vignette=1.0,
+    spatial=True,
+    hdf=0.0,
+    drc=0.0,
+    clarity=0.0,
+):
     r = RECIPES[recipe]
     w, h = im.size
     src = np.asarray(im)
     light = np.asarray(im.convert("L"))
-    # Blur only the highlight mask, never the detail layer.
-    glow = Image.fromarray(np.maximum(light, 180) - 180)
-    halo = np.asarray(glow.filter(ImageFilter.GaussianBlur(max(2, w / 180))))
-    # Halation: strong highlights bleed a red-orange fringe (film base reflection).
-    hot = Image.fromarray(np.maximum(light, 205) - 205)
-    halation = np.asarray(hot.filter(ImageFilter.GaussianBlur(max(3, w / 110))))
-    dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1)
+    if spatial:
+        # Blur only the highlight mask, never the detail layer.
+        glow = Image.fromarray(np.maximum(light, 180) - 180)
+        halo = np.asarray(glow.filter(ImageFilter.GaussianBlur(max(2, w / 180))))
+        # Halation: strong highlights bleed a red-orange fringe (film base reflection).
+        hot = Image.fromarray(np.maximum(light, 205) - 205)
+        halation = np.asarray(hot.filter(ImageFilter.GaussianBlur(max(3, w / 110))))
+    dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1) if spatial else 0.0
     rng = np.random.default_rng(seed)
     result = np.empty_like(src)
-    x2 = np.linspace(-1, 1, w, dtype=np.float32)**2
-    y2 = np.linspace(-1, 1, h, dtype=np.float32)**2
+    x2 = np.linspace(-1, 1, w, dtype=np.float32) ** 2
+    y2 = np.linspace(-1, 1, h, dtype=np.float32) ** 2
     unit = lambda z: np.clip(z, 0, 1)
     dusk = recipe in ("bluehour", "golden")
-    if dusk or recipe == "positive":
-        guide = np.asarray(im.filter(ImageFilter.GaussianBlur(max(2, w/160))))
+    if spatial and (dusk or recipe == "positive"):
+        guide = np.asarray(im.filter(ImageFilter.GaussianBlur(max(2, w / 160))))
         height = np.linspace(0, 1, h, dtype=np.float32)[:, None]
     for start in range(0, h, 192):
         rows = slice(start, start + 192)
         a = src[rows].astype(np.float32) / 255
         red, green, blue = a.transpose(2, 0, 1)
-        l = .213*red + .715*green + .072*blue
-        skin = unit((red-green)*14)*unit((green-blue)*20)*unit((.42-red+green)*8)
+        l = 0.213 * red + 0.715 * green + 0.072 * blue
+        skin = (
+            unit((red - green) * 14)
+            * unit((green - blue) * 20)
+            * unit((0.42 - red + green) * 8)
+        )
         # Shadowed skin has small absolute RGB differences.
-        skin = np.maximum(skin, unit((red-green+.004)*56)*unit((red-blue)*31)
-                          *unit((.34-l)*8)*unit((.22-red+green)*10))
-        olive = unit((green-blue)*10)*unit((green-red+.045)*10)
-        cool = unit((blue-red)*7)*unit((blue-green+.04)*9)
-        accent = unit((red-np.maximum(green, blue))*6)
-        neutral = unit(1-(a.max(2)-a.min(2))/.18)
-        white = neutral*unit((l-.61)/.26)
+        skin = np.maximum(
+            skin,
+            unit((red - green + 0.004) * 56)
+            * unit((red - blue) * 31)
+            * unit((0.34 - l) * 8)
+            * unit((0.22 - red + green) * 10),
+        )
+        olive = unit((green - blue) * 10) * unit((green - red + 0.045) * 10)
+        cool = unit((blue - red) * 7) * unit((blue - green + 0.04) * 9)
+        accent = unit((red - np.maximum(green, blue)) * 6)
+        neutral = unit(1 - (a.max(2) - a.min(2)) / 0.18)
+        white = neutral * unit((l - 0.61) / 0.26)
         if recipe == "alpine":
-            olive *= .34
-            cool *= .58
+            olive *= 0.34
+            cool *= 0.58
         # Preserve shadow steps on already dark inputs and reserve white headroom.
-        depth = (1-.68*dark)*(1-.72*skin)
-        tone = l * (1 + (2**(r["ev"]/2.2)-1)*depth*(1-l*l))
+        depth = (1 - 0.68 * dark) * (1 - 0.72 * skin)
+        tone = l * (1 + (2 ** (r["ev"] / 2.2) - 1) * depth * (1 - l * l))
         # Sigmoid tone mapping (darktable filmic/sigmoid inspired): compress
         # luminance only, hue preserved by chroma scaling below; soft toe/shoulder.
-        sig = 1/(1+np.exp(-(l-.52)*(2.2+3.4*r["s"])))
-        sig = (sig-1/(1+np.exp(.52*(2.2+3.4*r["s"]))))/(1/(1+np.exp(-.48*(2.2+3.4*r["s"])))-1/(1+np.exp(.52*(2.2+3.4*r["s"]))))
-        tone += depth*(.45*r["s"]*l*(1-l)*(l-.52) + .55*(np.clip(sig,0,1)-l)*r["s"])
-        tone *= 1-.13*olive-.07*cool
-        tone = np.clip(tone + r.get("tk",0)*(1-np.abs(l-.5)*2), 0, 1)
-        sat = r["sat"] + .35*accent + .32*cool - .46*olive
-        sat += (1-sat)*skin*.88
-        if recipe in ("mono","hardmono"):
-            sat = sat*0
-        shadow = unit((.63-l)/.42)*unit(l/.16)*r["teal"]*(1-.92*skin)
-        gold = unit((l-.27)/.46)*unit((1-l)/.21)*r["warm"]*(1-.73*skin)*(1-.88*cool)
-        gold *= 1-.85*white
+        sig = 1 / (1 + np.exp(-(l - 0.52) * (2.2 + 3.4 * r["s"])))
+        sig = (sig - 1 / (1 + np.exp(0.52 * (2.2 + 3.4 * r["s"])))) / (
+            1 / (1 + np.exp(-0.48 * (2.2 + 3.4 * r["s"])))
+            - 1 / (1 + np.exp(0.52 * (2.2 + 3.4 * r["s"])))
+        )
+        tone += depth * (
+            0.45 * r["s"] * l * (1 - l) * (l - 0.52)
+            + 0.55 * (np.clip(sig, 0, 1) - l) * r["s"]
+        )
+        tone *= 1 - 0.13 * olive - 0.07 * cool
+        tone = np.clip(tone + r.get("tk", 0) * (1 - np.abs(l - 0.5) * 2), 0, 1)
+        sat = r["sat"] + 0.35 * accent + 0.32 * cool - 0.46 * olive
+        sat += (1 - sat) * skin * 0.88
+        if recipe in ("mono", "hardmono"):
+            sat = sat * 0
+        shadow = (
+            unit((0.63 - l) / 0.42) * unit(l / 0.16) * r["teal"] * (1 - 0.92 * skin)
+        )
+        gold = (
+            unit((l - 0.27) / 0.46)
+            * unit((1 - l) / 0.21)
+            * r["warm"]
+            * (1 - 0.73 * skin)
+            * (1 - 0.88 * cool)
+        )
+        gold *= 1 - 0.85 * white
         if recipe == "alpine":
-            tone += .54*white*(l-tone)
-            shadow *= 1-.65*neutral
+            tone += 0.54 * white * (l - tone)
+            shadow *= 1 - 0.65 * neutral
         elif recipe == "window":
             # Keep the surround dense while easing compression in the view.
-            view = unit((l-.18)/.44)
-            tone += .68*view*(l-tone)
+            view = unit((l - 0.18) / 0.44)
+            tone += 0.68 * view * (l - tone)
             shadow *= view
-            sat += .6*(1-sat)*neutral
+            sat += 0.6 * (1 - sat) * neutral
         elif recipe == "negative":
-            shadow *= 1-.65*neutral
-            gold *= 1-.65*neutral
+            shadow *= 1 - 0.65 * neutral
+            gold *= 1 - 0.65 * neutral
             # Negative-film hue base (not just desaturation): reds retreat
             # from solid-bright to faded vermilion (darker, less blue/purple,
             # a touch of orange), greens turn from yellow toward blue.
             # Skin is excluded so faces keep their colour.
-            neg_red = accent*(1-skin)
+            neg_red = accent * (1 - skin)
             # Only genuinely green, reasonably saturated pixels turn blue;
             # pale cream/yellow walls must not go cyan.
-            neg_green = (olive*(1-skin)*unit((green-np.maximum(red, blue))*9)
-                         *unit(((a.max(2)-a.min(2))-.06)*7))
-            tone *= 1-.09*neg_red
-            sat -= .22*neg_red + .05*neg_green
+            neg_green = (
+                olive
+                * (1 - skin)
+                * unit((green - np.maximum(red, blue)) * 9)
+                * unit(((a.max(2) - a.min(2)) - 0.06) * 7)
+            )
+            tone *= 1 - 0.09 * neg_red
+            sat -= 0.22 * neg_red + 0.05 * neg_green
         elif recipe == "neon":
-            sat += .65*(1-sat)*unit((a.max(2)-.72)/.26)
+            sat += 0.65 * (1 - sat) * unit((a.max(2) - 0.72) / 0.26)
         elif recipe == "portrait":
-            tone += .34*skin*(l-tone)
+            tone += 0.34 * skin * (l - tone)
         # Neutral black fabric and lettering have little headroom for teal.
         if recipe != "bleach":
-            detail = unit((.23-l)/.17)
-            shadow *= 1-.72*detail
-            tone += .42*detail*np.maximum(l-tone, 0)
+            detail = unit((0.23 - l) / 0.17)
+            shadow *= 1 - 0.72 * detail
+            tone += 0.42 * detail * np.maximum(l - tone, 0)
         if recipe == "bleach":
             # Preserve lit cloud edges, including the original cool side.
-            pale = unit((l-.32)/.2)*unit((red-blue+.12)/.12)
-            shadow *= 1-pale
-            gold *= 1-.8*cool
-        if recipe == "positive":
-            rr, gg, bb = (guide[rows].astype(np.float32)/255).transpose(2, 0, 1)
-            daylight = (unit((.70-height[rows])/.6)*unit((bb-gg)/.12)
-                        *unit((gg-rr)/.12)*cool*unit((l-.19)/.16))
-            tone *= 1-.09*daylight
-            shadow *= 1-.85*daylight
-            gold *= 1-daylight
-        if dusk:
+            pale = unit((l - 0.32) / 0.2) * unit((red - blue + 0.12) / 0.12)
+            shadow *= 1 - pale
+            gold *= 1 - 0.8 * cool
+        if spatial and recipe == "positive":
+            rr, gg, bb = (guide[rows].astype(np.float32) / 255).transpose(2, 0, 1)
+            daylight = (
+                unit((0.70 - height[rows]) / 0.6)
+                * unit((bb - gg) / 0.12)
+                * unit((gg - rr) / 0.12)
+                * cool
+                * unit((l - 0.19) / 0.16)
+            )
+            tone *= 1 - 0.09 * daylight
+            shadow *= 1 - 0.85 * daylight
+            gold *= 1 - daylight
+        if spatial and dusk:
             y = height[rows]
             # Include muted cyan skies, fading out before peach clouds.
-            upper = unit((.57-y)/.48)
-            rr, gg, bb = (guide[rows].astype(np.float32)/255).transpose(2, 0, 1)
-            sky = (upper * unit((bb-rr+.12)/.12) * unit((bb-gg+.135)/.09)
-                   * unit((gg-rr+.025)/.048) * unit((l-.18)/.18)
-                   * unit((.96-l)/.2) * (1-skin))
-            sky *= .78 if recipe == "bluehour" else .25
-            warm = unit((red-blue)*12) * unit((green-blue)*20)
-            sunset = warm * unit((.8-y)/.18) * unit((l-.45)/.23)
-            sat += .14*sunset*(1-.88*skin)
+            upper = unit((0.57 - y) / 0.48)
+            rr, gg, bb = (guide[rows].astype(np.float32) / 255).transpose(2, 0, 1)
+            sky = (
+                upper
+                * unit((bb - rr + 0.12) / 0.12)
+                * unit((bb - gg + 0.135) / 0.09)
+                * unit((gg - rr + 0.025) / 0.048)
+                * unit((l - 0.18) / 0.18)
+                * unit((0.96 - l) / 0.2)
+                * (1 - skin)
+            )
+            sky *= 0.78 if recipe == "bluehour" else 0.25
+            warm = unit((red - blue) * 12) * unit((green - blue) * 20)
+            sunset = warm * unit((0.8 - y) / 0.18) * unit((l - 0.45) / 0.23)
+            sat += 0.14 * sunset * (1 - 0.88 * skin)
             # Keep reflected amber on pavement and taper teal on neutral asphalt.
-            road = unit((y-.64)/.19) * unit((red-blue+.045)/.065)
-            shadow *= (1-warm)*(1-.78*road)*(1-sky)
-            gold *= 1-sky
-            tone *= 1-.13*sky
-        chroma = (a-l[..., None])*sat[..., None]
+            road = unit((y - 0.64) / 0.19) * unit((red - blue + 0.045) / 0.065)
+            shadow *= (1 - warm) * (1 - 0.78 * road) * (1 - sky)
+            gold *= 1 - sky
+            tone *= 1 - 0.13 * sky
+        chroma = (a - l[..., None]) * sat[..., None]
+
         def tint(mask, rgb):
-            return mask[..., None]*np.asarray(rgb, dtype=np.float32)
-        chroma += tint(shadow, (-.092,.018,.088)) + tint(gold, (.119,.038,-.104))
-        mid_mask = unit(1-np.abs(l-.48)/.34)*(1-.8*skin)*(1-.7*cool)
-        if recipe not in ("mono","hardmono"):
-            chroma += tint(mid_mask*r.get("mid",0), (.052,.016,-.046))
+            return mask[..., None] * np.asarray(rgb, dtype=np.float32)
+
+        chroma += tint(shadow, (-0.092, 0.018, 0.088)) + tint(
+            gold, (0.119, 0.038, -0.104)
+        )
+        mid_mask = (
+            unit(1 - np.abs(l - 0.48) / 0.34) * (1 - 0.8 * skin) * (1 - 0.7 * cool)
+        )
+        if recipe not in ("mono", "hardmono"):
+            chroma += tint(mid_mask * r.get("mid", 0), (0.052, 0.016, -0.046))
         if recipe == "negative":
             # Greens go blue-leaning instead of olive; reds shift vermilion.
-            chroma += tint(olive*(1-neg_green), (.075,-.012,-.054))
-            chroma += tint(neg_green, (-.034,.008,.042))
-            chroma += tint(neg_red, (-.018,.038,-.048))
+            chroma += tint(olive * (1 - neg_green), (0.075, -0.012, -0.054))
+            chroma += tint(neg_green, (-0.034, 0.008, 0.042))
+            chroma += tint(neg_red, (-0.018, 0.038, -0.048))
             # Warm brown negative base (reference: stone street, faded warm
             # shadows, bright sky): shadows/mids lean brown, not teal-blue.
             # Cool glass/sky keeps some blue via the cool mask taper.
-            brown = unit((.72-l)/.55)*unit(l/.10)*(1-.75*cool)*(1-.6*skin)
-            chroma += tint(brown, (.058,.026,-.052))
+            brown = (
+                unit((0.72 - l) / 0.55)
+                * unit(l / 0.10)
+                * (1 - 0.75 * cool)
+                * (1 - 0.6 * skin)
+            )
+            chroma += tint(brown, (0.058, 0.026, -0.052))
         elif recipe == "cross":
             # Cross process: shadows go green-cyan, highlights yellow.
-            chroma += tint(unit((.6-l)/.5), (-.05,.075,.045))
-            chroma += tint(unit((l-.55)/.4), (.07,.045,-.09))
-            chroma += tint(olive, (-.03,.05,.02))
+            chroma += tint(unit((0.6 - l) / 0.5), (-0.05, 0.075, 0.045))
+            chroma += tint(unit((l - 0.55) / 0.4), (0.07, 0.045, -0.09))
+            chroma += tint(olive, (-0.03, 0.05, 0.02))
         elif recipe == "retro":
             # Retro: faded warm wash, lifted milky shadows.
-            chroma += tint(unit((.75-l)/.6), (.045,.02,-.04))
-            chroma += tint(olive, (.06,-.01,-.045))
-        elif recipe in ("mono","hardmono"):
+            chroma += tint(unit((0.75 - l) / 0.6), (0.045, 0.02, -0.04))
+            chroma += tint(olive, (0.06, -0.01, -0.045))
+        elif recipe in ("mono", "hardmono"):
             pass  # true monochrome: no colour tints at all
         elif recipe == "flash":
             # Direct flash: foreground pops, edges fall to black (vignette
             # handled spatially); keep skin/white foreground clean.
-            chroma += tint(olive, (.075,-.012,-.054))
+            chroma += tint(olive, (0.075, -0.012, -0.054))
         else:
-            chroma += tint(olive, (.075,-.012,-.054))
-        if dusk:
-            chroma += tint(sky, (-.16,-.014,.145))
+            chroma += tint(olive, (0.075, -0.012, -0.054))
+        if spatial and dusk:
+            chroma += tint(sky, (-0.16, -0.014, 0.145))
         # Scale all channels together at gamut boundaries to preserve hue.
-        scale = np.minimum(1, np.minimum(tone/np.maximum(.001,-chroma.min(2)),
-                                        (1-tone)/np.maximum(.001,chroma.max(2))))
-        color = tone[..., None] + chroma*scale[..., None]
-        if spatial and recipe not in ("mono","hardmono"):
-            color += tint(halo[rows]/np.float32(75), (.095,.069,.044))*(1-color)
-            color += tint(halation[rows]/np.float32(50)*r.get("halation",0)*.16, (.30,.055,.012))*(1-color)
-        edge = ((x2+y2[rows,None])*.5)**2
-        protection = np.maximum(skin, unit((.32-l)/.24))
+        scale = np.minimum(
+            1,
+            np.minimum(
+                tone / np.maximum(0.001, -chroma.min(2)),
+                (1 - tone) / np.maximum(0.001, chroma.max(2)),
+            ),
+        )
+        color = tone[..., None] + chroma * scale[..., None]
+        if spatial and recipe not in ("mono", "hardmono"):
+            color += tint(halo[rows] / np.float32(75), (0.095, 0.069, 0.044)) * (
+                1 - color
+            )
+            color += tint(
+                halation[rows] / np.float32(50) * r.get("halation", 0) * 0.16,
+                (0.30, 0.055, 0.012),
+            ) * (1 - color)
+        edge = ((x2 + y2[rows, None]) * 0.5) ** 2
+        protection = np.maximum(skin, unit((0.32 - l) / 0.24))
         if spatial:
-            color *= (1-(.42 if recipe=="flash" else .21)*vignette*edge*(1-.75*protection))[...,None]
-        color = a + strength*(color-a)
-        noise = rng.standard_normal(l.shape).astype(np.float32)
-        amp = .023*r["grain"]*grain_scale*(.30+2.1*l*(1-l)+.55*(1-l)**2)
-        color += (noise*amp)[...,None]
-        if recipe not in ("mono","hardmono"):
-            color += rng.standard_normal((*l.shape,3)).astype(np.float32)*(amp*.14)[...,None]
-        result[rows] = np.rint(unit(color)*255).astype(np.uint8)
+            color *= (
+                1
+                - (0.42 if recipe == "flash" else 0.21)
+                * vignette
+                * edge
+                * (1 - 0.75 * protection)
+            )[..., None]
+        base = (
+            np.repeat(l[..., None], 3, axis=2) if recipe in ("mono", "hardmono") else a
+        )
+        color = base + strength * (color - base)
+        result[rows] = np.rint(unit(color) * 255).astype(np.uint8)
     out = Image.fromarray(result)
     if spatial and (hdf or drc or clarity):
-        arr = np.asarray(out).astype(np.float32)/255
-        lum = arr @ np.array([.213,.715,.072],dtype=np.float32)
+        arr = np.asarray(out).astype(np.float32) / 255
+        lum = arr @ np.array([0.213, 0.715, 0.072], dtype=np.float32)
         if drc:
-            # GR dynamic-range compensation: adaptive highlight roll-off +
-            # shadow lift, scaled by measured clipping in the source.
-            hi = float((light>242).mean()); lo = float((light<12).mean())
-            k = drc*min(1.0, (hi+lo)*6+.25)
-            arr = arr*(1-k*.35*np.clip((lum-.6)/.4,0,1)[...,None])
-            arr = arr + k*.16*np.clip((.35-lum)/.35,0,1)[...,None]*(1-arr)
+            # Monotonic shoulder/toe curve (per channel): lifts shadows and
+            # rolls highlights without ever reversing grey order.
+            hi = float((light > 242).mean())
+            lo = float((light < 12).mean())
+            k = drc * min(1.0, (hi + lo) * 6 + 0.25)
+            lift = 0.03 * k * (1 - arr) * np.clip((0.35 - arr) / 0.35, 0, 1) ** 2
+            roll = 0.18 * k * arr * (1 - arr) * np.clip((arr - 0.6) / 0.4, 0, 1)
+            arr = np.clip(arr + lift - roll, 0, 1)
+            lum = arr @ np.array([0.213, 0.715, 0.072], dtype=np.float32)
         if clarity:
-            # Mid-frequency contrast (GR clarity), no sharpening halos:
-            # detail = image - wide blur, weighted to midtones.
-            blur = np.asarray(out.filter(ImageFilter.GaussianBlur(max(3,w/90)))).astype(np.float32)/255
-            midw = np.clip(1-np.abs(lum-.5)*2,0,1)[...,None]
-            arr = arr + clarity*.55*(arr-blur)*midw
-        out = Image.fromarray(np.rint(np.clip(arr,0,1)*255).astype(np.uint8))
+            # Mid-frequency contrast from the current stage; strong edges get
+            # less gain and overshoot is capped, so no new light/dark halo.
+            cur = Image.fromarray(np.rint(np.clip(arr, 0, 1) * 255).astype(np.uint8))
+            grey = cur.convert("L")
+            blur = np.asarray(
+                grey.filter(ImageFilter.GaussianBlur(max(3, w / 90))), dtype=float
+            )
+            low = np.asarray(grey.filter(ImageFilter.MinFilter(3)), dtype=float)
+            high = np.asarray(grey.filter(ImageFilter.MaxFilter(3)), dtype=float)
+            y = np.asarray(grey, dtype=float)
+            gain = clarity * 0.55 * np.clip(1 - (high - low) / 60, 0, 1)
+            delta = np.clip((y - blur) * gain, low - y, high - y)
+            arr = np.clip(arr + np.clip(delta, -5, 5)[..., None] / 255, 0, 1)
+        out = Image.fromarray(np.rint(np.clip(arr, 0, 1) * 255).astype(np.uint8))
         if hdf:
             # GR HDF highlight diffusion: white soft glow from highlights.
-            hl = Image.fromarray(np.maximum(np.asarray(out.convert("L")),150)-150)
-            glow = np.asarray(hl.filter(ImageFilter.GaussianBlur(max(4,w/60)))).astype(np.float32)/105
-            arr = np.asarray(out).astype(np.float32)/255
-            arr = 1-(1-arr)*(1-np.clip(glow*hdf*.55,0,1)[...,None])
-            out = Image.fromarray(np.rint(np.clip(arr,0,1)*255).astype(np.uint8))
+            hl = Image.fromarray(np.maximum(np.asarray(out.convert("L")), 150) - 150)
+            glow = (
+                np.asarray(hl.filter(ImageFilter.GaussianBlur(max(4, w / 60)))).astype(
+                    np.float32
+                )
+                / 105
+            )
+            arr = np.asarray(out).astype(np.float32) / 255
+            arr = 1 - (1 - arr) * (1 - np.clip(glow * hdf * 0.55, 0, 1)[..., None])
+            out = Image.fromarray(np.rint(np.clip(arr, 0, 1) * 255).astype(np.uint8))
+    if spatial and grain_scale:
+        # Apply grain once, in strips, after all optical effects.
+        result = np.asarray(out).copy()
+        for start in range(0, h, 192):
+            rows = slice(start, start + 192)
+            arr = result[rows].astype(np.float32) / 255
+            lum = arr @ np.array([0.213, 0.715, 0.072], dtype=np.float32)
+            amp = (
+                0.023
+                * r["grain"]
+                * grain_scale
+                * (0.30 + 2.1 * lum * (1 - lum) + 0.55 * (1 - lum) ** 2)
+            )
+            arr += (rng.standard_normal(lum.shape).astype(np.float32) * amp)[..., None]
+            if recipe not in ("mono", "hardmono"):
+                arr += (
+                    rng.standard_normal(arr.shape).astype(np.float32)
+                    * (amp * 0.14)[..., None]
+                )
+            result[rows] = np.rint(unit(arr) * 255).astype(np.uint8)
+        out = Image.fromarray(result)
     return out
 
+
 def letterbox(content, fmt, bar_scale=1.0):
-    f = FORMATS[fmt]; w, h = content.size
+    f = FORMATS[fmt]
+    w, h = content.size
     if f["matte"]:
         # 2:1 canvas, border ~5.5% each side; content ratio already 2:1
-        bw = round(w * 0.055 / 0.89); bh = round(h * 0.055 / 0.89)  # border = 5.5% of canvas
+        bw = round(w * 0.055 / 0.89)
+        bh = round(h * 0.055 / 0.89)  # border = 5.5% of canvas
         canvas = Image.new("RGB", (w + 2 * bw, h + 2 * bh), (14, 14, 14))
-        canvas.paste(content, (bw, bh)); return canvas
+        canvas.paste(content, (bw, bh))
+        return canvas
     # bars each 16.6% of canvas height -> bar = 0.166/(1-2*0.166) * content_h
     bar = round(h * f["bar"] / (1 - 2 * f["bar"]) * bar_scale)
     canvas = Image.new("RGB", (w, h + 2 * bar), (0, 0, 0))
-    canvas.paste(content, (0, bar)); return canvas
+    canvas.paste(content, (0, bar))
+    return canvas
+
 
 def straighten(im, tilt):
     """Rotate by tilt degrees (PIL CCW positive) and crop inscribed rect.
@@ -273,148 +549,546 @@ def straighten(im, tilt):
         return im, 0.0
     rot = im.rotate(tilt, resample=Image.BICUBIC, expand=False)
     import math
-    w,h = im.size; t = math.radians(abs(tilt))
-    cw = max(10,int(w*math.cos(t)-h*math.sin(t)))
-    ch = max(10,int(h*math.cos(t)-w*math.sin(t)))
-    x=(w-cw)//2; y=(h-ch)//2
-    return rot.crop((x,y,x+cw,y+ch)), tilt
 
-def preview_sheet(im, ratio, focal_y, focal_x):
+    w, h = im.size
+    t = math.radians(abs(tilt))
+    scale = min(
+        w / (w * math.cos(t) + h * math.sin(t)), h / (h * math.cos(t) + w * math.sin(t))
+    )
+    cw, ch = max(1, int(w * scale)), max(1, int(h * scale))
+    cw -= (w - cw) % 2 if cw > 1 else 0
+    ch -= (h - ch) % 2 if ch > 1 else 0
+    x = (w - cw) // 2
+    y = (h - ch) // 2
+    return rot.crop((x, y, x + cw, y + ch)), tilt
+
+
+def preview_sheet(
+    im,
+    ratio,
+    focal_y,
+    focal_x,
+    strength=1.0,
+    grain=1.0,
+    vignette=1.0,
+    hdf=0.0,
+    drc=0.0,
+    clarity=0.0,
+    fit="crop",
+    width=0,
+    grid="thirds",
+):
     from PIL import ImageDraw, ImageFont
-    ZH = {"positive":"正片","negative":"负片","bleach":"漂白","golden":"黄金时刻",
-          "bluehour":"蓝调时刻","neon":"霓虹夜景","portrait":"人像","alpine":"高山晴日",
-          "window":"窗框式","mono":"柔和黑白","hardmono":"硬黑白","cross":"正负逆冲",
-          "retro":"复古","flash":"闪光直打"}
+
+    ZH = {
+        "positive": "正片",
+        "negative": "负片",
+        "bleach": "漂白",
+        "golden": "黄金时刻",
+        "bluehour": "蓝调时刻",
+        "neon": "霓虹夜景",
+        "portrait": "人像",
+        "alpine": "高山晴日",
+        "window": "窗框式",
+        "mono": "柔和黑白",
+        "hardmono": "硬黑白",
+        "cross": "正负逆冲",
+        "retro": "复古",
+        "flash": "闪光直打",
+    }
     try:
-        font = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc", 17)
+        font = ImageFont.truetype(
+            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc", 17
+        )
     except Exception:
         font = None
-    base = crop_to_ratio(im, ratio, focal_y, focal_x)
-    thumb_w = 440; thumb_h = round(thumb_w/ratio)
-    small = base.resize((thumb_w, thumb_h), Image.LANCZOS)
+    small, box = compose(im, ratio, fit, width, focal_y, focal_x)
+    thumb_w = 440
+    thumb_h = round(thumb_w * box[1] / box[0])
+    ranked = []
     names = list(RECIPES)
-    cols = 2; rows = (len(names)+1)//2
-    sheet = Image.new("RGB",(cols*thumb_w, rows*(thumb_h+26)),(18,18,18))
+    cols = 2
+    rows = (len(names) + 1) // 2
+    sheet = Image.new("RGB", (cols * thumb_w, rows * (thumb_h + 26)), (18, 18, 18))
     d = ImageDraw.Draw(sheet)
-    for i,name in enumerate(names):
-        g = grade(small, name, strength=1.0)
-        x=(i%cols)*thumb_w; y=(i//cols)*(thumb_h+26)
-        sheet.paste(g,(x,y+26)); d.text((x+8,y+5),f"{name} {ZH.get(name,'')}",fill=(240,240,240),font=font)
+    for i, name in enumerate(names):
+        g = grade(
+            small,
+            name,
+            strength=strength,
+            grain_scale=grain,
+            vignette=vignette,
+            hdf=hdf,
+            drc=drc,
+            clarity=clarity,
+        )
+        y8 = np.asarray(g.convert("L"))
+        score = (
+            100
+            - 70 * ((y8 < 5) | (y8 > 250)).mean()
+            - abs(y8.mean() - 90) * 0.25
+            - abs(y8.std() - 52) * 0.2
+        )
+        g = pad(g, box).resize((thumb_w, thumb_h), Image.LANCZOS)
+        # Contrast-weighted centroid distance to thirds intersections.
+        active_w, active_h = (
+            max(1, round(n * scale))
+            for n, scale in zip(y8.shape[::-1], (thumb_w / box[0], thumb_h / box[1]))
+        )
+        intensity = np.asarray(
+            Image.fromarray(y8).resize((active_w, active_h)), dtype=float
+        )
+        weights = abs(intensity - intensity.mean()) + 0.01
+        cy, cx = [
+            (np.average(axis, weights=weights) + 0.5 - n / 2) / extent + 0.5
+            for axis, n, extent in zip(
+                np.indices(weights.shape), weights.shape, (thumb_h, thumb_w)
+            )
+        ]
+        comp = 100 * (
+            1
+            - min(
+                1,
+                2
+                * math.hypot(
+                    min(abs(cx - t) for t in (1 / 3, 2 / 3)),
+                    min(abs(cy - t) for t in (1 / 3, 2 / 3)),
+                ),
+            )
+        )
+        ranked.append((score, i))
+        if grid != "none":
+            g = Image.blend(g, composition_grid(g, grid), 0.45)
+        x = (i % cols) * thumb_w
+        y = (i // cols) * (thumb_h + 26)
+        sheet.paste(g, (x, y + 26))
+        d.text(
+            (x + 8, y + 1),
+            f"{name} "
+            + (ZH[name] if font else "")
+            + f"  tone {score:.1f}  comp {comp:.0f}",
+            fill=(240, 240, 240),
+            font=font,
+        )
+    score, i = max(ranked, key=lambda pair: pair[0])
+    d.text(
+        ((i % cols) * thumb_w + 352, (i // cols) * (thumb_h + 26) + 1),
+        "TOP 1",
+        font=font,
+        fill="gold",
+    )
+    print(f"recommended={names[i]} score={score:.2f} grid={grid}")
     return sheet
+
 
 def composition_grid(im, kind="thirds"):
     """Overlay composition grid (thirds/golden/diagonal) for checking framing."""
     from PIL import ImageDraw
-    out = im.convert("RGB").copy(); d = ImageDraw.Draw(out)
-    w, h = out.size; col = (255, 80, 80)
-    fr = [1/3, 2/3] if kind == "thirds" else [0.382, 0.618]
+
+    out = im.convert("RGB").copy()
+    d = ImageDraw.Draw(out)
+    w, h = out.size
+    col = (255, 80, 80)
+    fr = [1 / 3, 2 / 3] if kind == "thirds" else [0.382, 0.618]
     if kind in ("thirds", "golden"):
         for f in fr:
-            d.line([(w*f, 0), (w*f, h)], fill=col, width=2)
-            d.line([(0, h*f), (w, h*f)], fill=col, width=2)
+            d.line([(w * f, 0), (w * f, h)], fill=col, width=2)
+            d.line([(0, h * f), (w, h * f)], fill=col, width=2)
     elif kind == "fibonacci":
         # golden-ratio subdivisions + spiral arcs approximation
-        x0,y0,x1,y1=0,0,w,h
+        x0, y0, x1, y1 = 0, 0, w, h
         for i in range(6):
-            if i%4==0:
-                nx=x0+(x1-x0)*0.618; d.line([(nx,y0),(nx,y1)],fill=col,width=2); x0=nx
-            elif i%4==1:
-                ny=y0+(y1-y0)*0.618; d.line([(x0,ny),(x1,ny)],fill=col,width=2); y0=ny
-            elif i%4==2:
-                nx=x1-(x1-x0)*0.618; d.line([(nx,y0),(nx,y1)],fill=col,width=2); x1=nx
+            if i % 4 == 0:
+                nx = x0 + (x1 - x0) * 0.618
+                d.line([(nx, y0), (nx, y1)], fill=col, width=2)
+                x0 = nx
+            elif i % 4 == 1:
+                ny = y0 + (y1 - y0) * 0.618
+                d.line([(x0, ny), (x1, ny)], fill=col, width=2)
+                y0 = ny
+            elif i % 4 == 2:
+                nx = x1 - (x1 - x0) * 0.618
+                d.line([(nx, y0), (nx, y1)], fill=col, width=2)
+                x1 = nx
             else:
-                ny=y1-(y1-y0)*0.618; d.line([(x0,ny),(x1,ny)],fill=col,width=2); y1=ny
+                ny = y1 - (y1 - y0) * 0.618
+                d.line([(x0, ny), (x1, ny)], fill=col, width=2)
+                y1 = ny
     elif kind == "diagonal":
         d.line([(0, 0), (w, h)], fill=col, width=2)
         d.line([(w, 0), (0, h)], fill=col, width=2)
     return out
 
 
+def compose(im, ratio, fit, width, fy, fx):
+    if fit == "crop":
+        photo = crop_to_ratio(im, ratio, fy, fx)
+        if width and width != photo.width:
+            photo = photo.resize((width, round(width / ratio)), Image.LANCZOS)
+        return photo, photo.size
+    w = width or max(im.width, round(im.height * ratio))
+    box = (w, max(1, round(w / ratio)))
+    scale = min(w / im.width, box[1] / im.height)
+    size = tuple(max(1, round(n * scale)) for n in im.size)
+    return im.resize(size, Image.LANCZOS), box
+
+
+def pad(photo, box):
+    if photo.size == box:
+        return photo
+    canvas = Image.new("RGB", box)
+    canvas.paste(photo, ((box[0] - photo.width) // 2, (box[1] - photo.height) // 2))
+    return canvas
+
+
+@contextmanager
+def staged(targets, overwrite):
+    with tempfile.TemporaryDirectory(dir=targets[0].parent) as folder:
+        paths = [Path(folder) / t.name for t in targets]
+        yield paths[0]
+        for src, dst in zip(paths, targets):
+            if overwrite:
+                os.replace(src, dst)
+            else:
+                os.link(src, dst)
+
+
+def verify(path, im, x):
+    with Image.open(path) as saved:
+        patch = saved.crop((x, 0, x + im.width, im.height))
+        diff = abs(np.asarray(patch, dtype=int) - np.asarray(im))
+    count = np.any(diff, axis=2).sum()
+    print(f"changed_pixels={count} max_delta={diff.max()}")
+    if count:
+        raise ValueError("original region changed")
+
+
+def seams(canvas, x, w):
+    for side, k, space in (("left", x, x), ("right", x + w, canvas.width - x - w)):
+        n = min(16, w, space)
+        if not n:
+            continue
+        a, b = np.split(
+            np.asarray(canvas.crop((k - n, 0, k + n, canvas.height)), dtype=float),
+            2,
+            axis=1,
+        )
+        colour = abs(a.mean(1) - b.mean(1)).mean()
+
+        def sharp(z):
+            return sum(abs(np.diff(z, axis=i)).mean() for i in (0, 1) if z.shape[i] > 1)
+
+        detail = abs(sharp(a) - sharp(b))
+        warn = colour > 24 or detail > 12
+        print(
+            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f}",
+            file=sys.stderr,
+        )
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("input"); p.add_argument("-o", "--output", required=True)
+    p.add_argument("input")
+    p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
     p.add_argument("--recipe", choices=RECIPES, default="positive")
-    p.add_argument("--mode", choices=["frame", "outpaint-canvas", "preview"], default="frame")
-    p.add_argument("--straighten", type=float, default=0.0, help="horizon correction degrees, judged visually")
+    p.add_argument(
+        "--mode",
+        choices=["frame", "outpaint-canvas", "preview", "merge"],
+        default="frame",
+    )
+    p.add_argument(
+        "--straighten",
+        type=float,
+        default=0.0,
+        help="horizon correction degrees, judged visually",
+    )
     p.add_argument("--fit", choices=["crop", "pad"], default="crop")
-    p.add_argument("--presentation", choices=["landscape", "phone"], default="landscape",
-                   help="phone = rotate 90 CW into portrait canvas like the references")
+    p.add_argument(
+        "--presentation",
+        choices=["landscape", "phone"],
+        default="landscape",
+        help="phone = rotate 90 CW into portrait canvas like the references",
+    )
     p.add_argument("--focal-x", type=float, default=0.5)
     p.add_argument("--focal-y", type=float, default=0.5)
     p.add_argument("--strength", type=float, default=1.0)
     p.add_argument("--grain", type=float, default=1.0)
-    p.add_argument("--vignette", type=float, default=1.0, help="corner shading multiplier (0 disables)")
-    p.add_argument("--hdf", type=float, default=0.0, help="GR HDF highlight diffusion 0-1")
-    p.add_argument("--drc", type=float, default=0.0, help="GR dynamic-range compensation 0-1")
-    p.add_argument("--clarity", type=float, default=0.0, help="GR mid-frequency clarity 0-1")
-    p.add_argument("--bar-scale", type=float, default=None, help="letterbox bar scale; default xpan landscape=0.25 (van-calibrated ~5.5%% bars), phone=1.0 (full-screen reference)")
+    p.add_argument(
+        "--vignette",
+        type=float,
+        default=1.0,
+        help="corner shading multiplier (0 disables)",
+    )
+    p.add_argument(
+        "--hdf", type=float, default=0.0, help="GR HDF highlight diffusion 0-1"
+    )
+    p.add_argument(
+        "--drc", type=float, default=0.0, help="GR dynamic-range compensation 0-1"
+    )
+    p.add_argument(
+        "--clarity", type=float, default=0.0, help="GR mid-frequency clarity 0-1"
+    )
+    p.add_argument(
+        "--bar-scale",
+        type=float,
+        default=None,
+        help="letterbox bar scale; default xpan landscape=0.25 (van-calibrated ~5.5%% bars), phone=1.0 (full-screen reference)",
+    )
     p.add_argument("--strip-bars", action="store_true")
-    p.add_argument("--grid", choices=["thirds","golden","diagonal","fibonacci"], default=None, help="overlay composition grid for checking framing")
-    p.add_argument("--width", type=int, default=0, help="output content width px (0 = native)")
+    p.add_argument(
+        "--grid",
+        choices=["none", "thirds", "golden", "diagonal", "fibonacci"],
+        default=None,
+        help="overlay composition grid for checking framing",
+    )
+    p.add_argument(
+        "--width", type=int, default=0, help="output content width px (0 = native)"
+    )
+    p.add_argument(
+        "--left-frac",
+        type=float,
+        default=0.5,
+        help="outpaint: fraction of new width added on the left (0-1)",
+    )
+    p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="allow replacing existing output files (never the input)",
+    )
+    p.add_argument("--generated", type=Path)
+    p.add_argument("--meta", type=Path)
+    p.add_argument("--target-width", type=int, help="intermediate canvas width")
     args = p.parse_args()
+    if (args.mode == "merge") != bool(args.generated and args.meta) or (
+        args.mode != "merge" and (args.generated or args.meta)
+    ):
+        p.error("merge requires --generated and --meta exclusively")
+    if args.target_width is not None and args.mode != "outpaint-canvas":
+        p.error("--target-width requires outpaint-canvas")
+    if args.width and round(args.width / FORMATS[args.format]["ratio"]) < 1:
+        p.error("width produces zero height")
+    # Validate before touching any file: out-of-range focus used to save an
+    # all-black frame and report success.
+    for name in ("focal_x", "focal_y", "hdf", "drc", "clarity", "left_frac"):
+        v = getattr(args, name)
+        if not math.isfinite(v) or not 0 <= v <= 1:
+            p.error(f"--{name.replace('_','-')} must be within [0, 1], got {v}")
+    for name in ("strength", "grain", "vignette"):
+        v = getattr(args, name)
+        if not math.isfinite(v) or v < 0:
+            p.error(f"--{name} must be a finite number >= 0, got {v}")
+    if args.bar_scale is not None and (
+        not math.isfinite(args.bar_scale) or args.bar_scale < 0
+    ):
+        p.error("--bar-scale must be a finite number >= 0")
+    if not math.isfinite(args.straighten) or abs(args.straighten) >= 45:
+        p.error("--straighten must be within (-45, 45) degrees")
+    if args.width < 0:
+        p.error("--width must be >= 0")
+    # Output guard: never overwrite the input; existing outputs need opt-in.
+    out_path = Path(args.output)
+    if args.mode in ("merge", "outpaint-canvas") and out_path.suffix.lower() != ".png":
+        out_path = out_path.with_suffix(".png")  # lossless: JPEG breaks zero-diff
+        args.output = str(out_path)
+    targets = [out_path]
+    if args.mode == "outpaint-canvas":
+        targets += [
+            out_path.with_name(out_path.stem + "_mask.png"),
+            out_path.with_name(out_path.stem + "_prompt.txt"),
+            out_path.with_name(out_path.stem + "_meta.json"),
+        ]
+    in_path = Path(args.input)
+    sources = [in_path] + ([args.generated, args.meta] if args.generated else [])
+    for t in targets:
+        if any(
+            t.resolve() == src.resolve() or (t.exists() and t.samefile(src))
+            for src in sources
+        ):
+            p.error(f"refusing to overwrite input: {t}")
+        if t.is_symlink() or (t.exists() and (not args.overwrite or not t.is_file())):
+            p.error(
+                f"unsafe or existing output: {t} (use --overwrite for regular files)"
+            )
+    with staged(targets, args.overwrite) as dest:
+        return render(args, p, dest)
 
-    im = ImageOps.exif_transpose(Image.open(args.input)).convert("RGB")
+
+def render(args, p, dest):
+    raw = Image.open(args.input)
+    exif = raw.getexif().get(274, 1)
+    im = ImageOps.exif_transpose(raw).convert("RGB")
+    raw.close()
+    hint = "landscape" if im.width >= im.height else "portrait"
+    if im.height > im.width:
+        # Advisory only. JPEG ringing at the inner edge must not hide side bars.
+        grey = np.asarray(im.convert("L"))
+        n = max(1, im.width // 25)
+        sides = (grey[:, :n], grey[:, -n:])
+        if (
+            all(np.percentile(side, 95) <= 22 and side.std() < 4 for side in sides)
+            and np.percentile(grey, 85) > 28
+        ):
+            hint = "possible-phone"
+    print(f"EXIF={exif} orientation={hint} size={im.size}", file=sys.stderr)
+    if hint != "landscape":
+        print(
+            "Check sideways content before cropping or rotating again.", file=sys.stderr
+        )
+    if args.strip_bars:
+        im = strip_bars(im)
     if args.straighten:
         im, tilt = straighten(im, args.straighten)
         print(f"straighten tilt={tilt:.2f}deg size={im.size}")
-    if args.strip_bars:
-        im = strip_bars(im)
     ratio = FORMATS[args.format]["ratio"]
 
+    if args.mode == "merge":
+        meta = json.loads(args.meta.read_text())
+        generated = ImageOps.exif_transpose(Image.open(args.generated)).convert("RGB")
+        x = meta["paste_x"]
+        if (
+            list(generated.size) != meta["canvas"]
+            or list(im.size) != meta["original"]
+            or generated.height != im.height
+            or not 0 <= x <= generated.width - im.width
+            or meta["paste_y"] != 0
+            or x != meta["left_px"]
+            or meta["right_px"] != generated.width - im.width - x
+            or meta["sha256"] != hashlib.sha256(im.tobytes()).hexdigest()
+        ):
+            p.error("source or alignment mismatch")
+        # Reject displaced or unrelated centres before restoring original pixels.
+        ref = np.asarray(im.convert("L"), dtype=np.int16)
+        patch = np.asarray(
+            generated.crop((x, 0, x + im.width, im.height)).convert("L"), dtype=np.int16
+        )
+        error = np.abs(ref - patch).mean()
+        print(f"alignment_mae={error:.3f}")
+        if error > 18:
+            p.error("generated centre differs too much; align before merge")
+        if error > 1 and min(ref.shape) > 20:
+            centre = ref[4:-4:4, 4:-4:4]
+
+            def shift_error(dy, dx):
+                shifted = patch[
+                    4 + dy : im.height - 4 + dy : 4, 4 + dx : im.width - 4 + dx : 4
+                ]
+                return np.abs(centre - shifted).mean()
+
+            if min(
+                shift_error(i, j) for i in range(-4, 5) for j in range(-4, 5)
+            ) + 0.5 < 0.8 * shift_error(0, 0):
+                p.error("possible shifted centre; realign before merge")
+        generated.paste(im, (x, 0))
+        generated.save(dest)
+        verify(dest, im, x)
+        seams(generated, x, im.width)
+        print(f"merged={args.output}")
+        return 0
     if args.mode == "preview":
-        sheet = preview_sheet(im, ratio, args.focal_y, args.focal_x)
-        sheet.save(args.output, quality=92)
+        print(
+            "Preview shows content only, without presentation rotation or matte.",
+            file=sys.stderr,
+        )
+        sheet = preview_sheet(
+            im,
+            ratio,
+            args.focal_y,
+            args.focal_x,
+            strength=args.strength,
+            grain=args.grain,
+            vignette=args.vignette,
+            hdf=args.hdf,
+            drc=args.drc,
+            clarity=args.clarity,
+            fit=args.fit,
+            width=args.width,
+            grid=args.grid or "thirds",
+        )
+        sheet.save(dest, quality=95, subsampling=0)
         print(f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}")
         return 0
     if args.mode == "outpaint-canvas":
         # scale original to content height, center on wider canvas
         target_w = max(im.width, round(im.height * ratio))
         if target_w == im.width:
-            print("already at/above target ratio; use --mode frame", file=sys.stderr); return 2
+            print("already at/above target ratio; use --mode frame", file=sys.stderr)
+            return 2
+        if args.target_width is not None:
+            if not im.width < args.target_width <= target_w:
+                p.error("intermediate width outside expansion range")
+            target_w = args.target_width
         canvas = Image.new("RGB", (target_w, im.height), (0, 0, 0))
         mask = Image.new("L", (target_w, im.height), 255)
-        x = (target_w - im.width) // 2
-        canvas.paste(im, (x, 0)); mask.paste(0, (x, 0, x + im.width, im.height))
-        out = Path(args.output); canvas.save(out)
-        mask_path = out.with_name(out.stem + "_mask.png"); mask.save(mask_path)
+        x = round((target_w - im.width) * args.left_frac)
+        canvas.paste(im, (x, 0))
+        mask.paste(0, (x, 0, x + im.width, im.height))
+        out = dest
+        canvas.save(out)
+        verify(out, im, x)
+        mask_path = out.with_name(out.stem + "_mask.png")
+        mask.save(mask_path)
         prompt_path = out.with_name(out.stem + "_prompt.txt")
         prompt_path.write_text(
-            f"Outpaint to {ratio}:1. Generate ONLY the white mask area; keep the black "
+            f"Outpaint to {target_w}x{im.height}. Generate ONLY the white mask area; keep the black "
             f"area pixel-identical. Continue the existing environment with identical "
             f"perspective, horizon, light direction, color temperature, depth of field "
             f"and sharpness. Match existing noise and color. Do not apply "
             f"a grade, vignette or border. No new people, vehicles, text "
-            f"or signs, landmarks or duplicate subject edges. See references/prompt-templates.md for the full template.\n")
-        print(f"canvas={out} {canvas.size} mask={mask_path} prompt={prompt_path} "
-              f"expand_px={target_w - im.width} ({(target_w/im.width-1)*100:.0f}% wider)")
+            f"or signs, landmarks or duplicate subject edges. See references/prompt-templates.md for the full template.\n"
+        )
+        meta_path = out.with_name(out.stem + "_meta.json")
+        meta_path.write_text(
+            json.dumps(
+                dict(
+                    sha256=hashlib.sha256(im.tobytes()).hexdigest(),
+                    canvas=[target_w, im.height],
+                    original=[im.width, im.height],
+                    paste_x=x,
+                    paste_y=0,
+                    left_px=x,
+                    right_px=target_w - im.width - x,
+                    ratio=ratio,
+                ),
+                indent=2,
+            )
+        )
+        print(
+            f"canvas={args.output} {canvas.size} mask={mask_path.name} prompt={prompt_path.name} meta={meta_path.name} "
+            f"expand_px={target_w - im.width} left={x} right={target_w - im.width - x} "
+            f"({(target_w/im.width-1)*100:.0f}% wider)"
+        )
         return 0
 
-    if args.fit == "crop":
-        content = crop_to_ratio(im, ratio, args.focal_y, args.focal_x)
-        if args.width and content.width != args.width:
-            content = content.resize((args.width, round(args.width / ratio)), Image.LANCZOS)
-    else:
-        # Grade the photograph alone so padding cannot bias exposure or collect grain.
-        width = args.width or max(im.width, round(im.height * ratio))
-        box = (width, max(1, round(width / ratio)))
-        content = ImageOps.contain(im, box, Image.LANCZOS)
-    content = grade(content, args.recipe, args.strength, args.grain, vignette=args.vignette, hdf=args.hdf, drc=args.drc, clarity=args.clarity)
-    if args.fit == "pad":
-        canvas = Image.new("RGB", box)
-        canvas.paste(content, ((box[0]-content.width)//2, (box[1]-content.height)//2))
-        content = canvas
-    if args.grid:
+    content, box = compose(im, ratio, args.fit, args.width, args.focal_y, args.focal_x)
+    content = grade(
+        content,
+        args.recipe,
+        args.strength,
+        args.grain,
+        vignette=args.vignette,
+        hdf=args.hdf,
+        drc=args.drc,
+        clarity=args.clarity,
+    )
+    content = pad(content, box)
+    if args.grid and args.grid != "none":
         content = composition_grid(content, args.grid)
-    bar_scale = args.bar_scale if args.bar_scale is not None else (1.0 if args.presentation=='phone' else 0.25)
+    bar_scale = (
+        args.bar_scale
+        if args.bar_scale is not None
+        else (1.0 if args.presentation == "phone" else 0.25)
+    )
     out_im = letterbox(content, args.format, bar_scale)
     if args.presentation == "phone":
         out_im = out_im.rotate(-90, expand=True)  # landscape top -> portrait right
-    out_im.save(args.output, quality=95, subsampling=0)
-    print(f"saved={args.output} size={out_im.size} content_ratio={ratio} "
-          f"format={args.format} recipe={args.recipe}")
+    out_im.save(dest, quality=95, subsampling=0)
+    print(
+        f"saved={args.output} size={out_im.size} content_ratio={ratio} "
+        f"format={args.format} recipe={args.recipe}"
+    )
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

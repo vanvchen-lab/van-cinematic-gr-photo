@@ -1,33 +1,40 @@
-#!/usr/bin/env python3
-"""Bake the nine recipes into 33^3 .cube 3D LUTs (per-pixel transform only;
-grain, vignette, halation and sky masks are spatial and stay in the script).
-Use in Premiere/DaVinci/剪映 for video with the same grade."""
-import sys
+"""Bake 14 per-pixel transforms and verify every 8-bit sampled node."""
+
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import numpy as np
 from PIL import Image
-sys.path.insert(0, str(Path(__file__).parent))
 from cinematic_frame import RECIPES, grade
 
 N = 33
-out = Path(__file__).parent.parent / "luts"
-out.mkdir(exist_ok=True)
-axis = np.linspace(0, 255, N).round().astype(np.uint8)
-# .cube order: red fastest, then green, then blue
-lattice = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), -1)
-img = Image.fromarray(lattice.reshape(N * N, N * N, 3) if False else
-                      lattice.transpose(2, 1, 0, 3).reshape(N, N * N, 3).repeat(1, 0).reshape(N * N, N, 3).transpose(1, 0, 2).reshape(N * N, N, 3))
-# Simpler: build rows of N*N pixels (b,g) x N (r)
-rows = []
-for b in axis:
-    for g in axis:
-        rows.append(np.stack([axis, np.full(N, g), np.full(N, b)], 1))
-img = Image.fromarray(np.array(rows, dtype=np.uint8))
-for name in RECIPES:
-    graded = np.asarray(grade(img, name, grain_scale=0, vignette=0, spatial=False))
-    lines = [f'TITLE "van-{name}"', f"LUT_3D_SIZE {N}", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
-    for row in graded:
-        for px in row:
-            lines.append(f"{px[0]/255:.6f} {px[1]/255:.6f} {px[2]/255:.6f}")
-    (out / f"van-{name}.cube").write_text("\n".join(lines) + "\n")
-    print("baked", name)
+OUT = Path(__file__).resolve().parent.parent / "luts"
+
+
+def bake():
+    axis = np.linspace(0, 255, N).round().astype(np.uint8)
+    b, g, r = np.meshgrid(axis, axis, axis, indexing="ij")
+    nodes = np.stack((r, g, b), -1).reshape(-1, 3)
+    order = np.random.default_rng(7).permutation(len(nodes))
+    OUT.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=OUT) as tmp:
+        for name in RECIPES:
+
+            def render(data, width):
+                im = Image.fromarray(data.reshape(-1, width, 3))
+                return np.asarray(grade(im, name, spatial=False)).reshape(-1, 3)
+
+            rgb = render(nodes, N)
+            np.testing.assert_array_equal(render(nodes[order], N * N), rgb[order])
+            path = Path(tmp) / f"van-{name}.cube"
+            header = f'TITLE "van-{name}"\nLUT_3D_SIZE {N}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1'
+            np.savetxt(path, rgb / 255, fmt="%.6f", header=header, comments="")
+            np.testing.assert_array_equal(
+                np.rint(np.loadtxt(path, skiprows=4) * 255), rgb
+            )
+            print(name, len(nodes), "shuffle + readback PASS")
+        for path in Path(tmp).glob("*.cube"):
+            path.replace(OUT / path.name)
+
+
+if __name__ == "__main__":
+    bake()
