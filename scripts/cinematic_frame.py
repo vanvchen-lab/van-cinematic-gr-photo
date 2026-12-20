@@ -280,7 +280,15 @@ def straighten(im, tilt):
     return rot.crop((x,y,x+cw,y+ch)), tilt
 
 def preview_sheet(im, ratio, focal_y, focal_x):
-    from PIL import ImageDraw
+    from PIL import ImageDraw, ImageFont
+    ZH = {"positive":"正片","negative":"负片","bleach":"漂白","golden":"黄金时刻",
+          "bluehour":"蓝调时刻","neon":"霓虹夜景","portrait":"人像","alpine":"高山晴日",
+          "window":"窗框式","mono":"柔和黑白","hardmono":"硬黑白","cross":"正负逆冲",
+          "retro":"复古","flash":"闪光直打"}
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc", 17)
+    except Exception:
+        font = None
     base = crop_to_ratio(im, ratio, focal_y, focal_x)
     thumb_w = 440; thumb_h = round(thumb_w/ratio)
     small = base.resize((thumb_w, thumb_h), Image.LANCZOS)
@@ -291,7 +299,7 @@ def preview_sheet(im, ratio, focal_y, focal_x):
     for i,name in enumerate(names):
         g = grade(small, name, strength=1.0)
         x=(i%cols)*thumb_w; y=(i//cols)*(thumb_h+26)
-        sheet.paste(g,(x,y+26)); d.text((x+8,y+6),name,fill=(240,240,240))
+        sheet.paste(g,(x,y+26)); d.text((x+8,y+5),f"{name} {ZH.get(name,'')}",fill=(240,240,240),font=font)
     return sheet
 
 def main():
