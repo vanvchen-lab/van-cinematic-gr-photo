@@ -170,3 +170,8 @@ python3 scripts/cinematic_frame.py input.jpg -o canvas.png --mode outpaint-canva
 - **脚本参数补全**：`--hdf/--drc/--clarity 0-1`、`--grid thirds|golden|diagonal` 构图网格检查、`--mode preview` 14 配方联系表（英文名后带中文）、`--straighten 度数` 水平校正。
 - **改配方后重烘 LUT**：改任何配方参数后跑 `scripts/bake_luts.py` 重烘 14 份 `luts/van-<配方>.cube`。
 - **同步**：skill 有改动同步源目录、Codex 两处（~/.codex/skills/ 与 ~/.agents/skills/）、GitHub 仓库并核对；空间「理光 GR 十四种风格」内容不一致时同步更新。
+
+## 防再犯：说“已加入/已同步”必须附验证证据（2026-12-21 van 纠正）
+
+教训：构图审美只写进 SKILL.md 就汇报“已优化并同步”，脚本里其实没有 --grid，被 van 追问才补。根因：把“写了规则”当成“功能落地”，汇报前没验证。
+以后凡声称新增/同步/完成，必须当场验证并附证据：新参数跑 `--help` 或实测出图，同步跑 diff/MD5 对比，规则 grep 计数。没验证不许报完成；规则与脚本是两件事，分别核对、分别汇报。
