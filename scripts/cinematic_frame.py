@@ -264,12 +264,43 @@ def letterbox(content, fmt, bar_scale=1.0):
     canvas = Image.new("RGB", (w, h + 2 * bar), (0, 0, 0))
     canvas.paste(content, (0, bar)); return canvas
 
+def straighten(im, tilt):
+    """Rotate by tilt degrees (PIL CCW positive) and crop inscribed rect.
+    Auto tilt estimation was tested and rejected: gradient/projection
+    methods were unreliable on real photos (synthetic ok, photos off by
+    degrees), so the angle is judged visually by the operator."""
+    if not tilt:
+        return im, 0.0
+    rot = im.rotate(tilt, resample=Image.BICUBIC, expand=False)
+    import math
+    w,h = im.size; t = math.radians(abs(tilt))
+    cw = max(10,int(w*math.cos(t)-h*math.sin(t)))
+    ch = max(10,int(h*math.cos(t)-w*math.sin(t)))
+    x=(w-cw)//2; y=(h-ch)//2
+    return rot.crop((x,y,x+cw,y+ch)), tilt
+
+def preview_sheet(im, ratio, focal_y, focal_x):
+    from PIL import ImageDraw
+    base = crop_to_ratio(im, ratio, focal_y, focal_x)
+    thumb_w = 440; thumb_h = round(thumb_w/ratio)
+    small = base.resize((thumb_w, thumb_h), Image.LANCZOS)
+    names = list(RECIPES)
+    cols = 2; rows = (len(names)+1)//2
+    sheet = Image.new("RGB",(cols*thumb_w, rows*(thumb_h+26)),(18,18,18))
+    d = ImageDraw.Draw(sheet)
+    for i,name in enumerate(names):
+        g = grade(small, name, strength=1.0)
+        x=(i%cols)*thumb_w; y=(i//cols)*(thumb_h+26)
+        sheet.paste(g,(x,y+26)); d.text((x+8,y+6),name,fill=(240,240,240))
+    return sheet
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("input"); p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
     p.add_argument("--recipe", choices=RECIPES, default="positive")
-    p.add_argument("--mode", choices=["frame", "outpaint-canvas"], default="frame")
+    p.add_argument("--mode", choices=["frame", "outpaint-canvas", "preview"], default="frame")
+    p.add_argument("--straighten", type=float, default=0.0, help="horizon correction degrees, judged visually")
     p.add_argument("--fit", choices=["crop", "pad"], default="crop")
     p.add_argument("--presentation", choices=["landscape", "phone"], default="landscape",
                    help="phone = rotate 90 CW into portrait canvas like the references")
@@ -287,10 +318,18 @@ def main():
     args = p.parse_args()
 
     im = ImageOps.exif_transpose(Image.open(args.input)).convert("RGB")
+    if args.straighten:
+        im, tilt = straighten(im, args.straighten)
+        print(f"straighten tilt={tilt:.2f}deg size={im.size}")
     if args.strip_bars:
         im = strip_bars(im)
     ratio = FORMATS[args.format]["ratio"]
 
+    if args.mode == "preview":
+        sheet = preview_sheet(im, ratio, args.focal_y, args.focal_x)
+        sheet.save(args.output, quality=92)
+        print(f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}")
+        return 0
     if args.mode == "outpaint-canvas":
         # scale original to content height, center on wider canvas
         target_w = max(im.width, round(im.height * ratio))
