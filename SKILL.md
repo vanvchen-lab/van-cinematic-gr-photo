@@ -130,3 +130,10 @@ python3 scripts/cinematic_frame.py input.jpg -o canvas.png --mode outpaint-canva
 - **拍法构图**：28mm 广角现场感、前景大背景全清（深景深，不虚化背景讨好主体）、贴近拍、手持物/手指入镜是 GR 语言不是缺陷；裁切优先保前景与引导线。机内 35/50mm 裁切对应后期收窄视角，不拉伸。
 - **高光重点测光**：宁欠勿过，亮部可溢出成白，暗部保层次；与低调曝光一致。
 - 十四配方：positive/negative/bleach/golden/bluehour/neon/portrait/alpine/window/mono/hardmono/cross/retro/flash。
+
+## HDF / 动态范围补偿 / 清晰度（2026-12-20 补全）
+
+- `--hdf 0-1`：GR HDF 高光扩散，白色柔光晕。夜景灯光、演唱会、逆光人像叠 0.4–0.7；与 halation 红晕分开。
+- `--drc 0-1`：动态范围补偿，自适应压高光抬阴影（按原图溢出/死黑比例缩放）。大光比逆光、夜景城市开 0.6–1.0。
+- `--clarity 0-1`：中频对比，建筑/峭壁/街头纹理开 0.4–0.8；不是锐化，不出白边。人像慎用。
+- 三者都是脚本确定性处理，可与任意配方叠加；LUT 不含这三项（空间操作）。

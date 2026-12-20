@@ -55,7 +55,7 @@ def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
     nh = int(w / ratio); y = int((h - nh) * focal_y)
     return im.crop((0, y, w, y + nh))
 
-def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spatial=True):
+def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spatial=True, hdf=0.0, drc=0.0, clarity=0.0):
     r = RECIPES[recipe]
     w, h = im.size
     src = np.asarray(im)
@@ -225,7 +225,32 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spati
         if recipe not in ("mono","hardmono"):
             color += rng.standard_normal((*l.shape,3)).astype(np.float32)*(amp*.14)[...,None]
         result[rows] = np.rint(unit(color)*255).astype(np.uint8)
-    return Image.fromarray(result)
+    out = Image.fromarray(result)
+    if spatial and (hdf or drc or clarity):
+        arr = np.asarray(out).astype(np.float32)/255
+        lum = arr @ np.array([.213,.715,.072],dtype=np.float32)
+        if drc:
+            # GR dynamic-range compensation: adaptive highlight roll-off +
+            # shadow lift, scaled by measured clipping in the source.
+            hi = float((light>242).mean()); lo = float((light<12).mean())
+            k = drc*min(1.0, (hi+lo)*6+.25)
+            arr = arr*(1-k*.35*np.clip((lum-.6)/.4,0,1)[...,None])
+            arr = arr + k*.16*np.clip((.35-lum)/.35,0,1)[...,None]*(1-arr)
+        if clarity:
+            # Mid-frequency contrast (GR clarity), no sharpening halos:
+            # detail = image - wide blur, weighted to midtones.
+            blur = np.asarray(out.filter(ImageFilter.GaussianBlur(max(3,w/90)))).astype(np.float32)/255
+            midw = np.clip(1-np.abs(lum-.5)*2,0,1)[...,None]
+            arr = arr + clarity*.55*(arr-blur)*midw
+        out = Image.fromarray(np.rint(np.clip(arr,0,1)*255).astype(np.uint8))
+        if hdf:
+            # GR HDF highlight diffusion: white soft glow from highlights.
+            hl = Image.fromarray(np.maximum(np.asarray(out.convert("L")),150)-150)
+            glow = np.asarray(hl.filter(ImageFilter.GaussianBlur(max(4,w/60)))).astype(np.float32)/105
+            arr = np.asarray(out).astype(np.float32)/255
+            arr = 1-(1-arr)*(1-np.clip(glow*hdf*.55,0,1)[...,None])
+            out = Image.fromarray(np.rint(np.clip(arr,0,1)*255).astype(np.uint8))
+    return out
 
 def letterbox(content, fmt, bar_scale=1.0):
     f = FORMATS[fmt]; w, h = content.size
@@ -253,6 +278,9 @@ def main():
     p.add_argument("--strength", type=float, default=1.0)
     p.add_argument("--grain", type=float, default=1.0)
     p.add_argument("--vignette", type=float, default=1.0, help="corner shading multiplier (0 disables)")
+    p.add_argument("--hdf", type=float, default=0.0, help="GR HDF highlight diffusion 0-1")
+    p.add_argument("--drc", type=float, default=0.0, help="GR dynamic-range compensation 0-1")
+    p.add_argument("--clarity", type=float, default=0.0, help="GR mid-frequency clarity 0-1")
     p.add_argument("--bar-scale", type=float, default=None, help="letterbox bar scale; default xpan landscape=0.25 (van-calibrated ~5.5%% bars), phone=1.0 (full-screen reference)")
     p.add_argument("--strip-bars", action="store_true")
     p.add_argument("--width", type=int, default=0, help="output content width px (0 = native)")
@@ -295,7 +323,7 @@ def main():
         width = args.width or max(im.width, round(im.height * ratio))
         box = (width, max(1, round(width / ratio)))
         content = ImageOps.contain(im, box, Image.LANCZOS)
-    content = grade(content, args.recipe, args.strength, args.grain, vignette=args.vignette)
+    content = grade(content, args.recipe, args.strength, args.grain, vignette=args.vignette, hdf=args.hdf, drc=args.drc, clarity=args.clarity)
     if args.fit == "pad":
         canvas = Image.new("RGB", box)
         canvas.paste(content, ((box[0]-content.width)//2, (box[1]-content.height)//2))
