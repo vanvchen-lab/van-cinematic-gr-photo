@@ -8,12 +8,12 @@ Outpaint mode writes a canvas + mask (white = generate) + prompt file.
 Requires Pillow + numpy.
 """
 
-import tempfile, hashlib
+import tempfile, hashlib, io
 from contextlib import contextmanager
 import argparse, json, math, os, sys
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageFilter, ImageOps, ImageCms
 
 FORMATS = {
     # content_ratio, bar fraction of canvas height (landscape view), matte
@@ -198,18 +198,148 @@ def strip_bars(im, thresh=22):
     return im.crop((x, y, r, b))
 
 
+SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+SRGB_BYTES = SRGB.tobytes()
+
+
+def working_rgb(raw, parser):
+    photo = ImageOps.exif_transpose(raw)
+    profile = raw.info.get("icc_profile")
+    if not profile:
+        return photo.convert("RGB")
+    try:
+        src = ImageCms.ImageCmsProfile(io.BytesIO(profile))
+        if photo.mode in ("P", "RGBA", "RGBX"):
+            photo = photo.convert("RGB")
+        return ImageCms.profileToProfile(photo, src, SRGB, outputMode="RGB")
+    except (ImageCms.PyCMSError, OSError, ValueError) as exc:
+        parser.error(f"cannot convert embedded ICC to sRGB: {exc}")
+
+
+def recipe_table():
+    keys = "ev sat s teal warm grain mid halation tk".split()
+    rows = [["recipe", *keys], ["---"] * (1 + len(keys))]
+    for name, params in RECIPES.items():
+        rows.append([name, *(f"{params.get(k, 0):.2f}" for k in keys)])
+    return "\n".join("| " + " | ".join(row) + " |" for row in rows)
+
+
+def focus_offset(distance, fraction):
+    value = distance * fraction
+    return math.floor(math.nextafter(value, math.inf))
+
+
+def check_alignment(ref, patch, parser):
+    error = np.abs(ref - patch).mean()
+    print(f"alignment_mae={error:.3f}")
+    if error > 18:
+        parser.error("generated centre differs too much; align before merge")
+    h, w = ref.shape
+    band = min(32, w)
+    # Sample edges in each region separately so blank sky cannot dilute a shift.
+    regions = [("global", 0, w), ("left", 0, band), ("right", w-band, w)]
+    if error and w > 32:
+        regions.extend([("left-inner", 0, 8), ("right-inner", w-8, w)])
+    for label, lo, hi in regions:
+        ry, rx = min(16, h//5), min(16, w//5)
+        left, right = max(lo, 1), min(hi, w-1)
+        top = 1
+        if right <= left or h <= 2*top:
+            print(f"alignment={label} manual review: small region", file=sys.stderr)
+            continue
+        step = max(1, (right-left)//1024)
+        col = slice(left, right, step)
+        edge = abs(ref[top+1:h-top+1, col] - ref[top-1:h-top-1, col])
+        horizontal = abs(ref[top:-top, left+1:right+1:step] - ref[top:-top, left-1:right-1:step])
+        # Motion along a uniform line cannot be inferred from that line.
+        if not (horizontal >= 12).any():
+            rx = 0
+        if not (edge >= 12).any():
+            ry = 0
+        edge += horizontal
+        y, x = np.nonzero(edge >= 12)
+        if len(y) < 16:
+            print(f"alignment={label} manual review: low texture", file=sys.stderr)
+            continue
+        if not error:
+            continue
+        idx = np.linspace(0, len(y)-1, min(2048, len(y)), dtype=int)
+        y, x = y[idx]+top, x[idx]*step+left
+        centre = ref[y,x]
+
+        original_error = abs(centre - patch[y, x])
+        baseline = original_error.mean()
+
+        def score(dy, dx):
+            # Keep out-of-bounds samples at baseline, never reward dropping edges.
+            yy, xx = y + dy, x + dx
+            valid = (yy >= 0) & (yy < h) & (xx >= 0) & (xx < w)
+            if valid.all():
+                return abs(centre - patch[yy, xx]).mean()
+            residual = original_error.copy()
+            residual[valid] = abs(centre[valid] - patch[yy[valid], xx[valid]])
+            return residual.mean()
+
+        if baseline < 3:
+            continue
+        best = (baseline, 0, 0)
+        for stride in (4, 2, 1):
+            _, cy, cx = best
+            radius = 16 if stride == 4 else 2*stride
+            for dy in range(max(-ry,cy-radius), min(ry,cy+radius)+1, stride):
+                for dx in range(max(-rx,cx-radius), min(rx,cx+radius)+1, stride):
+                    value = score(dy,dx)
+                    if (value, abs(dy)+abs(dx)) < (best[0], abs(best[1])+abs(best[2])):
+                        best = value, dy, dx
+        if best[0] > baseline * .5:
+            # A thin line may lie entirely between coarse samples.
+            for dy in range(-ry, ry+1):
+                for dx in range(-rx, rx+1):
+                    value = score(dy, dx)
+                    if (value, abs(dy)+abs(dx)) < (best[0], abs(best[1])+abs(best[2])):
+                        best = value, dy, dx
+        value, dy, dx = best
+        if score(dy, 0) == value:
+            dx = 0
+        if score(0, dx) == value:
+            dy = 0
+        if value + 1 < baseline * .7:
+            parser.error(f"shifted {label} dy={dy} dx={dx} edge_mae={baseline:.2f}->{value:.2f}")
+        if baseline > 12:
+            print(f"alignment={label} manual review: uncertain structure", file=sys.stderr)
+
+
+def seam_run(a, b):
+    # Look for a jump followed by a return within three columns.
+    n = a.shape[1]
+    if n < 2:
+        return 0
+    jump = abs(a[:, -1] - b[:, 0]).mean(1)
+    local = np.concatenate([abs(np.diff(z,axis=1)).mean(2) for z in (a,b)],axis=1)
+    unusual = jump > np.maximum(36, 4*np.median(local,axis=1))
+    returns = np.zeros(len(a), dtype=bool)
+    for i in range(1,min(n,4)):
+        for outer, inner in ((a[:, -1-i], b[:, 0]), (b[:, i], a[:, -1])):
+            returns |= abs(outer-inner).mean(1) < jump*.35
+    edges = np.flatnonzero(np.diff(np.r_[False, unusual & returns, False]))
+    return int(np.max(edges[1::2]-edges[::2], initial=0))
+
+
 def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
     w, h = im.size
     # Outpaint canvases are built at round(H*ratio); never shave a row/col off.
     if w == round(h * ratio) or h == round(w / ratio):
+        print(f"manual_crop={(0, 0, w, h)}", file=sys.stderr)
         return im
     cur = w / h
     if cur > ratio:
         nw = int(h * ratio)
-        x = int((w - nw) * focal_x)
+        x = focus_offset(w - nw, focal_x)
+        print(f"manual_crop={(x, 0, x + nw, h)}", file=sys.stderr)
         return im.crop((x, 0, x + nw, h))
     nh = max(1, int(w / ratio))
-    y = int((h - nh) * focal_y)
+    y = focus_offset(h - nh, focal_y)
+    print(f"manual_crop={(0, y, w, y + nh)}", file=sys.stderr)
     return im.crop((0, y, w, y + nh))
 
 
@@ -597,12 +727,24 @@ def preview_sheet(
         "retro": "复古",
         "flash": "闪光直打",
     }
-    try:
-        font = ImageFont.truetype(
-            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc", 17
-        )
-    except Exception:
-        font = None
+    font = None
+    paths = os.getenv("VAN_CJK_FONT", "").split(os.pathsep) if os.getenv("VAN_CJK_FONT") else [
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+    ]
+    for path in paths:
+        try:
+            candidate = ImageFont.truetype(path, 17)
+            missing = bytes(candidate.getmask(chr(0xFFFF)))
+            if all(bytes(candidate.getmask(ch)) != missing for ch in set("".join(ZH.values()))):
+                font = candidate
+                break
+        except (OSError, ValueError):
+            continue
+    if font is None:
+        print("WARNING font: " + " ".join(f"{k}={v}" for k,v in ZH.items()), file=sys.stderr)
     small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
     thumb_w = 440
     thumb_h = round(thumb_w * box[1] / box[0])
@@ -724,13 +866,17 @@ def composition_grid(im, kind="thirds"):
 def compose(im, ratio, fit, width, fy, fx, rect=None):
     if fit == "crop":
         photo = im.crop(rect) if rect is not None else crop_to_ratio(im, ratio, fy, fx)
+        if width > photo.width:
+            raise ValueError(f"--width would upscale crop beyond {photo.width}px")
         if width and width != photo.width:
             photo = photo.resize((width, round(width / ratio)), Image.LANCZOS)
+        print(f"source={im.size} content={photo.size} canvas={photo.size}", file=sys.stderr)
         return photo, photo.size
     w = width or max(im.width, round(im.height * ratio))
     box = (w, max(1, round(w / ratio)))
-    scale = min(w / im.width, box[1] / im.height)
+    scale = min(1, w / im.width, box[1] / im.height)
     size = tuple(max(1, round(n * scale)) for n in im.size)
+    print(f"source={im.size} content={size} canvas={box}", file=sys.stderr)
     return im.resize(size, Image.LANCZOS), box
 
 
@@ -788,9 +934,10 @@ def seams(canvas, x, w):
             return sum(abs(np.diff(z, axis=i)).mean() for i in (0, 1) if z.shape[i] > 1)
 
         detail = abs(sharp(a) - sharp(b))
-        warn = colour > 24 or detail > 12
+        run = seam_run(a, b)
+        warn = colour > 24 or detail > 12 or run >= 8
         print(
-            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f}",
+            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f} stripe_rows={run}",
             file=sys.stderr,
         )
 
@@ -929,14 +1076,16 @@ def main():
                 f"unsafe or existing output: {t} (use --overwrite for regular files)"
             )
     with staged(targets, args.overwrite) as dest:
-        return render(args, p, dest)
+        try:
+            return render(args, p, dest)
+        except ValueError as exc:
+            p.error(str(exc))
 
 
 def render(args, p, dest):
-    raw = Image.open(args.input)
-    exif = raw.getexif().get(274, 1)
-    im = ImageOps.exif_transpose(raw).convert("RGB")
-    raw.close()
+    with Image.open(args.input) as raw:
+        exif = raw.getexif().get(274, 1)
+        im = working_rgb(raw, p)
     hint = "landscape" if im.width >= im.height else "portrait"
     if im.height > im.width:
         # Advisory only. JPEG ringing at the inner edge must not hide side bars.
@@ -962,7 +1111,8 @@ def render(args, p, dest):
 
     if args.mode == "merge":
         meta = json.loads(args.meta.read_text())
-        generated = ImageOps.exif_transpose(Image.open(args.generated)).convert("RGB")
+        with Image.open(args.generated) as raw:
+            generated = working_rgb(raw, p)
         x = meta["paste_x"]
         if (
             list(generated.size) != meta["canvas"]
@@ -980,25 +1130,9 @@ def render(args, p, dest):
         patch = np.asarray(
             generated.crop((x, 0, x + im.width, im.height)).convert("L"), dtype=np.int16
         )
-        error = np.abs(ref - patch).mean()
-        print(f"alignment_mae={error:.3f}")
-        if error > 18:
-            p.error("generated centre differs too much; align before merge")
-        if error > 1 and min(ref.shape) > 20:
-            centre = ref[4:-4:4, 4:-4:4]
-
-            def shift_error(dy, dx):
-                shifted = patch[
-                    4 + dy : im.height - 4 + dy : 4, 4 + dx : im.width - 4 + dx : 4
-                ]
-                return np.abs(centre - shifted).mean()
-
-            if min(
-                shift_error(i, j) for i in range(-4, 5) for j in range(-4, 5)
-            ) + 0.5 < 0.8 * shift_error(0, 0):
-                p.error("possible shifted centre; realign before merge")
+        check_alignment(ref, patch, p)
         generated.paste(im, (x, 0))
-        generated.save(dest)
+        generated.save(dest, icc_profile=SRGB_BYTES)
         verify(dest, im, x)
         seams(generated, x, im.width)
         print(f"merged={args.output}")
@@ -1033,15 +1167,14 @@ def render(args, p, dest):
             grid=args.grid or "thirds",
             rect=rect,
         )
-        sheet.save(dest, quality=95, subsampling=0)
+        sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
         print(f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}")
         return 0
     if args.mode == "outpaint-canvas":
         # scale original to content height, center on wider canvas
         target_w = max(im.width, round(im.height * ratio))
         if target_w == im.width:
-            print("already at/above target ratio; use --mode frame", file=sys.stderr)
-            return 2
+            p.error("already at/above target ratio; use --mode frame")
         if args.target_width is not None:
             if not im.width < args.target_width <= target_w:
                 p.error("intermediate width outside expansion range")
@@ -1052,7 +1185,7 @@ def render(args, p, dest):
         canvas.paste(im, (x, 0))
         mask.paste(0, (x, 0, x + im.width, im.height))
         out = dest
-        canvas.save(out)
+        canvas.save(out, icc_profile=SRGB_BYTES)
         verify(out, im, x)
         mask_path = out.with_name(out.stem + "_mask.png")
         mask.save(mask_path)
@@ -1110,7 +1243,7 @@ def render(args, p, dest):
     out_im = letterbox(content, args.format, bar_scale)
     if args.presentation == "phone":
         out_im = out_im.rotate(-90, expand=True)  # landscape top -> portrait right
-    out_im.save(dest, quality=95, subsampling=0)
+    out_im.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
     print(
         f"saved={args.output} size={out_im.size} content_ratio={ratio} "
         f"format={args.format} recipe={args.recipe}"

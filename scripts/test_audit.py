@@ -31,7 +31,119 @@ def tone(im, **kw):
     ]
 
 
+def round_two(d):
+    from PIL import ImageCms
+    src, gen, out = [d / f"{s}.png" for s in ("source", "generated", "result")]
+    canvas = d / "canvas.png"
+    create = ["--mode", "outpaint-canvas", "--overwrite"]
+    merge = ["--mode", "merge", "--meta", d / "canvas_meta.json",
+             "--generated", gen, "--overwrite"]
+    a = np.full((200, 532), 128)
+    a[100:104] = 255
+    grey(a[:, 66:466]).save(src)
+    run(src, canvas, *create)
+    for start, stop, shift in [(0,532,6), (66,98,12), (434,466,-9), (66,74,6)]:
+        b = a.copy()
+        b[:, start:stop] = np.roll(b[:, start:stop], shift, axis=0)
+        grey(b).save(gen)
+        log = run(src, out, *merge, fail=True)
+        assert f"dy={shift} dx=0" in log and not out.exists(), log
+        print("R1", log.split("error: ")[-1], "no output")
+    vertical = np.full_like(a, 128)
+    vertical[:, 208:212] = 255
+    grey(vertical[:, 66:466]).save(src)
+    run(src, canvas, *create)
+    grey(np.roll(vertical, 11, axis=1)).save(gen)
+    log = run(src, out, *merge, fail=True)
+    assert "dy=0 dx=11" in log and not out.exists(), log
+    print("R1", log.split("error: ")[-1], "no output")
+    grey(a[:, 66:466]).save(src)
+    run(src, canvas, *create)
+    for side, k in [("left",66), ("right",466)]:
+        for value in (0,255):
+            for width in (1,2,3,66):
+                b = a.copy()
+                lo = k-width if side == "left" else k
+                if width < 66:
+                    b[:, lo:lo+width] = value
+                else:
+                    # Persistent vertical step, including a high-contrast segment.
+                    b[:, lo:lo+width] = 136
+                    b[:18, lo:lo+width] = value
+                grey(b).save(gen)
+                log = run(src, out, *merge)
+                line = next(s for s in log.splitlines() if f" seam={side}" in s)
+                assert line.startswith("WARNING") == (width < 66), line
+                if width == 66:
+                    assert "stripe_rows=0" in line
+                print("R2", value, width, line)
+    for w in (266,300):
+        Image.new("RGB",(w,100)).save(src)
+        for exists in (False,True):
+            target = d / "skip.png"
+            if exists:
+                target.write_bytes(b"prior")
+            log = run(src, target, *create, fail=True)
+            assert "already" in log and not list(d.glob("skip_*"))
+            assert target.read_bytes() == b"prior" if exists else not target.exists()
+            target.unlink(missing_ok=True)
+            print("R4", w, exists, "exit 2, targets unchanged")
+    lab = ImageCms.ImageCmsProfile(ImageCms.createProfile("LAB"))
+    rgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+    color = Image.new("LAB", (400,200), (145,158,109))
+    tagged = d / "lab.tif"
+    color.save(tagged, icc_profile=lab.tobytes())
+    standard = ImageCms.profileToProfile(color,lab,rgb,outputMode="RGB")
+    standard.save(src,icc_profile=rgb.tobytes())
+    run(tagged, canvas, *create)
+    generated = d / "lab-gen.tif"
+    Image.new("LAB",(532,200),color.getpixel((0,0))).save(generated,icc_profile=lab.tobytes())
+    log = run(src,out,*merge[:-2],generated,"--overwrite")
+    assert "changed_pixels=0 max_delta=0" in log and "manual" in log
+    assert Image.open(out).getpixel((0,0)) == standard.getpixel((0,0))
+    one, two = d/"one.png", d/"two.png"
+    run(tagged,one)
+    run(src,two)
+    assert np.array_equal(Image.open(one),Image.open(two))
+    for path in (one,two,canvas,out):
+        assert Image.open(path).info["icc_profile"] == c.SRGB_BYTES
+    print("R5 LAB/sRGB identical frames, merge manual review, ICC bytes",len(c.SRGB_BYTES))
+    for mode in ("preview","frame"):
+        log = run(src,out,"--overwrite","--mode",mode,"--width",800,fail=True)
+        assert "upscale" in log
+    log = run(src,out,"--overwrite","--fit","pad","--width",800,"--bar-scale",0)
+    assert Image.open(out).getbbox() == (200,50,600,250)
+    print("R6 crop refused",log)
+    for size,axis,box in [((400,300),"y",(0,29,400,229)),((300,100),"x",(29,0,229,100))]:
+        Image.new("RGB",size).save(src)
+        log = run(src,out,"--overwrite","--format","univisium","--focal-"+axis,.29)
+        assert f"manual_crop={box}" in log
+        print("R7",box)
+    assert c.focus_offset(100,.28999) == 28
+    doc = (Path(c.__file__).resolve().parents[1]/"references/scene-grading.md").read_text()
+    assert c.recipe_table() in doc and len(c.RECIPES)==14
+    print("R8 generated table matches 14 recipes")
+    with patch.dict(c.os.environ, VAN_CJK_FONT="/missing.ttf"):
+        log = run(src,out,"--overwrite","--mode","preview")
+        assert "WARNING font" in log and all(name+"=" in log for name in c.RECIPES)
+        print("R9",next(s for s in log.splitlines() if "WARNING font" in s))
+    Image.fromarray(np.random.default_rng(7).integers(256,size=(250,500,3),dtype=np.uint8)).save(src)
+    for fit,width in [("crop",0),("pad",0),("crop",320),("pad",320)]:
+        opts = ["--fit",fit,"--width",width,"--grid","none","--overwrite","--strength",.9]
+        run(src,out,*opts,"--mode","preview")
+        sheet = Image.open(out)
+        assert sheet.info["icc_profile"] == c.SRGB_BYTES
+        row = sheet.height//7
+        for i,name in enumerate(c.RECIPES):
+            run(src,one,*opts,"--recipe",name,"--bar-scale",0)
+            ref = Image.open(one).resize((440,row-26),Image.LANCZOS)
+            x,y = i%2*440,i//2*row
+            assert np.array_equal(ref,sheet.crop((x,y+26,x+440,y+row))),name
+        print("R10",fit,width,"14/14 pixel exact")
+
+
 def suite(d):
+    round_two(d)
     rng = np.random.default_rng(7)
     src = d / "i.png"
     im = Image.fromarray(rng.integers(256, size=(100, 100, 3), dtype="uint8"))
@@ -253,7 +365,17 @@ def suite(d):
             "--meta",
             d / "texc_meta.json",
         )
-        assert log.count("WARNING") == int(kind != "clean")
+        lines = log.splitlines()
+        assert sum(s.startswith("WARNING seam=") for s in lines) == int(kind != "clean")
+        assert not any(s.startswith("WARNING lines=") for s in lines)
+        try:
+            import cv2
+        except (ImportError, OSError):
+            missing = True
+        else:
+            missing = False
+        assert sum(s.startswith("WARNING OpenCV unavailable") for s in lines) == 2 * missing
+        print("R3", kind, "cv2 missing", missing)
         print("14", kind, log)
     count = 0
     for pic in (im, night, edge, grey(ramp)):

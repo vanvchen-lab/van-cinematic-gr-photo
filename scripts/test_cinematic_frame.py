@@ -50,7 +50,7 @@ check("clarity halo capped", a[250] >= a[100] - 12 and a[261] <= a[400] + 12, f"
 base = Image.new("RGB", (600, 400), (120, 140, 180))
 p1 = np.asarray(preview_sheet(base, 2.66, .5, .5, strength=1.0))
 p2 = np.asarray(preview_sheet(base, 2.66, .5, .5, strength=0.5))
-check("preview honours strength", not np.array_equal(p1, p2))
+check("preview honours strength", not np.array_equal(p1[26:191,:440], p2[26:191,:440]))
 # LUT bake path: same colour, different position -> same result (spatial=False)
 img = Image.new("RGB", (100, 100), (96, 96, 96))
 a = np.asarray(grade(img, "bluehour", grain_scale=0, vignette=0, spatial=False))
@@ -59,11 +59,13 @@ check("lut position-independent", bool((a == a[0, 0]).all()), str(a[0,0]) + " vs
 with tempfile.TemporaryDirectory() as td:
     td = Path(td); im2 = Image.new("RGB", (600, 400), (0, 0, 0))
     im2.paste(Image.new("RGB", (600, 300), (255, 255, 255)), (0, 50)); im2.save(td/"w.png")
-    r = subprocess.run([sys.executable, str(SCRIPT), str(td/"w.png"), "-o", str(td/"w2.jpg"),
-                        "--strip-bars", "--straighten", "5", "--grain", "0"], capture_output=True, text=True)
-    black = int((np.asarray(Image.open(td/"w2.jpg")).max(axis=2) < 10).sum()) if r.returncode == 0 else -1
-    # letterbox bars are black by design; content wedge would add diagonal black inside.
-    check("strip+straighten runs", r.returncode == 0, f"black px {black}")
+    r = subprocess.run([sys.executable, str(SCRIPT), str(td/"w.png"), "-o", str(td/"w2.png"),
+                        "--bar-scale", "0", "--strip-bars", "--straighten", "5", "--grain", "0"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    pixels = np.asarray(Image.open(td/"w2.png"))
+    corners = [int(pixels[y, x].min()) for y in (slice(0,8),slice(-8,None))
+               for x in (slice(0,8),slice(-8,None))]
+    check("strip+straighten content corners", min(corners)>100, str(corners))
 
 print("FAILURES:", fails if fails else "none")
 raise SystemExit(1 if fails else 0)
