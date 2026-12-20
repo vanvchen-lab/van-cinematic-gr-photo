@@ -112,6 +112,17 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spati
         elif recipe == "negative":
             shadow *= 1-.65*neutral
             gold *= 1-.65*neutral
+            # Negative-film hue base (not just desaturation): reds retreat
+            # from solid-bright to faded vermilion (darker, less blue/purple,
+            # a touch of orange), greens turn from yellow toward blue.
+            # Skin is excluded so faces keep their colour.
+            neg_red = accent*(1-skin)
+            # Only genuinely green, reasonably saturated pixels turn blue;
+            # pale cream/yellow walls must not go cyan.
+            neg_green = (olive*(1-skin)*unit((green-np.maximum(red, blue))*9)
+                         *unit(((a.max(2)-a.min(2))-.06)*7))
+            tone *= 1-.09*neg_red
+            sat -= .22*neg_red + .05*neg_green
         elif recipe == "neon":
             sat += .65*(1-sat)*unit((a.max(2)-.72)/.26)
         elif recipe == "portrait":
@@ -156,7 +167,13 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spati
         chroma += tint(shadow, (-.092,.018,.088)) + tint(gold, (.119,.038,-.104))
         mid_mask = unit(1-np.abs(l-.48)/.34)*(1-.8*skin)*(1-.7*cool)
         chroma += tint(mid_mask*r.get("mid",0), (.052,.016,-.046))
-        chroma += tint(olive, (.075,-.012,-.054))
+        if recipe == "negative":
+            # Greens go blue-leaning instead of olive; reds shift vermilion.
+            chroma += tint(olive*(1-neg_green), (.075,-.012,-.054))
+            chroma += tint(neg_green, (-.034,.008,.042))
+            chroma += tint(neg_red, (-.018,.038,-.048))
+        else:
+            chroma += tint(olive, (.075,-.012,-.054))
         if dusk:
             chroma += tint(sky, (-.16,-.014,.145))
         # Scale all channels together at gamut boundaries to preserve hue.
