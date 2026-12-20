@@ -19,14 +19,15 @@ FORMATS = {
 }
 RECIPES = {
     # exposure EV, saturation, contrast S strength, shadow teal, highlight warm, grain
-    "positive": dict(ev=-0.85, sat=1.23, s=0.68, teal=0.97, warm=0.94, grain=0.45),
-    "negative": dict(ev=-0.62, sat=0.84, s=0.46, teal=0.78, warm=0.73, grain=0.50),
-    "bleach":   dict(ev=-1.00, sat=0.58, s=0.98, teal=0.66, warm=0.82, grain=0.65),
-    # 2026-12-20 73张理光参考图蒸馏新增场景配方（见 references/scene-grading.md）
-    "golden":   dict(ev=-0.74, sat=1.12, s=0.66, teal=0.82, warm=1.35, grain=0.45),
-    "bluehour": dict(ev=-0.60, sat=1.04, s=0.57, teal=1.32, warm=0.82, grain=0.50),
-    "neon":     dict(ev=-0.75, sat=1.18, s=0.76, teal=1.12, warm=1.05, grain=0.70),
-    "portrait": dict(ev=-0.50, sat=0.96, s=0.44, teal=0.58, warm=0.88, grain=0.45),
+    "positive": dict(ev=-0.79, sat=1.17, s=0.65, teal=0.84, warm=0.77, grain=0.43),
+    "negative": dict(ev=-0.52, sat=0.82, s=0.40, teal=0.56, warm=0.55, grain=0.48),
+    "bleach": dict(ev=-1.04, sat=0.66, s=0.99, teal=0.54, warm=0.78, grain=0.59),
+    "golden": dict(ev=-0.69, sat=1.09, s=0.62, teal=0.70, warm=1.23, grain=0.43),
+    "bluehour": dict(ev=-0.55, sat=1.01, s=0.54, teal=1.13, warm=0.76, grain=0.48),
+    "neon": dict(ev=-0.69, sat=1.11, s=0.70, teal=0.98, warm=0.93, grain=0.61),
+    "portrait": dict(ev=-0.42, sat=0.95, s=0.38, teal=0.44, warm=0.74, grain=0.39),
+    "alpine": dict(ev=-0.48, sat=1.03, s=0.47, teal=0.48, warm=0.65, grain=0.41),
+    "window": dict(ev=-0.72, sat=0.87, s=0.73, teal=0.37, warm=0.57, grain=0.46),
 }
 
 def strip_bars(im, thresh=22):
@@ -77,6 +78,11 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
         olive = unit((green-blue)*10)*unit((green-red+.045)*10)
         cool = unit((blue-red)*7)*unit((blue-green+.04)*9)
         accent = unit((red-np.maximum(green, blue))*6)
+        neutral = unit(1-(a.max(2)-a.min(2))/.18)
+        white = neutral*unit((l-.61)/.26)
+        if recipe == "alpine":
+            olive *= .34
+            cool *= .58
         # Preserve shadow steps on already dark inputs and reserve white headroom.
         depth = (1-.68*dark)*(1-.72*skin)
         tone = l * (1 + (2**(r["ev"]/2.2)-1)*depth*(1-l*l))
@@ -86,6 +92,23 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
         sat += (1-sat)*skin*.88
         shadow = unit((.63-l)/.42)*unit(l/.16)*r["teal"]*(1-.92*skin)
         gold = unit((l-.27)/.46)*unit((1-l)/.21)*r["warm"]*(1-.73*skin)*(1-.88*cool)
+        gold *= 1-.85*white
+        if recipe == "alpine":
+            tone += .54*white*(l-tone)
+            shadow *= 1-.65*neutral
+        elif recipe == "window":
+            # Keep the surround dense while easing compression in the view.
+            view = unit((l-.18)/.44)
+            tone += .68*view*(l-tone)
+            shadow *= view
+            sat += .6*(1-sat)*neutral
+        elif recipe == "negative":
+            shadow *= 1-.65*neutral
+            gold *= 1-.65*neutral
+        elif recipe == "neon":
+            sat += .65*(1-sat)*unit((a.max(2)-.72)/.26)
+        elif recipe == "portrait":
+            tone += .34*skin*(l-tone)
         # Neutral black fabric and lettering have little headroom for teal.
         if recipe != "bleach":
             detail = unit((.23-l)/.17)
@@ -111,7 +134,7 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
             sky = (upper * unit((bb-rr+.12)/.12) * unit((bb-gg+.135)/.09)
                    * unit((gg-rr+.025)/.048) * unit((l-.18)/.18)
                    * unit((.96-l)/.2) * (1-skin))
-            sky *= 1 if recipe == "bluehour" else .38
+            sky *= .78 if recipe == "bluehour" else .25
             warm = unit((red-blue)*12) * unit((green-blue)*20)
             sunset = warm * unit((.8-y)/.18) * unit((l-.45)/.23)
             sat += .14*sunset*(1-.88*skin)
@@ -180,7 +203,7 @@ def main():
     if args.mode == "outpaint-canvas":
         # scale original to content height, center on wider canvas
         target_w = max(im.width, round(im.height * ratio))
-        if target_w == im.width and im.width / im.height >= ratio:
+        if target_w == im.width:
             print("already at/above target ratio; use --mode frame", file=sys.stderr); return 2
         canvas = Image.new("RGB", (target_w, im.height), (0, 0, 0))
         mask = Image.new("L", (target_w, im.height), 255)
@@ -195,7 +218,7 @@ def main():
             f"perspective, horizon, light direction, color temperature, depth of field "
             f"and sharpness. Match existing noise and color. Do not apply "
             f"a grade, vignette or border. No new people, vehicles, text "
-            f"or signs. See references/prompt-templates.md for the full template.\n")
+            f"or signs, landmarks or duplicate subject edges. See references/prompt-templates.md for the full template.\n")
         print(f"canvas={out} {canvas.size} mask={mask_path} prompt={prompt_path} "
               f"expand_px={target_w - im.width} ({(target_w/im.width-1)*100:.0f}% wider)")
         return 0
