@@ -1,0 +1,4 @@
+interface:
+  display_name: "van 电影画质 · 理光 GR"
+  short_description: "2.66:1/2:1 黑边画幅、低调冷暖电影调色与理光 GR 质感，含扩图流程"
+  default_prompt: "Use $van-cinematic-gr-photo to turn this photo into van's cinematic Ricoh GR look with the measured letterbox format, low-key warm-highlight/teal-shadow grade, fine grain, and strict subject fidelity."
