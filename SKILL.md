@@ -58,8 +58,12 @@ description: "把用户照片后期成 van 偏好的电影画质 + 理光 GR 风
 | 天光仍冷，灯窗已亮或暖霞只占窄带 | bluehour（11/18/56）。保留暖反射和原有云带 |
 | 人工光决定曝光，天空黑、不入画或影响很小 | neon（14/32/60）。湿地反光可有可无 |
 | 逆光轮廓就是主体，允许丢失内部纹理 | bleach（33/54/70/73）。保留冷云、暖边。要读脸或车身时按上面各行重选 |
+| 明确要黑白、街头硬对比 | hardmono（GR Hard Monotone，样本 02/34/63）；柔和灰阶用 mono |
+| 怪色实验、青绿阴影+黄高光 | cross（GR Cross Process 正负逆冲） |
+| 复古褪色、奶白阴影 | retro（GR Retro，与 negative 暖棕底区分：retro 更淡更奶） |
+| 闪光直打、前景亮背景黑 | flash（样本 66），暗角加倍，主体贴镜头 |
 
-先找原片中最吸引视线的颜色或明暗关系。23/36 可突出红橙，31 靠海天蓝，26 保留墨绿。无需每张增加红色。黑白或选色只按明确要求做。20 张电影图的亮度均值约 0.34，仅供参考。九配方数值、色彩蒙版和 141 条索引见 references/scene-grading.md，画幅实测见 references/style-dna.md。
+先找原片中最吸引视线的颜色或明暗关系。23/36 可突出红橙，31 靠海天蓝，26 保留墨绿。无需每张增加红色。黑白（mono/hardmono）与选色只按明确要求做，不默认。20 张电影图的亮度均值约 0.34，仅供参考。九配方数值、色彩蒙版和 141 条索引见 references/scene-grading.md，画幅实测见 references/style-dna.md。
 
 ## 工作流程
 
@@ -118,3 +122,11 @@ python3 scripts/cinematic_frame.py input.jpg -o canvas.png --mode outpaint-canva
 - **颗粒升级**：暗部粗、亮部细、带轻微彩色颗粒，接近胶片。
 - **3D LUT**：`luts/van-<配方>.cube`（33³，`scripts/bake_luts.py` 重烘），可导入剪映/Premiere/达芬奇给视频用同一调色；颗粒/暗角/halation/天空蒙版是空间操作，烘不进 LUT，视频里另加。
 - **参数蒙版**：天空=上部+蓝>红+中亮度，肤色=红>绿>蓝+中低亮度，植被=绿>蓝红，定义统一在脚本 grade()，调阈值改一处。
+
+## GR 拍法与机内维度（2026-12-20 补全）
+
+- **影调键 Tone Key**：配方参数 `tk` 独立推高光/阴影支点（retro +0.08 奶白、hardmono −0.06 压黑），与曝光 ev 分开调；天空亮到过曝而阴影压得住靠它。
+- **色相键 Hue Key**：negative 红退朱红、绿转偏蓝，cross 阴影青绿、高光黄，都是色相层而非全局饱和。
+- **拍法构图**：28mm 广角现场感、前景大背景全清（深景深，不虚化背景讨好主体）、贴近拍、手持物/手指入镜是 GR 语言不是缺陷；裁切优先保前景与引导线。机内 35/50mm 裁切对应后期收窄视角，不拉伸。
+- **高光重点测光**：宁欠勿过，亮部可溢出成白，暗部保层次；与低调曝光一致。
+- 十四配方：positive/negative/bleach/golden/bluehour/neon/portrait/alpine/window/mono/hardmono/cross/retro/flash。

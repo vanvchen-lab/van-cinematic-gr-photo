@@ -28,6 +28,13 @@ RECIPES = {
     "portrait": dict(ev=-0.42, sat=0.95, s=0.38, teal=0.44, warm=0.74, grain=0.39, mid=0.4, halation=0.3),
     "alpine": dict(ev=-0.48, sat=1.03, s=0.47, teal=0.48, warm=0.65, grain=0.41, mid=0.2, halation=0.25),
     "window": dict(ev=-0.72, sat=0.87, s=0.73, teal=0.37, warm=0.57, grain=0.46, mid=0.1, halation=0.3),
+    # GR in-camera family added 2026-12-20: monochrome x2, cross process,
+    # retro, direct-flash. tk = tone key (highlight/shadow pivot shift).
+    "mono": dict(ev=-0.35, sat=0.0, s=0.55, teal=0.0, warm=0.0, grain=0.55, mid=0.0, halation=0.2, tk=0.0),
+    "hardmono": dict(ev=-0.75, sat=0.0, s=1.05, teal=0.0, warm=0.0, grain=0.65, mid=0.0, halation=0.35, tk=-0.06),
+    "cross": dict(ev=-0.45, sat=1.05, s=0.75, teal=0.9, warm=0.35, grain=0.5, mid=0.0, halation=0.4, tk=0.03),
+    "retro": dict(ev=-0.25, sat=0.72, s=0.32, teal=0.25, warm=0.95, grain=0.6, mid=0.55, halation=0.3, tk=0.08),
+    "flash": dict(ev=-0.55, sat=1.02, s=0.7, teal=0.45, warm=0.6, grain=0.45, mid=0.15, halation=0.7, tk=-0.04),
 }
 
 def strip_bars(im, thresh=22):
@@ -95,8 +102,11 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spati
         sig = (sig-1/(1+np.exp(.52*(2.2+3.4*r["s"]))))/(1/(1+np.exp(-.48*(2.2+3.4*r["s"])))-1/(1+np.exp(.52*(2.2+3.4*r["s"]))))
         tone += depth*(.45*r["s"]*l*(1-l)*(l-.52) + .55*(np.clip(sig,0,1)-l)*r["s"])
         tone *= 1-.13*olive-.07*cool
+        tone = np.clip(tone + r.get("tk",0)*(1-np.abs(l-.5)*2), 0, 1)
         sat = r["sat"] + .35*accent + .32*cool - .46*olive
         sat += (1-sat)*skin*.88
+        if recipe in ("mono","hardmono"):
+            sat = sat*0
         shadow = unit((.63-l)/.42)*unit(l/.16)*r["teal"]*(1-.92*skin)
         gold = unit((l-.27)/.46)*unit((1-l)/.21)*r["warm"]*(1-.73*skin)*(1-.88*cool)
         gold *= 1-.85*white
@@ -166,7 +176,8 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spati
             return mask[..., None]*np.asarray(rgb, dtype=np.float32)
         chroma += tint(shadow, (-.092,.018,.088)) + tint(gold, (.119,.038,-.104))
         mid_mask = unit(1-np.abs(l-.48)/.34)*(1-.8*skin)*(1-.7*cool)
-        chroma += tint(mid_mask*r.get("mid",0), (.052,.016,-.046))
+        if recipe not in ("mono","hardmono"):
+            chroma += tint(mid_mask*r.get("mid",0), (.052,.016,-.046))
         if recipe == "negative":
             # Greens go blue-leaning instead of olive; reds shift vermilion.
             chroma += tint(olive*(1-neg_green), (.075,-.012,-.054))
@@ -177,6 +188,21 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spati
             # Cool glass/sky keeps some blue via the cool mask taper.
             brown = unit((.72-l)/.55)*unit(l/.10)*(1-.75*cool)*(1-.6*skin)
             chroma += tint(brown, (.058,.026,-.052))
+        elif recipe == "cross":
+            # Cross process: shadows go green-cyan, highlights yellow.
+            chroma += tint(unit((.6-l)/.5), (-.05,.075,.045))
+            chroma += tint(unit((l-.55)/.4), (.07,.045,-.09))
+            chroma += tint(olive, (-.03,.05,.02))
+        elif recipe == "retro":
+            # Retro: faded warm wash, lifted milky shadows.
+            chroma += tint(unit((.75-l)/.6), (.045,.02,-.04))
+            chroma += tint(olive, (.06,-.01,-.045))
+        elif recipe in ("mono","hardmono"):
+            pass  # true monochrome: no colour tints at all
+        elif recipe == "flash":
+            # Direct flash: foreground pops, edges fall to black (vignette
+            # handled spatially); keep skin/white foreground clean.
+            chroma += tint(olive, (.075,-.012,-.054))
         else:
             chroma += tint(olive, (.075,-.012,-.054))
         if dusk:
@@ -185,18 +211,19 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spati
         scale = np.minimum(1, np.minimum(tone/np.maximum(.001,-chroma.min(2)),
                                         (1-tone)/np.maximum(.001,chroma.max(2))))
         color = tone[..., None] + chroma*scale[..., None]
-        if spatial:
+        if spatial and recipe not in ("mono","hardmono"):
             color += tint(halo[rows]/np.float32(75), (.095,.069,.044))*(1-color)
             color += tint(halation[rows]/np.float32(50)*r.get("halation",0)*.16, (.30,.055,.012))*(1-color)
         edge = ((x2+y2[rows,None])*.5)**2
         protection = np.maximum(skin, unit((.32-l)/.24))
         if spatial:
-            color *= (1-.21*vignette*edge*(1-.75*protection))[...,None]
+            color *= (1-(.42 if recipe=="flash" else .21)*vignette*edge*(1-.75*protection))[...,None]
         color = a + strength*(color-a)
         noise = rng.standard_normal(l.shape).astype(np.float32)
         amp = .023*r["grain"]*grain_scale*(.30+2.1*l*(1-l)+.55*(1-l)**2)
         color += (noise*amp)[...,None]
-        color += rng.standard_normal((*l.shape,3)).astype(np.float32)*(amp*.14)[...,None]
+        if recipe not in ("mono","hardmono"):
+            color += rng.standard_normal((*l.shape,3)).astype(np.float32)*(amp*.14)[...,None]
         result[rows] = np.rint(unit(color)*255).astype(np.uint8)
     return Image.fromarray(result)
 
