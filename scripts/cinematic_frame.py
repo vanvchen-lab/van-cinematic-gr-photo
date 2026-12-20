@@ -312,6 +312,18 @@ def composition_grid(im, kind="thirds"):
         for f in fr:
             d.line([(w*f, 0), (w*f, h)], fill=col, width=2)
             d.line([(0, h*f), (w, h*f)], fill=col, width=2)
+    elif kind == "fibonacci":
+        # golden-ratio subdivisions + spiral arcs approximation
+        x0,y0,x1,y1=0,0,w,h
+        for i in range(6):
+            if i%4==0:
+                nx=x0+(x1-x0)*0.618; d.line([(nx,y0),(nx,y1)],fill=col,width=2); x0=nx
+            elif i%4==1:
+                ny=y0+(y1-y0)*0.618; d.line([(x0,ny),(x1,ny)],fill=col,width=2); y0=ny
+            elif i%4==2:
+                nx=x1-(x1-x0)*0.618; d.line([(nx,y0),(nx,y1)],fill=col,width=2); x1=nx
+            else:
+                ny=y1-(y1-y0)*0.618; d.line([(x0,ny),(x1,ny)],fill=col,width=2); y1=ny
     elif kind == "diagonal":
         d.line([(0, 0), (w, h)], fill=col, width=2)
         d.line([(w, 0), (0, h)], fill=col, width=2)
@@ -338,7 +350,7 @@ def main():
     p.add_argument("--clarity", type=float, default=0.0, help="GR mid-frequency clarity 0-1")
     p.add_argument("--bar-scale", type=float, default=None, help="letterbox bar scale; default xpan landscape=0.25 (van-calibrated ~5.5%% bars), phone=1.0 (full-screen reference)")
     p.add_argument("--strip-bars", action="store_true")
-    p.add_argument("--grid", choices=["thirds","golden","diagonal"], default=None, help="overlay composition grid for checking framing")
+    p.add_argument("--grid", choices=["thirds","golden","diagonal","fibonacci"], default=None, help="overlay composition grid for checking framing")
     p.add_argument("--width", type=int, default=0, help="output content width px (0 = native)")
     args = p.parse_args()
 
