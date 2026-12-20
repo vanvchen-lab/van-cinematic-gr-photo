@@ -302,6 +302,22 @@ def preview_sheet(im, ratio, focal_y, focal_x):
         sheet.paste(g,(x,y+26)); d.text((x+8,y+5),f"{name} {ZH.get(name,'')}",fill=(240,240,240),font=font)
     return sheet
 
+def composition_grid(im, kind="thirds"):
+    """Overlay composition grid (thirds/golden/diagonal) for checking framing."""
+    from PIL import ImageDraw
+    out = im.convert("RGB").copy(); d = ImageDraw.Draw(out)
+    w, h = out.size; col = (255, 80, 80)
+    fr = [1/3, 2/3] if kind == "thirds" else [0.382, 0.618]
+    if kind in ("thirds", "golden"):
+        for f in fr:
+            d.line([(w*f, 0), (w*f, h)], fill=col, width=2)
+            d.line([(0, h*f), (w, h*f)], fill=col, width=2)
+    elif kind == "diagonal":
+        d.line([(0, 0), (w, h)], fill=col, width=2)
+        d.line([(w, 0), (0, h)], fill=col, width=2)
+    return out
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("input"); p.add_argument("-o", "--output", required=True)
@@ -322,6 +338,7 @@ def main():
     p.add_argument("--clarity", type=float, default=0.0, help="GR mid-frequency clarity 0-1")
     p.add_argument("--bar-scale", type=float, default=None, help="letterbox bar scale; default xpan landscape=0.25 (van-calibrated ~5.5%% bars), phone=1.0 (full-screen reference)")
     p.add_argument("--strip-bars", action="store_true")
+    p.add_argument("--grid", choices=["thirds","golden","diagonal"], default=None, help="overlay composition grid for checking framing")
     p.add_argument("--width", type=int, default=0, help="output content width px (0 = native)")
     args = p.parse_args()
 
@@ -375,6 +392,8 @@ def main():
         canvas = Image.new("RGB", box)
         canvas.paste(content, ((box[0]-content.width)//2, (box[1]-content.height)//2))
         content = canvas
+    if args.grid:
+        content = composition_grid(content, args.grid)
     bar_scale = args.bar_scale if args.bar_scale is not None else (1.0 if args.presentation=='phone' else 0.25)
     out_im = letterbox(content, args.format, bar_scale)
     if args.presentation == "phone":
@@ -386,3 +405,4 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
