@@ -20,7 +20,7 @@ FORMATS = {
 RECIPES = {
     # exposure EV, saturation, contrast S strength, shadow teal, highlight warm, grain
     "positive": dict(ev=-0.79, sat=1.17, s=0.65, teal=0.84, warm=0.77, grain=0.43, mid=0.15, halation=0.35),
-    "negative": dict(ev=-0.52, sat=0.82, s=0.40, teal=0.56, warm=0.55, grain=0.48, mid=0.1, halation=0.25),
+    "negative": dict(ev=-0.52, sat=0.82, s=0.40, teal=0.28, warm=0.85, grain=0.48, mid=0.45, halation=0.25),
     "bleach": dict(ev=-1.04, sat=0.66, s=0.99, teal=0.54, warm=0.78, grain=0.59, mid=0.0, halation=0.8),
     "golden": dict(ev=-0.69, sat=1.09, s=0.62, teal=0.70, warm=1.23, grain=0.43, mid=0.5, halation=0.6),
     "bluehour": dict(ev=-0.55, sat=1.01, s=0.54, teal=1.13, warm=0.76, grain=0.48, mid=0.1, halation=0.5),
@@ -172,6 +172,11 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spati
             chroma += tint(olive*(1-neg_green), (.075,-.012,-.054))
             chroma += tint(neg_green, (-.034,.008,.042))
             chroma += tint(neg_red, (-.018,.038,-.048))
+            # Warm brown negative base (reference: stone street, faded warm
+            # shadows, bright sky): shadows/mids lean brown, not teal-blue.
+            # Cool glass/sky keeps some blue via the cool mask taper.
+            brown = unit((.72-l)/.55)*unit(l/.10)*(1-.75*cool)*(1-.6*skin)
+            chroma += tint(brown, (.058,.026,-.052))
         else:
             chroma += tint(olive, (.075,-.012,-.054))
         if dusk:
