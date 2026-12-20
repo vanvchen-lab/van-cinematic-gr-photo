@@ -19,14 +19,14 @@ FORMATS = {
 }
 RECIPES = {
     # exposure EV, saturation, contrast S strength, shadow teal, highlight warm, grain
-    "positive": dict(ev=-0.55, sat=1.18, s=0.42, teal=0.55, warm=0.55, grain=0.45),
-    "negative": dict(ev=-0.35, sat=0.92, s=0.30, teal=0.40, warm=0.45, grain=0.50),
-    "bleach":   dict(ev=-0.65, sat=0.68, s=0.58, teal=0.35, warm=0.30, grain=0.65),
+    "positive": dict(ev=-0.85, sat=1.23, s=0.68, teal=0.97, warm=0.94, grain=0.45),
+    "negative": dict(ev=-0.62, sat=0.84, s=0.46, teal=0.78, warm=0.73, grain=0.50),
+    "bleach":   dict(ev=-1.00, sat=0.58, s=0.98, teal=0.66, warm=0.82, grain=0.65),
     # 2026-12-20 73张理光参考图蒸馏新增场景配方（见 references/scene-grading.md）
-    "golden":   dict(ev=-0.50, sat=1.14, s=0.44, teal=0.42, warm=0.85, grain=0.45),
-    "bluehour": dict(ev=-0.40, sat=1.05, s=0.38, teal=0.80, warm=0.45, grain=0.50),
-    "neon":     dict(ev=-0.70, sat=1.16, s=0.60, teal=0.55, warm=0.75, grain=0.70),
-    "portrait": dict(ev=-0.32, sat=0.95, s=0.26, teal=0.25, warm=0.55, grain=0.45),
+    "golden":   dict(ev=-0.74, sat=1.12, s=0.66, teal=0.82, warm=1.35, grain=0.45),
+    "bluehour": dict(ev=-0.60, sat=1.04, s=0.57, teal=1.32, warm=0.82, grain=0.50),
+    "neon":     dict(ev=-0.75, sat=1.18, s=0.76, teal=1.12, warm=1.05, grain=0.70),
+    "portrait": dict(ev=-0.50, sat=0.96, s=0.44, teal=0.58, warm=0.88, grain=0.45),
 }
 
 def strip_bars(im, thresh=22):
@@ -49,39 +49,55 @@ def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
 
 def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7):
     r = RECIPES[recipe]
-    a = np.asarray(im).astype(np.float32) / 255.0
-    # exposure + S-curve (deep blacks, soft highlight rolloff)
-    a = np.clip(a * (2 ** (r["ev"] * strength)), 0, 1)
-    s = r["s"] * strength
-    a = np.clip(a + s * a * (1 - a) * (a - 0.5) * 2, 0, 1)
-    # saturation with greens muted toward olive
-    lum = (0.2126 * a[..., 0] + 0.7152 * a[..., 1] + 0.0722 * a[..., 2])[..., None]
-    sat = 1 + (r["sat"] - 1) * strength
-    a = np.clip(lum + (a - lum) * sat, 0, 1)
-    green_dom = np.clip(a[..., 1] - np.maximum(a[..., 0], a[..., 2]), 0, 1)[..., None]
-    a = np.clip(a - green_dom * np.array([0.02, 0.10, 0.04]) * strength, 0, 1)
-    # split tone: teal-blue shadows, warm amber highlights
-    l = lum[..., 0]
-    shadow_w = np.clip(1 - l * 2.2, 0, 1)[..., None]
-    high_w = np.clip((l - 0.45) * 1.8, 0, 1)[..., None]
-    a = np.clip(a + shadow_w * np.array([-0.020, 0.012, 0.045]) * r["teal"] * strength * 2, 0, 1)
-    a = np.clip(a + high_w * np.array([0.045, 0.018, -0.030]) * r["warm"] * strength * 2, 0, 1)
-    out = Image.fromarray((a * 255).astype(np.uint8))
-    # highlight glow (halation), kept subtle
-    glow = out.filter(ImageFilter.GaussianBlur(radius=max(2, out.width // 240)))
-    ga = np.asarray(glow).astype(np.float32) / 255.0
-    oa = np.asarray(out).astype(np.float32) / 255.0
-    oa = np.clip(oa + np.clip(ga - 0.55, 0, 1) * 0.18 * strength, 0, 1)
-    # vignette
-    h, w = oa.shape[:2]
-    yy, xx = np.mgrid[0:h, 0:w]
-    d = np.sqrt(((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2) / np.sqrt(2)
-    oa *= (1 - 0.28 * strength * np.clip(d - 0.45, 0, 1) ** 2)[..., None]
-    # fine luminance grain, unified across the whole frame
+    w, h = im.size
+    src = np.asarray(im)
+    light = np.asarray(im.convert("L"))
+    # Blur only the highlight mask, never the detail layer.
+    glow = Image.fromarray(np.maximum(light, 180) - 180)
+    halo = np.asarray(glow.filter(ImageFilter.GaussianBlur(max(2, w / 180))))
+    dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1)
     rng = np.random.default_rng(seed)
-    g = rng.normal(0, 0.028 * r["grain"] * grain_scale, (h, w, 1)).astype(np.float32)
-    oa = np.clip(oa + g * (0.35 + 0.65 * (1 - np.abs(oa - 0.5) * 2)), 0, 1)
-    return Image.fromarray((oa * 255).astype(np.uint8))
+    result = np.empty_like(src)
+    x2 = np.linspace(-1, 1, w, dtype=np.float32)**2
+    y2 = np.linspace(-1, 1, h, dtype=np.float32)**2
+    unit = lambda z: np.clip(z, 0, 1)
+    for start in range(0, h, 192):
+        rows = slice(start, start + 192)
+        a = src[rows].astype(np.float32) / 255
+        red, green, blue = a.transpose(2, 0, 1)
+        l = .213*red + .715*green + .072*blue
+        skin = unit((red-green)*14)*unit((green-blue)*20)*unit((.42-red+green)*8)
+        # Shadowed skin has small absolute RGB differences.
+        skin = np.maximum(skin, unit((red-green+.004)*56)*unit((red-blue)*31)
+                          *unit((.34-l)*8)*unit((.22-red+green)*10))
+        olive = unit((green-blue)*10)*unit((green-red+.045)*10)
+        cool = unit((blue-red)*7)*unit((blue-green+.04)*9)
+        accent = unit((red-np.maximum(green, blue))*6)
+        # Preserve shadow steps on already dark inputs and reserve white headroom.
+        depth = (1-.68*dark)*(1-.72*skin)
+        tone = l * (1 + (2**(r["ev"]/2.2)-1)*depth*(1-l*l))
+        tone += r["s"]*l*(1-l)*(l-.52)*depth
+        tone *= 1-.13*olive-.07*cool
+        sat = r["sat"] + .35*accent + .32*cool - .46*olive
+        sat += (1-sat)*skin*.88
+        chroma = (a-l[..., None])*sat[..., None]
+        shadow = unit((.63-l)/.42)*unit(l/.16)*r["teal"]*(1-.92*skin)
+        gold = unit((l-.27)/.46)*unit((1-l)/.21)*r["warm"]*(1-.73*skin)*(1-.88*cool)
+        def tint(mask, rgb):
+            return mask[..., None]*np.asarray(rgb, dtype=np.float32)
+        chroma += tint(shadow, (-.092,.018,.088)) + tint(gold, (.119,.038,-.104))
+        chroma += tint(olive, (.075,-.012,-.054))
+        # Scale all channels together at gamut boundaries to preserve hue.
+        scale = np.minimum(1, np.minimum(tone/np.maximum(.001,-chroma.min(2)),
+                                        (1-tone)/np.maximum(.001,chroma.max(2))))
+        color = tone[..., None] + chroma*scale[..., None]
+        color += tint(halo[rows]/np.float32(75), (.095,.069,.044))*(1-color)
+        color *= (1-.21*((x2+y2[rows,None])*.5)**2)[...,None]
+        color = a + strength*(color-a)
+        noise = rng.standard_normal(l.shape).astype(np.float32)
+        color += (noise*.023*r["grain"]*grain_scale*(.18+3.28*l*(1-l)))[...,None]
+        result[rows] = np.rint(unit(color)*255).astype(np.uint8)
+    return Image.fromarray(result)
 
 def letterbox(content, fmt, bar_scale=1.0):
     f = FORMATS[fmt]; w, h = content.size
