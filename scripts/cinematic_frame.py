@@ -577,6 +577,7 @@ def preview_sheet(
     fit="crop",
     width=0,
     grid="thirds",
+    rect=None,
 ):
     from PIL import ImageDraw, ImageFont
 
@@ -602,7 +603,7 @@ def preview_sheet(
         )
     except Exception:
         font = None
-    small, box = compose(im, ratio, fit, width, focal_y, focal_x)
+    small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
     thumb_w = 440
     thumb_h = round(thumb_w * box[1] / box[0])
     ranked = []
@@ -720,9 +721,9 @@ def composition_grid(im, kind="thirds"):
     return out
 
 
-def compose(im, ratio, fit, width, fy, fx):
+def compose(im, ratio, fit, width, fy, fx, rect=None):
     if fit == "crop":
-        photo = crop_to_ratio(im, ratio, fy, fx)
+        photo = im.crop(rect) if rect is not None else crop_to_ratio(im, ratio, fy, fx)
         if width and width != photo.width:
             photo = photo.resize((width, round(width / ratio)), Image.LANCZOS)
         return photo, photo.size
@@ -768,6 +769,14 @@ def seams(canvas, x, w):
         n = min(16, w, space)
         if not n:
             continue
+        import vision
+        result = vision.lines(canvas, k, min(w, space))
+        if result is None:
+            print(f"lines={side} skipped", file=sys.stderr)
+        else:
+            total, gaps = result
+            status = "WARNING" if gaps else ("OK" if total else "NO_EVIDENCE")
+            print(f"{status} lines={side} segments={total} unmatched_y={gaps}", file=sys.stderr)
         a, b = np.split(
             np.asarray(canvas.crop((k - n, 0, k + n, canvas.height)), dtype=float),
             2,
@@ -810,8 +819,10 @@ def main():
         default="landscape",
         help="phone = rotate 90 CW into portrait canvas like the references",
     )
-    p.add_argument("--focal-x", type=float, default=0.5)
-    p.add_argument("--focal-y", type=float, default=0.5)
+    p.add_argument("--smart-crop", action="store_true",
+                   help="protect detected faces/hands and maximize saliency")
+    p.add_argument("--focal-x", type=float)
+    p.add_argument("--focal-y", type=float)
     p.add_argument("--strength", type=float, default=1.0)
     p.add_argument("--grain", type=float, default=1.0)
     p.add_argument(
@@ -860,6 +871,13 @@ def main():
     p.add_argument("--meta", type=Path)
     p.add_argument("--target-width", type=int, help="intermediate canvas width")
     args = p.parse_args()
+    if args.smart_crop and (args.mode not in ("frame", "preview") or args.fit != "crop"
+                            or args.focal_x is not None or args.focal_y is not None):
+        p.error("--smart-crop requires frame/preview, crop and no manual focal")
+    if args.focal_x is None:
+        args.focal_x = 0.5
+    if args.focal_y is None:
+        args.focal_y = 0.5
     if (args.mode == "merge") != bool(args.generated and args.meta) or (
         args.mode != "merge" and (args.generated or args.meta)
     ):
@@ -985,6 +1003,15 @@ def render(args, p, dest):
         seams(generated, x, im.width)
         print(f"merged={args.output}")
         return 0
+    rect = None
+    if args.smart_crop:
+        import vision
+        regions = vision.detect(im)
+        try:
+            rect = vision.choose(im, ratio, regions)
+        except ValueError as exc:
+            p.error(str(exc))
+        print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
     if args.mode == "preview":
         print(
             "Preview shows content only, without presentation rotation or matte.",
@@ -1004,6 +1031,7 @@ def render(args, p, dest):
             fit=args.fit,
             width=args.width,
             grid=args.grid or "thirds",
+            rect=rect,
         )
         sheet.save(dest, quality=95, subsampling=0)
         print(f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}")
@@ -1060,7 +1088,7 @@ def render(args, p, dest):
         )
         return 0
 
-    content, box = compose(im, ratio, args.fit, args.width, args.focal_y, args.focal_x)
+    content, box = compose(im, ratio, args.fit, args.width, args.focal_y, args.focal_x, rect)
     content = grade(
         content,
         args.recipe,

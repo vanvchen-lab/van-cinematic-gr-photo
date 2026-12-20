@@ -118,6 +118,23 @@ python3 scripts/cinematic_frame.py merged.png --format xpan -o final.jpg
 
 - XPan 默认横版，薄边各 5.5%。明确要手机全屏才用 `--presentation phone`，脚本一次生成各 16.6% 厚边并右转 90°。Univisium 保持四边炭黑框。不要手动再转。
 
+## 智能裁框与接缝实检
+
+独立环境为 `~/.venvs/van-cinematic-gr-photo/`（Python 3.12）。在 skill 目录运行下列命令。优先在预览和正式裁切都加 `--smart-crop`，人工指定焦点时去掉它。原命令默认行为不变。
+
+```bash
+PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
+"$PY" scripts/cinematic_frame.py input.jpg --mode preview --smart-crop --format univisium -o preview.png
+"$PY" scripts/cinematic_frame.py input.jpg --smart-crop --format univisium -o final.jpg
+"$PY" scripts/cinematic_frame.py input.jpg --mode merge --generated generated.png --meta canvas_meta.json -o merged.png
+```
+
+- MediaPipe 1.5.0 在转正、去边、校平后定位脸和手（最多 8 手）。人脸框与每只手的关键点外框各向四边留 15% 余量，截到图内后作为硬约束。日志 `face`、`hand`、`smart_crop` 为左上右下像素坐标，右下不含。交集无解退出 2，不发布新图，改比例、扩图或用 `--fit pad`。过宽图左右扩无助，优先 pad。小脸、遮挡、发型、全身、文字与地标仍要人工复核。手动焦点与 pad 不启用智能裁框。
+- 显著性用 Python 等效实现，复用 Pillow 10.2.0 与 NumPy 1.26.4，无需 Node 或 smartcrop.js。最长边 512 的缩图上计算局部细节与全局 RGB 反差，用累积和在可行区内逐像素选保留显著性最高的窗口，轻微偏好居中。评分与 smartcrop.js 不逐项等同。
+- OpenCV contrib 4.11.0.86 在 merge 贴回后自动独立检查每条接缝两侧各最多 160 列。LSD 线段水平跨度至少 16 px、端点距缝不超过 6 px，外推交点差超过 4 px 或角度差超过 8° 且无其他匹配时输出 WARNING 和 unmatched_y。报警不阻断保存，交付前复查。窄区 skipped、无候选 NO_EVIDENCE 均不能判定连续，曲线、短线及近竖直线需放大检查。
+- 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite` 和 `hand_landmarker.task`。本机缺的 EGL/GLES 库仅解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地推理，不下载模型。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
+- 基础复测用 `python3 scripts/test_vision.py`。完整复测用 `"$PY" scripts/test_vision.py 样图目录`，目录放来自 `https://storage.googleapis.com/mediapipe-assets/` 的 portrait.jpg、right_hands.jpg、woman_hands.jpg。另跑文末三项回归，重烘可在临时副本进行。
+
 ## 借鉴优化（2026-12-20，darktable 等高星项目）
 
 - **Sigmoid 色调映射**：亮度分离压缩（darktable filmic/sigmoid 思路），高光滚降不发灰、饱和色不溢色，替代纯 S 曲线。
