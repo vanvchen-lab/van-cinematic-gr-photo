@@ -109,3 +109,12 @@ python3 scripts/cinematic_frame.py input.jpg -o canvas.png --mode outpaint-canva
 依赖：Python 3 + Pillow + numpy。没有时先装，或用等效工具实现同一组参数，不要跳过调色直接交图。
 
 - **XPan 黑边默认（van 2026-12-20 试做校准）**：横图交付默认薄黑边，上下各约画布高 5.5%（脚本 `--bar-scale 0.25`，已设为默认）；参考图 16.6% 厚黑边只用于手机竖屏全屏呈现（`--presentation phone` 自动厚边）。van 原话：厚黑边「太夸张」，5.5%「刚好」。
+
+## 借鉴优化（2026-12-20，darktable 等高星项目）
+
+- **Sigmoid 色调映射**：亮度分离压缩（darktable filmic/sigmoid 思路），高光滚降不发灰、饱和色不溢色，替代纯 S 曲线。
+- **四路调色**：阴影青（teal）、中间调暖（mid）、高光暖（warm）独立控制，golden/portrait 中间调带琥珀不涨饱和。
+- **Halation**：强高光红橙光晕（胶片基底反射），neon/bleach 最强，招牌灯牌边缘渗红。
+- **颗粒升级**：暗部粗、亮部细、带轻微彩色颗粒，接近胶片。
+- **3D LUT**：`luts/van-<配方>.cube`（33³，`scripts/bake_luts.py` 重烘），可导入剪映/Premiere/达芬奇给视频用同一调色；颗粒/暗角/halation/天空蒙版是空间操作，烘不进 LUT，视频里另加。
+- **参数蒙版**：天空=上部+蓝>红+中亮度，肤色=红>绿>蓝+中低亮度，植被=绿>蓝红，定义统一在脚本 grade()，调阈值改一处。

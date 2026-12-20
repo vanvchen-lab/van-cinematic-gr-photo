@@ -219,3 +219,6 @@ A 为 gr-01 至 73，B 为 gr2-01 至 68。两批均逐张复核全画面，索�
 |68|海报荧光灯|板黑灯白|冷青琥珀|微青绿，橙啤酒|0.5/-1|neon|
 
 按主配方互斥计数：bluehour 8、golden 16、bleach 5、alpine 10、window 7、positive 11、portrait 4、neon 3、negative 4。
+
+## 借鉴优化参数（2026-12-20）
+每配方新增 mid（中间调暖）与 halation（高光红晕）参数，见脚本 RECIPES；色调映射为 sigmoid 亮度压缩；颗粒暗粗亮细带轻彩；九配方已烘焙 luts/*.cube（33³）。

@@ -19,15 +19,15 @@ FORMATS = {
 }
 RECIPES = {
     # exposure EV, saturation, contrast S strength, shadow teal, highlight warm, grain
-    "positive": dict(ev=-0.79, sat=1.17, s=0.65, teal=0.84, warm=0.77, grain=0.43),
-    "negative": dict(ev=-0.52, sat=0.82, s=0.40, teal=0.56, warm=0.55, grain=0.48),
-    "bleach": dict(ev=-1.04, sat=0.66, s=0.99, teal=0.54, warm=0.78, grain=0.59),
-    "golden": dict(ev=-0.69, sat=1.09, s=0.62, teal=0.70, warm=1.23, grain=0.43),
-    "bluehour": dict(ev=-0.55, sat=1.01, s=0.54, teal=1.13, warm=0.76, grain=0.48),
-    "neon": dict(ev=-0.69, sat=1.11, s=0.70, teal=0.98, warm=0.93, grain=0.61),
-    "portrait": dict(ev=-0.42, sat=0.95, s=0.38, teal=0.44, warm=0.74, grain=0.39),
-    "alpine": dict(ev=-0.48, sat=1.03, s=0.47, teal=0.48, warm=0.65, grain=0.41),
-    "window": dict(ev=-0.72, sat=0.87, s=0.73, teal=0.37, warm=0.57, grain=0.46),
+    "positive": dict(ev=-0.79, sat=1.17, s=0.65, teal=0.84, warm=0.77, grain=0.43, mid=0.15, halation=0.35),
+    "negative": dict(ev=-0.52, sat=0.82, s=0.40, teal=0.56, warm=0.55, grain=0.48, mid=0.1, halation=0.25),
+    "bleach": dict(ev=-1.04, sat=0.66, s=0.99, teal=0.54, warm=0.78, grain=0.59, mid=0.0, halation=0.8),
+    "golden": dict(ev=-0.69, sat=1.09, s=0.62, teal=0.70, warm=1.23, grain=0.43, mid=0.5, halation=0.6),
+    "bluehour": dict(ev=-0.55, sat=1.01, s=0.54, teal=1.13, warm=0.76, grain=0.48, mid=0.1, halation=0.5),
+    "neon": dict(ev=-0.69, sat=1.11, s=0.70, teal=0.98, warm=0.93, grain=0.61, mid=0.2, halation=1.0),
+    "portrait": dict(ev=-0.42, sat=0.95, s=0.38, teal=0.44, warm=0.74, grain=0.39, mid=0.4, halation=0.3),
+    "alpine": dict(ev=-0.48, sat=1.03, s=0.47, teal=0.48, warm=0.65, grain=0.41, mid=0.2, halation=0.25),
+    "window": dict(ev=-0.72, sat=0.87, s=0.73, teal=0.37, warm=0.57, grain=0.46, mid=0.1, halation=0.3),
 }
 
 def strip_bars(im, thresh=22):
@@ -48,7 +48,7 @@ def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
     nh = int(w / ratio); y = int((h - nh) * focal_y)
     return im.crop((0, y, w, y + nh))
 
-def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
+def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0, spatial=True):
     r = RECIPES[recipe]
     w, h = im.size
     src = np.asarray(im)
@@ -56,6 +56,9 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
     # Blur only the highlight mask, never the detail layer.
     glow = Image.fromarray(np.maximum(light, 180) - 180)
     halo = np.asarray(glow.filter(ImageFilter.GaussianBlur(max(2, w / 180))))
+    # Halation: strong highlights bleed a red-orange fringe (film base reflection).
+    hot = Image.fromarray(np.maximum(light, 205) - 205)
+    halation = np.asarray(hot.filter(ImageFilter.GaussianBlur(max(3, w / 110))))
     dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1)
     rng = np.random.default_rng(seed)
     result = np.empty_like(src)
@@ -86,7 +89,11 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
         # Preserve shadow steps on already dark inputs and reserve white headroom.
         depth = (1-.68*dark)*(1-.72*skin)
         tone = l * (1 + (2**(r["ev"]/2.2)-1)*depth*(1-l*l))
-        tone += r["s"]*l*(1-l)*(l-.52)*depth
+        # Sigmoid tone mapping (darktable filmic/sigmoid inspired): compress
+        # luminance only, hue preserved by chroma scaling below; soft toe/shoulder.
+        sig = 1/(1+np.exp(-(l-.52)*(2.2+3.4*r["s"])))
+        sig = (sig-1/(1+np.exp(.52*(2.2+3.4*r["s"]))))/(1/(1+np.exp(-.48*(2.2+3.4*r["s"])))-1/(1+np.exp(.52*(2.2+3.4*r["s"]))))
+        tone += depth*(.45*r["s"]*l*(1-l)*(l-.52) + .55*(np.clip(sig,0,1)-l)*r["s"])
         tone *= 1-.13*olive-.07*cool
         sat = r["sat"] + .35*accent + .32*cool - .46*olive
         sat += (1-sat)*skin*.88
@@ -147,6 +154,8 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
         def tint(mask, rgb):
             return mask[..., None]*np.asarray(rgb, dtype=np.float32)
         chroma += tint(shadow, (-.092,.018,.088)) + tint(gold, (.119,.038,-.104))
+        mid_mask = unit(1-np.abs(l-.48)/.34)*(1-.8*skin)*(1-.7*cool)
+        chroma += tint(mid_mask*r.get("mid",0), (.052,.016,-.046))
         chroma += tint(olive, (.075,-.012,-.054))
         if dusk:
             chroma += tint(sky, (-.16,-.014,.145))
@@ -154,13 +163,18 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
         scale = np.minimum(1, np.minimum(tone/np.maximum(.001,-chroma.min(2)),
                                         (1-tone)/np.maximum(.001,chroma.max(2))))
         color = tone[..., None] + chroma*scale[..., None]
-        color += tint(halo[rows]/np.float32(75), (.095,.069,.044))*(1-color)
+        if spatial:
+            color += tint(halo[rows]/np.float32(75), (.095,.069,.044))*(1-color)
+            color += tint(halation[rows]/np.float32(50)*r.get("halation",0)*.16, (.30,.055,.012))*(1-color)
         edge = ((x2+y2[rows,None])*.5)**2
         protection = np.maximum(skin, unit((.32-l)/.24))
-        color *= (1-.21*vignette*edge*(1-.75*protection))[...,None]
+        if spatial:
+            color *= (1-.21*vignette*edge*(1-.75*protection))[...,None]
         color = a + strength*(color-a)
         noise = rng.standard_normal(l.shape).astype(np.float32)
-        color += (noise*.023*r["grain"]*grain_scale*(.18+3.28*l*(1-l)))[...,None]
+        amp = .023*r["grain"]*grain_scale*(.30+2.1*l*(1-l)+.55*(1-l)**2)
+        color += (noise*amp)[...,None]
+        color += rng.standard_normal((*l.shape,3)).astype(np.float32)*(amp*.14)[...,None]
         result[rows] = np.rint(unit(color)*255).astype(np.uint8)
     return Image.fromarray(result)
 
