@@ -2,7 +2,7 @@
 """van cinematic + Ricoh GR photo framing/grading.
 
 Deterministic grade + letterbox measured from van's 20 reference photos:
-  xpan      content 2.66:1, black bars top/bottom each 16.6% of 9:16 canvas
+  xpan      content 2.66:1, bars each ~5.5% landscape or 16.6% phone
   univisium content 2:1,    charcoal matte border ~5.5% on a 2:1 canvas
 Outpaint mode writes a canvas + mask (white = generate) + prompt file.
 Requires Pillow + numpy.
@@ -10,7 +10,7 @@ Requires Pillow + numpy.
 import argparse, sys
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageFilter, ImageOps
 
 FORMATS = {
     # content_ratio, bar fraction of canvas height (landscape view), matte
@@ -47,7 +47,7 @@ def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
     nh = int(w / ratio); y = int((h - nh) * focal_y)
     return im.crop((0, y, w, y + nh))
 
-def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7):
+def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7, vignette=1.0):
     r = RECIPES[recipe]
     w, h = im.size
     src = np.asarray(im)
@@ -61,6 +61,10 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7):
     x2 = np.linspace(-1, 1, w, dtype=np.float32)**2
     y2 = np.linspace(-1, 1, h, dtype=np.float32)**2
     unit = lambda z: np.clip(z, 0, 1)
+    dusk = recipe in ("bluehour", "golden")
+    if dusk or recipe == "positive":
+        guide = np.asarray(im.filter(ImageFilter.GaussianBlur(max(2, w/160))))
+        height = np.linspace(0, 1, h, dtype=np.float32)[:, None]
     for start in range(0, h, 192):
         rows = slice(start, start + 192)
         a = src[rows].astype(np.float32) / 255
@@ -80,19 +84,57 @@ def grade(im, recipe, strength=1.0, grain_scale=1.0, seed=7):
         tone *= 1-.13*olive-.07*cool
         sat = r["sat"] + .35*accent + .32*cool - .46*olive
         sat += (1-sat)*skin*.88
-        chroma = (a-l[..., None])*sat[..., None]
         shadow = unit((.63-l)/.42)*unit(l/.16)*r["teal"]*(1-.92*skin)
         gold = unit((l-.27)/.46)*unit((1-l)/.21)*r["warm"]*(1-.73*skin)*(1-.88*cool)
+        # Neutral black fabric and lettering have little headroom for teal.
+        if recipe != "bleach":
+            detail = unit((.23-l)/.17)
+            shadow *= 1-.72*detail
+            tone += .42*detail*np.maximum(l-tone, 0)
+        if recipe == "bleach":
+            # Preserve lit cloud edges, including the original cool side.
+            pale = unit((l-.32)/.2)*unit((red-blue+.12)/.12)
+            shadow *= 1-pale
+            gold *= 1-.8*cool
+        if recipe == "positive":
+            rr, gg, bb = (guide[rows].astype(np.float32)/255).transpose(2, 0, 1)
+            daylight = (unit((.70-height[rows])/.6)*unit((bb-gg)/.12)
+                        *unit((gg-rr)/.12)*cool*unit((l-.19)/.16))
+            tone *= 1-.09*daylight
+            shadow *= 1-.85*daylight
+            gold *= 1-daylight
+        if dusk:
+            y = height[rows]
+            # Include muted cyan skies, fading out before peach clouds.
+            upper = unit((.57-y)/.48)
+            rr, gg, bb = (guide[rows].astype(np.float32)/255).transpose(2, 0, 1)
+            sky = (upper * unit((bb-rr+.12)/.12) * unit((bb-gg+.135)/.09)
+                   * unit((gg-rr+.025)/.048) * unit((l-.18)/.18)
+                   * unit((.96-l)/.2) * (1-skin))
+            sky *= 1 if recipe == "bluehour" else .38
+            warm = unit((red-blue)*12) * unit((green-blue)*20)
+            sunset = warm * unit((.8-y)/.18) * unit((l-.45)/.23)
+            sat += .14*sunset*(1-.88*skin)
+            # Keep reflected amber on pavement and taper teal on neutral asphalt.
+            road = unit((y-.64)/.19) * unit((red-blue+.045)/.065)
+            shadow *= (1-warm)*(1-.78*road)*(1-sky)
+            gold *= 1-sky
+            tone *= 1-.13*sky
+        chroma = (a-l[..., None])*sat[..., None]
         def tint(mask, rgb):
             return mask[..., None]*np.asarray(rgb, dtype=np.float32)
         chroma += tint(shadow, (-.092,.018,.088)) + tint(gold, (.119,.038,-.104))
         chroma += tint(olive, (.075,-.012,-.054))
+        if dusk:
+            chroma += tint(sky, (-.16,-.014,.145))
         # Scale all channels together at gamut boundaries to preserve hue.
         scale = np.minimum(1, np.minimum(tone/np.maximum(.001,-chroma.min(2)),
                                         (1-tone)/np.maximum(.001,chroma.max(2))))
         color = tone[..., None] + chroma*scale[..., None]
         color += tint(halo[rows]/np.float32(75), (.095,.069,.044))*(1-color)
-        color *= (1-.21*((x2+y2[rows,None])*.5)**2)[...,None]
+        edge = ((x2+y2[rows,None])*.5)**2
+        protection = np.maximum(skin, unit((.32-l)/.24))
+        color *= (1-.21*vignette*edge*(1-.75*protection))[...,None]
         color = a + strength*(color-a)
         noise = rng.standard_normal(l.shape).astype(np.float32)
         color += (noise*.023*r["grain"]*grain_scale*(.18+3.28*l*(1-l)))[...,None]
@@ -124,12 +166,13 @@ def main():
     p.add_argument("--focal-y", type=float, default=0.5)
     p.add_argument("--strength", type=float, default=1.0)
     p.add_argument("--grain", type=float, default=1.0)
+    p.add_argument("--vignette", type=float, default=1.0, help="corner shading multiplier (0 disables)")
     p.add_argument("--bar-scale", type=float, default=None, help="letterbox bar scale; default xpan landscape=0.25 (van-calibrated ~5.5%% bars), phone=1.0 (full-screen reference)")
     p.add_argument("--strip-bars", action="store_true")
     p.add_argument("--width", type=int, default=0, help="output content width px (0 = native)")
     args = p.parse_args()
 
-    im = Image.open(args.input).convert("RGB")
+    im = ImageOps.exif_transpose(Image.open(args.input)).convert("RGB")
     if args.strip_bars:
         im = strip_bars(im)
     ratio = FORMATS[args.format]["ratio"]
@@ -150,8 +193,8 @@ def main():
             f"Outpaint to {ratio}:1. Generate ONLY the white mask area; keep the black "
             f"area pixel-identical. Continue the existing environment with identical "
             f"perspective, horizon, light direction, color temperature, depth of field "
-            f"and sharpness. Cinematic Ricoh GR look: low-key, deep blacks, warm amber "
-            f"highlights, teal-blue shadows, fine grain. No new people, vehicles, text "
+            f"and sharpness. Match existing noise and color. Do not apply "
+            f"a grade, vignette or border. No new people, vehicles, text "
             f"or signs. See references/prompt-templates.md for the full template.\n")
         print(f"canvas={out} {canvas.size} mask={mask_path} prompt={prompt_path} "
               f"expand_px={target_w - im.width} ({(target_w/im.width-1)*100:.0f}% wider)")
@@ -159,21 +202,23 @@ def main():
 
     if args.fit == "crop":
         content = crop_to_ratio(im, ratio, args.focal_y, args.focal_x)
-    else:  # pad: no crop, black-fill to ratio
-        w, h = im.size
-        if w / h < ratio:
-            nw = round(h * ratio); content = Image.new("RGB", (nw, h), (0, 0, 0))
-            content.paste(im, ((nw - w) // 2, 0))
-        else:
-            content = crop_to_ratio(im, ratio, args.focal_y, args.focal_x)
-    if args.width and content.width != args.width:
-        content = content.resize((args.width, round(args.width / ratio)), Image.LANCZOS)
-    content = grade(content, args.recipe, args.strength, args.grain)
+        if args.width and content.width != args.width:
+            content = content.resize((args.width, round(args.width / ratio)), Image.LANCZOS)
+    else:
+        # Grade the photograph alone so padding cannot bias exposure or collect grain.
+        width = args.width or max(im.width, round(im.height * ratio))
+        box = (width, max(1, round(width / ratio)))
+        content = ImageOps.contain(im, box, Image.LANCZOS)
+    content = grade(content, args.recipe, args.strength, args.grain, vignette=args.vignette)
+    if args.fit == "pad":
+        canvas = Image.new("RGB", box)
+        canvas.paste(content, ((box[0]-content.width)//2, (box[1]-content.height)//2))
+        content = canvas
     bar_scale = args.bar_scale if args.bar_scale is not None else (1.0 if args.presentation=='phone' else 0.25)
     out_im = letterbox(content, args.format, bar_scale)
     if args.presentation == "phone":
         out_im = out_im.rotate(-90, expand=True)  # landscape top -> portrait right
-    out_im.save(args.output, quality=95)
+    out_im.save(args.output, quality=95, subsampling=0)
     print(f"saved={args.output} size={out_im.size} content_ratio={ratio} "
           f"format={args.format} recipe={args.recipe}")
     return 0
