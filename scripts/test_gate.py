@@ -106,7 +106,7 @@ class Gate(unittest.TestCase):
             self.assertEqual(c.seams(im,0,160),expected)
 
     def test_step(self):
-        for delta, expected in [(24,"ok"),(25,"rework")]:
+        for delta, expected in [(5,"ok"),(6,"minor"),(24,"minor"),(25,"rework")]:
             im = Image.new("RGB",(320,200),"gray")
             im.paste((128+delta,)*3,(160,0,320,200))
             self.assertEqual(c.seams(im,0,160),expected)

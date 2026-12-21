@@ -9,7 +9,7 @@ import numpy as np
 
 assert list(c.RECIPES)[:21] == "positive negative bleach golden bluehour neon portrait alpine window mono hardmono cross retro flash standard vivid softmono hicontrast hdrtone cinema_yellow cinema_green".split()
 assert set(PROFILES) == set(c.RECIPES) == set(c.preview_font()[1])
-assert len(PROFILES) == 35
+assert len(PROFILES) == 36
 
 from unittest.mock import patch
 from tempfile import TemporaryDirectory

@@ -876,9 +876,34 @@
         "fine detail",
         "shadow chroma NR"
       ]
+    },
+    "van-print400.cube": {
+      "recipe": "print400",
+      "gamut": "soft-v1",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 32,
+      "sampling": "float32",
+      "decimals": 6,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
+      ]
     }
   },
-  "generation": ".generation-v2tj20di",
+  "generation": ".generation-0ald5e9u",
   "files": {
     "van-positive.cube": "6eca302bb0d4adf51e682011262ad7e1d62d422757a136e508d16d47e1d7ec9f",
     "van-negative.cube": "9b0764fed1bf3d37166c7d7c6dda30a289c9447edaa1a00c8f88f8f4d9996feb",
@@ -914,6 +939,7 @@
     "van-fuji_chrome.cube": "ece8cbb0feeb5ad8a26a810b4aa8eaf475d7a6bd5512233000e1dcde73486ba4",
     "van-fuji_velvia.cube": "172dfc245798891f426169ead45f89bf7efaa6d4a242b0ade9e327561cdfcabd",
     "van-fuji_eterna.cube": "524b2c585f9f1e06af9cddb88addfaeeb3c820ba765632bfcb7014c64d1f15cb",
-    "van-fuji_reala.cube": "423cdc711c8be355477ee2f80c23ef6d460438bfab4621251944dcebe69a88f1"
+    "van-fuji_reala.cube": "423cdc711c8be355477ee2f80c23ef6d460438bfab4621251944dcebe69a88f1",
+    "van-print400.cube": "ddc529dd5a01c0533823aa19bb40a8678fa8370603cc3b3b19d232556dd26ba4"
   }
 }

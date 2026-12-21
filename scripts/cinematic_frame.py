@@ -232,6 +232,10 @@ for _name, _recipe in RECIPES.items():
     _recipe["tail"] = 0 if _name in MONO else .10
 
 
+RECIPES["print400"] = dict(ev=-.09, sat=.91, s=.41, teal=.43, warm=.53,
+    grain=.48, mid=.19, halation=.23, tk=.015, lo=-.12, hi=-.17,
+    wb_a=.006, wb_m=.003, cluster=.53, tail=.07)
+
 LEGACY = {k: RECIPES[k].copy() for k in ("positive", "negative", "bleach")}
 RECIPES["positive"].update(lo=.14, hi=-.10, hue=-.035, wb_a=.012, wb_m=.004,
                            teal=.65, warm=.65)
@@ -796,6 +800,10 @@ def grade(
             if spatial:
                 detail = (light[rows].astype(np.float32)-local[rows])/255
                 tone = unit(tone + .085*np.tanh(detail*9)*(1-.75*skin))
+        if spatial and drc and recipe in BRANDS and not legacy:
+            # Protect source separation before gamut mapping and quantization.
+            floor = .90*l*unit((.32-l)/.18)
+            tone += drc*np.maximum(floor-tone, 0)
         chroma = (a - l[..., None]) * sat[..., None]
 
         if spatial and recipe == "gr_night":
@@ -836,6 +844,11 @@ def grade(
             chroma += tint(unit((0.6 - l) / 0.5), (-0.05, 0.075, 0.045))
             chroma += tint(unit((l - 0.55) / 0.4), (0.07, 0.045, -0.09))
             chroma += tint(olive, (-0.03, 0.05, 0.02))
+        elif recipe == "print400":
+            # Cool paper blacks and warm upper midtones, taper at paper white.
+            tone = .019 + .958*tone
+            chroma += tint(unit((.44-l)/.36)*(1-skin), (-.018,.009,.016))
+            chroma += tint(4*l*(1-l)*l, (.032,.006,-.027))
         elif recipe == "retro":
             # Retro: faded warm wash, lifted milky shadows.
             chroma += tint(unit((0.75 - l) / 0.6), (0.045, 0.02, -0.04))
@@ -1039,6 +1052,7 @@ def preview_font():
         "hardmono": "硬黑白",
         "cross": "正负逆冲",
         "retro": "复古",
+        "print400": "彩负印相",
         "flash": "闪光直打",
     }
     ZH.update({k: v[1] for k,v in BRANDS.items()})
@@ -1119,7 +1133,7 @@ def preview_sheet(
     scores = rank(small)
     ranked = []
     names = list(RECIPES)
-    cols = 7 if ratio < 1 else 2
+    cols = 6 if ratio < 1 else 2
     rows = (len(names) + cols - 1) // cols
     sheet = Image.new("RGB", budget((cols * thumb_w, rows * (thumb_h + 26))), (18, 18, 18))
     d = ImageDraw.Draw(sheet)
@@ -1243,7 +1257,7 @@ def compose(im, ratio, fit, width, fy, fx, rect=None):
         if width > photo.width:
             raise ValueError(f"--width would upscale crop beyond {photo.width}px")
         if width and width != photo.width:
-            photo = photo.resize((width, round(width / ratio)), Image.LANCZOS)
+            photo = photo.resize((width, max(1, round(width / ratio))), Image.LANCZOS)
         print(
             f"source={im.size} content={photo.size} canvas={photo.size}",
             file=sys.stderr,
@@ -1313,6 +1327,22 @@ def wide_bands(canvas, k, space):
             yield gap, start, stop
 
 
+def flat_step(a, b):
+    """Flag a coherent discontinuity above the local gradient on smooth strips."""
+    if min(a.shape[1], b.shape[1]) < 4 or len(a) < 32:
+        return False
+    left, right = a[:, -4:].astype(float), b[:, :4].astype(float)
+    slopes = np.concatenate([np.diff(z, axis=1) for z in (left, right)], axis=1)
+    step = right[:, 0] - left[:, -1] - np.median(slopes, axis=1)
+    quiet = np.abs(slopes).mean((1, 2)) < 1.6
+    for sign in (-1, 1):
+        hits = (sign*step >= 6) & quiet[:, None]
+        counts = np.cumsum(np.pad(hits, ((1,0),(0,0))), axis=0)
+        if np.any(counts[32:] - counts[:-32] >= 28):
+            return True
+    return False
+
+
 def seam_metrics(a, b):
     """Measure adjacent RGB bands in floating point for both axes."""
     residual = abs(a.mean(1) - b.mean(1)).mean(1)
@@ -1365,6 +1395,9 @@ def seams(canvas, x, w, vertical=False):
             axis=1,
         )
         residual, colour, detail, run, jump, offset, gain, method, severe = seam_metrics(a, b)
+        if flat_step(a, b):
+            warn = True
+            print(f"WARNING flat_step={side} manual review", file=sys.stderr)
         if len(residual) >= 16:
             windows = np.lib.stride_tricks.sliding_window_view(residual, 16)
             persistent = np.percentile(windows, 25, axis=1) > 48

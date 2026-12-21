@@ -42,6 +42,7 @@ PROFILES = {
     "fuji_velvia": ("land", "hard", .50,.23,.34),
     "fuji_eterna": ("dusk", "warm", .36,.18,.15),
     "fuji_reala": ("street", "hard", .57,.26,.10),
+    "print400": ("street", "warm", .55,.22,.12),
 }
 
 
@@ -159,14 +160,22 @@ def rank(im):
     # furnishings under tungsten light. Keep confirmed faces independent.
     environment = (sky>.38 and skin.mean()<.035) or (
         skin.mean()>.32 and .5*skin.mean()<skin[center].mean()<1.15*skin.mean() and std>.16)
+    # A small warm opening below a cool sky can be hidden by a large foreground.
+    dawn = False
+    if sky > .22 and smooth < .035 and mean < .44 and not lamps:
+        band = ((r-b > .12) & (y > .55))[:45]
+        dawn = np.lib.stride_tricks.sliding_window_view(band, (4,16)).mean((2,3)).max() >= .85
+    # A large person box may be the photographer's legs or equipment.
+    environment |= mean > .55 and grass > .25 and skin.mean() < .10
     subject = person>.22 and mean>.14 and not lamps and not environment
     skin_hint = (detector=="pixels" and not night and skin[center].mean()>.19
                  and skin.mean()<.15)
-    if (face and mean>.14) or (subject and not sunset) or (skin_hint and not sunset):
+    diffuse = delta<-.105 and std>.205 and skin.mean()>.32 and (y>.8).mean()<.02
+    if (face and mean>.14) or ((subject or skin_hint) and not (sunset or dawn)):
         scene = "portrait"
     elif sunset:
         scene = "sunset" if mean>.39 or amber>.22 or (horizon>.20 and std>.24) else "dusk"
-    elif twilight:
+    elif twilight or dawn:
         scene = "dusk"
     elif window:
         scene = "backlit"
@@ -174,8 +183,13 @@ def rank(im):
         scene = "night"
     elif sat<.052 and side>.125 and delta<-.07:
         scene = "backlit"
+    elif .035 < sat < .052 and grass > .08 and (y>.8).mean() > .04:
+        scene = "land"
     elif sat<.052:
         scene = "gray"
+    elif diffuse:
+        # A dark object on diffusely lit warm fabric lacks a bright backlight.
+        scene = "street"
     elif delta<-.105 and std>.205:
         scene = "backlit"
     elif grass>.115 or (sky>.22 and smooth<.06) or (mean>.55 and edge<.025 and (b>r+.035)[45:].mean()>.26):
@@ -192,8 +206,10 @@ def rank(im):
         light = "back"
     elif scene=="portrait":
         light = "side" if side>.11 or std>.23 else "soft"
-    elif twilight:
+    elif twilight or (dawn and scene=="dusk"):
         light = "cool"
+    elif diffuse and scene=="street":
+        light = "soft"
     elif warmth>.105:
         light = "warm"
     elif warmth<-.09 and (scene!="land" or std<.21):
@@ -209,6 +225,10 @@ def rank(im):
     scores = {}
     for name,(subject,key_light,m,c,s) in PROFILES.items():
         penalty = 45*(subject!=scene)+12*(key_light!=light)
+        # The hard clip starts near input 0.214. Discount only when much
+        # of the photo would lose information that is still present.
+        if name == "hicontrast" and scene == "gray":
+            penalty += min(16., 80*max(0., ((y>.02) & (y<.214)).mean()-.10))
         scores[name] = max(0.,100-penalty-32*abs(mean-m)-55*abs(std-c)-42*abs(sat-s))
     ordered = dict(sorted(scores.items(), key=lambda item:-item[1]))
     print(f"scene={scene} light={light} detector={detector} face={int(face)} person={person:.3f} "

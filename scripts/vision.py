@@ -278,6 +278,11 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
             reasons.append("cut")
         if focal is not None and overlap[best] < focal[axis+2]-focal[axis]:
             reasons.append("focal")
+        # A feasible box may still sit flush against a newly cut edge.
+        margin = max(1, round(span*.015))
+        if any((start > 0 and box[axis]-start < margin) or
+               (start < travel and start+span-box[axis+2] < margin) for box in boxes):
+            reasons.append("tight")
         review = bool(reasons)
         report.clear()
         report.update(axis="xy"[axis], reasons=reasons,

@@ -25,6 +25,7 @@ def main():
     base = sys.executable
     venv = options.venv_python
     suites = [
+        ("print", base, "test_print", []),
         ("rules", base, "test_rules", []),
         ("composition", base, "test_composition", []),
         ("gate", base, "test_gate", []),

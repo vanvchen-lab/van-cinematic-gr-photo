@@ -153,8 +153,8 @@ def round_two(d):
     doc = (
         Path(c.__file__).resolve().parents[1] / "references/scene-grading.md"
     ).read_text()
-    assert c.recipe_table() in doc and len(c.RECIPES) == 35
-    print("R8 generated table matches 35 recipes")
+    assert c.recipe_table() in doc and len(c.RECIPES) == 36
+    print("R8 generated table matches 36 recipes")
     with patch.dict(c.os.environ, VAN_CJK_FONT="/missing.ttf"):
         log = run(src, out, "--overwrite", "--mode", "preview")
         assert "WARNING font" in log and all(name + "=" in log for name in c.RECIPES)
@@ -183,7 +183,7 @@ def round_two(d):
             ref = Image.open(one).resize((440, row - 26), Image.LANCZOS)
             x, y = i % 2 * 440, i // 2 * row
             assert np.array_equal(ref, sheet.crop((x, y + 26, x + 440, y + row))), name
-        print("R10", fit, width, "35/35 pixel exact")
+        print("R10", fit, width, "36/36 pixel exact")
 
 
 def suite(d):
@@ -362,7 +362,7 @@ def suite(d):
         assert a.getpixel((0, 0)) == c.grade(
             im.crop((0, 0, 1, 1)), name, spatial=False
         ).getpixel((0, 0))
-    print("10 35 isolated pixels vs scene PASS")
+    print("10 36 isolated pixels vs scene PASS")
     wide = d / "wide.png"
     Image.new("RGB", (2660, 1000), "white").save(wide)
     for mode, size in [("landscape", (2660, 1124)), ("phone", (1498, 2660))]:
