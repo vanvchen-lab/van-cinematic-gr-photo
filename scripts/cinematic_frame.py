@@ -20,6 +20,9 @@ import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
 from matching import rank
+import expansion
+from decision import shortlist, tune, clipped_tiles
+from emulsion import develop
 import subject_colour
 from safeguards import budget, digest, prompt, staged, validate, target, screen_ratio
 
@@ -535,6 +538,12 @@ def seam_displacement(a, b, *, evidence=False):
                                      else gain >= 1.6 and abs(offset) < 8)
         candidates.append((severe, gain, offset, mode))
     severe, gain, offset, mode = max(candidates)
+    if not severe:
+        from inspection import relative_displacement
+        motion=relative_displacement(a,b)
+        if motion is not None:
+            offset,gain=motion
+            mode,severe="local",True
     return (offset, gain, mode, severe) if evidence else (offset, gain)
 
 
@@ -650,15 +659,17 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
-    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False, finish=False, focus_mask=None, subject_mask=None, subject_original=False,
+    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
 ):
     if recipe == "selective":
         if not spatial or _lut:
             raise ValueError("selective requires a spatial mask, no static LUT")
-        return subject_colour.render(im,subject_mask,original=subject_original)
+        return subject_colour.render(im,subject_mask,original=subject_original,style=subject_style)
     if rich and (legacy or original_gamut):
         raise ValueError("rich requires current gamut and recipes")
-    if (finish or focus_mask is not None) and (not spatial or legacy or original_gamut):
+    if depth_map is not None and focus_mask is not None:
+        raise ValueError("choose one optical mask")
+    if (finish or depth_map is not None or focus_mask is not None) and (not spatial or legacy or original_gamut):
         raise ValueError("finish and focus mask require current spatial rendering")
     family = recipe.split("_")[0]
     lift_ratio, shoulder, texture, cluster, blur_ratio = FINISH.get(family, FINISH["gr"])
@@ -977,6 +988,7 @@ def grade(
             span_in = np.ptp(a,axis=2)
             reserve = 1 - .85*unit((span_in-.46)/.35)
             chroma += delta*reserve[...,None]
+            tone,chroma = develop(recipe,a,l,skin,tone,chroma)
         if recipe == "standard":
             tone, chroma = l, a-l[..., None]
         if rich and recipe not in MONO and recipe != "standard":
@@ -1094,6 +1106,9 @@ def grade(
                 mix = np.clip(glow[rows].astype(np.float32) / 105 * hdf * 0.55, 0, 1)
                 processed[rows] = quantize(1 - (1 - arr) * (1 - mix[..., None]))
         out = Image.fromarray(processed)
+    if depth_map is not None:
+        from optics import aperture
+        out = aperture(out,depth_map,min(w,h)*blur_ratio*1.15)
     if focus_mask is not None:
         out = defocus(out,focus_mask,max(.75,min(w,h)*blur_ratio))
     if spatial and grain_scale:
@@ -1239,7 +1254,42 @@ def tone_review(source, graded, name):
             review = True
             print(f"WARNING tone={label} recipe={name} before={old/total:.2%} "
                   f"after={new/total:.2%} manual review", file=sys.stderr)
+    lum,channel = clipped_tiles(source,graded)
+    if lum >= .08 or channel >= .18:
+        review = True
+        print(f"WARNING local_clip recipe={name} tone={lum:.2%} channel={channel:.2%}",file=sys.stderr)
     return review
+
+
+def recommend(content, context, selection, subject_mask=None, auto_strength=False, **options):
+    local = {}
+    # An automatic spatial effect must not silently cancel requested optics.
+    optics_requested = any(options.get(k) is not None for k in ("depth_map","focus_mask"))
+    scores = rank(content,subject_mask=subject_mask,selection=None if optics_requested else selection,
+                  evidence=local,quiet=True)
+    if "mask" in selection and subject_mask is None:
+        reason = subject_colour.review_auto(content,selection["mask"],local["faces"],
+                                             options.get("subject_style","natural"))
+        print("selective_trial="+reason,file=sys.stderr)
+        if reason != "ok":
+            del selection["mask"], scores["selective"]
+    scene = local["scene"]
+    if context is not None and "selective" not in scores:
+        original = {}
+        prior = rank(context,evidence=original,quiet=True)
+        # Source anchors the story. A visible face in a close crop takes priority.
+        if not local["faces"] or scene != "portrait":
+            weight = .68 if scene != original["scene"] else .30
+            combined = {k:weight*prior[k]+(1-weight)*v for k,v in scores.items()}
+            scores = dict(sorted(combined.items(),key=lambda pair:-pair[1]))
+            scene = original["scene"]
+    scores = shortlist(content,scores,grade,options,local["faces"])
+    key = next(iter(scores))
+    if auto_strength and key!="selective":
+        selection.update(tune(content,key,grade,options,local["faces"]))
+    print(f"scene={scene} crop_scene={local['scene']} light={local['light']} detector={local['detector']} "
+          "top3="+",".join(f"{k}:{scores[k]:.2f}" for k in list(scores)[:3]))
+    return scores
 
 
 def preview_sheet(
@@ -1255,8 +1305,8 @@ def preview_sheet(
     clarity=0.0,
     fit="crop",
     width=0,
-    grid="thirds",
-    rect=None, legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None, subject_mask=None, subject_original=False,
+    grid="thirds", auto_strength=False,
+    rect=None, legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
 ):
     from PIL import ImageDraw
 
@@ -1265,8 +1315,13 @@ def preview_sheet(
     thumb_w = 440
     thumb_h = round(thumb_w * box[1] / box[0])
     selection = {}
-    scores = rank(small,subject_mask=subject_mask,selection=selection)
+    scores = recommend(small,im if fit=="crop" and im.size!=small.size else None,
+                       selection,subject_mask,auto_strength=auto_strength,subject_style=subject_style,strength=strength,grain_scale=grain,vignette=vignette,
+                       rich=rich,finish=finish,legacy=legacy,original_gamut=original_gamut,
+                       hdf=hdf,drc=drc,clarity=clarity,depth_map=depth_map, focus_mask=focus_mask)
     subject_mask = selection.get("mask",subject_mask)
+    strength = selection.get("strength",strength)
+    grain = selection.get("grain_scale",grain)
     ranked = []
     names = list(PHOTO_RECIPES if subject_mask is not None else RECIPES)
     cols = 6 if ratio < 1 else 2
@@ -1278,7 +1333,7 @@ def preview_sheet(
         g = grade(
             small,
             name,
-            finish=finish, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
+            finish=finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, subject_style=subject_style, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -1347,7 +1402,8 @@ def preview_sheet(
         reference = pad(small,box,14 if ratio==2 else 0)
         sheet.paste(reference.resize((thumb_w,thumb_h),Image.LANCZOS),(thumb_w,y+26))
         d.text((thumb_w+8,y+1),"Original",font=font,fill="white")
-    score, i = max(ranked, key=lambda pair: (pair[0], names[pair[1]]=="selective"))
+    i = names.index(next(iter(scores)))
+    score = scores[names[i]]
     d.text(
         ((i % cols) * thumb_w + 352, (i // cols) * (thumb_h + 26) + 1),
         "TOP 1",
@@ -1503,13 +1559,18 @@ def seam_metrics(a, b):
     run = seam_run(a, b)
     jump = np.median(abs(a[:, -1] - b[:, 0]).mean(1))
     offset, gain, method, shifted = seam_displacement(a, b, evidence=True)
-    severe = (run >= 40 or (colour > 24 and jump > 24) or detail > 14
+    # An object several pixels away can dominate the broad strip while
+    # the actual join is continuous. Require local evidence in that case.
+    inner = abs(sharp(a[:,-4:])-sharp(b[:,:4]))
+    adjacent = max(np.median(abs(np.diff(z,axis=1))) for z in (a[:,-4:],b[:,:4])) if a.shape[1]>1 else 0
+    abrupt = detail > 14 and (inner > 8 or jump > max(6,1.6*adjacent) or run >= 8)
+    severe = (run >= 40 or (colour > 24 and jump > 24) or abrupt
               or (detail > 12 and jump > 12)
               or shifted)
     return residual, colour, detail, run, jump, offset, gain, method, severe
 
 
-def seams(canvas, x, w, vertical=False):
+def seams(canvas, x, w, vertical=False, *, native_verified=False):
     if vertical:
         canvas = canvas.transpose(Image.Transpose.TRANSPOSE)
     worst = "ok"
@@ -1534,6 +1595,11 @@ def seams(canvas, x, w, vertical=False):
                 file=sys.stderr,
             )
         warn = result is not None and bool(gaps)
+        from inspection import boundary_flags
+        flags=boundary_flags(canvas,k,min(w,space))
+        if flags:
+            warn=True
+            print(f"WARNING environment={side} risks={','.join(flags)} manual review",file=sys.stderr)
         for gap, lo, hi in wide_bands(canvas, k, min(w, space)):
             warn = True
             print(f"WARNING wide_band={side} gap={gap} {spans}=[{lo},{hi}) manual review", file=sys.stderr)
@@ -1543,6 +1609,15 @@ def seams(canvas, x, w, vertical=False):
             axis=1,
         )
         residual, colour, detail, run, jump, offset, gain, method, severe = seam_metrics(a, b)
+        # After strong decimation the 16-pixel band may span a different
+        # object. Keep the alert, but require a discontinuity for rejection
+        # when the original join passed at full scale.
+        if (native_verified and severe and detail>14 and jump<=10 and run<8
+                and abs(offset)<4 and n>=4):
+            adjacent = max(np.median(abs(np.diff(z,axis=1))) for z in (a[:,-4:],b[:,:4]))
+            if jump<=adjacent:
+                print(f"WARNING scale_dependent_detail={side}",file=sys.stderr)
+                severe=False
         if flat_step(a, b):
             warn = True
             print(f"WARNING flat_step={side} manual review", file=sys.stderr)
@@ -1570,8 +1645,8 @@ def seams(canvas, x, w, vertical=False):
     return worst
 
 
-def require_seams(canvas, start, width, vertical):
-    if seams(canvas, start, width, vertical) == "rework":
+def require_seams(canvas, start, width, vertical, *, native_verified=False):
+    if seams(canvas, start, width, vertical,native_verified=native_verified) == "rework":
         raise ValueError("severe seam: 拒绝保存，请重扩问题侧后重新合成")
 
 
@@ -1583,29 +1658,36 @@ def main():
             "frame: recipe, presentation, XPan bar-scale. frame/preview: width, fit, "
             "crop focal or smart-crop, grid, rich and grade controls. outpaint-canvas: "
             "target-width, left-frac or target-height, top-frac. merge: generated, meta, inherited format. "
-            "All: format, strip-bars, straighten, overwrite. --self-check runs alone."
+            "All: format, strip-bars, straighten, overwrite. --self-check [--strict] runs alone."
         ),
     )
-    if sys.argv[1:] == ["--self-check"]:
+    if sys.argv[1:] in (["--self-check"],["--self-check","--strict"]):
         from PIL import features
 
         import vision
 
         print("CMS", bool(SRGB), "FreeType", features.check("freetype2"))
-        print("CJK", bool(preview_font()[0]))
-        vision.diagnostics()
-        return 0
+        cjk = bool(preview_font()[0])
+        print("CJK", cjk)
+        ok = vision.diagnostics() and bool(SRGB) and features.check("freetype2") and cjk
+        return int("--strict" in sys.argv and not ok)
     p.add_argument(
         "--require-protection",
         action="store_true",
-        help="require working face and hand detectors with smart-crop",
+        help="require working face, hand and body detectors with smart-crop",
     )
     p.add_argument("input")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
     p.add_argument("--finish", action="store_true", help="brand texture and dynamic range (F+)")
+    p.add_argument("--subject-style",choices=tuple(subject_colour.STYLES),default="natural")
     p.add_argument("--subject-original", action="store_true", help="selective only: preserve white-mask pixels exactly in PNG")
+    for flag in ("--gray-point","--colour-point"):
+        p.add_argument(flag,nargs=3,type=int,action="append",default=[],metavar=("X","Y","R"),
+                       help="refine a connected colour patch within radius R on the corrected photo")
+    p.add_argument("--subject-trimap",type=Path,help="0 gray, 128 keep mask, 255 colour, before crop")
     p.add_argument("--subject-mask", type=Path, help="selective colour: corrected L PNG or auto for local people")
+    p.add_argument("--depth-map", type=Path, help="auto with focus mask, or corrected L PNG, far 0, sharp 128, near 255")
     p.add_argument("--focus-mask", type=Path, help="aligned grayscale PNG, white keeps subject sharp")
     p.add_argument("--rich", action="store_true", help="selective midtone colour (R+)")
     p.add_argument("--original-gamut", action="store_true", help="restore pre-calibration gamut limit")
@@ -1634,12 +1716,15 @@ def main():
         action="store_true",
         help="protect detected faces/hands and maximize saliency",
     )
+    p.add_argument("--look-direction",choices=("left","right","neutral"),
+                   help="override inferred head direction for smart crop")
     p.add_argument("--subject-rect", type=int, nargs=4, action="append", default=[],
                    metavar=("L","T","R","B"), help="required corrected rectangle, repeatable with --smart-crop")
     p.add_argument("--focal-rect", type=int, nargs=4, metavar=("L","T","R","B"),
                    help="soft rectangle in corrected pixels for --smart-crop")
     p.add_argument("--focal-x", type=float)
     p.add_argument("--focal-y", type=float)
+    p.add_argument("--auto-strength",action="store_true",help="trial strength and noise-aware grain for auto")
     p.add_argument("--strength", type=float, default=1.0)
     p.add_argument("--grain", type=float, default=1.0)
     p.add_argument(
@@ -1694,7 +1779,45 @@ def main():
     p.add_argument("--target-height", type=int, help="intermediate portrait height")
     p.add_argument("--screen-size", help="exact portrait aspect, e.g. 1206x2622")
     p.add_argument("--seam-meta", type=Path, help="recheck full merged frame after grading")
+    p.add_argument("--previous-meta",type=Path,help="resume a verified intermediate merge, inherit framing and previous seams")
+    p.add_argument("--studio",action="store_true",
+                   help="require smart protection and default to automatic recipe and strength")
     args = p.parse_args()
+    explicit = {a.split("=")[0] for a in sys.argv[1:] if a.startswith("--")}
+    if args.studio:
+        if args.mode not in ("preview","frame") or args.seam_meta:
+            p.error("--studio is for initial framing, use --seam-meta without --studio after merge")
+        args.smart_crop = args.require_protection = True
+        if "--recipe" not in explicit:
+            args.recipe="auto"
+        if args.recipe=="selective" and args.subject_mask is None:
+            args.subject_mask=Path("auto")
+        if (args.recipe=="auto" and not args.subject_mask and
+                not explicit.intersection({"--grain","--strength"})):
+            args.auto_strength=True
+    if args.previous_meta:
+        if args.mode!="outpaint-canvas" or args.strip_bars or args.photo_rect or args.straighten:
+            p.error("resume with an unmodified merged image and --mode outpaint-canvas")
+        if any(a.split("=")[0] in ("--format","--screen-size","--left-frac","--top-frac","--target-width","--target-height") for a in sys.argv[1:]):
+            p.error("framing is inherited from previous metadata")
+        try:
+            args.previous=expansion.read(args.previous_meta)
+        except (OSError,ValueError) as exc:
+            p.error(str(exc))
+        args.format=args.previous.get("format")
+        if not isinstance(args.format,str) or args.format not in FORMATS:
+            p.error("invalid previous format")
+        screen=args.previous.get("screen_size")
+        if screen is not None:
+            try:
+                screen_ratio(screen,FORMATS[args.format]["ratio"])
+            except ValueError as exc:
+                p.error(str(exc))
+            args.screen_size="x".join(map(str,screen))
+    if (args.gray_point or args.colour_point) and not args.subject_mask:
+        p.error("mask points require --subject-mask auto or an explicit mask")
+    if args.subject_trimap and not args.subject_mask:
+        p.error("--subject-trimap requires --subject-mask auto or an explicit mask")
     if args.subject_mask is not None:
         if args.mode not in ("frame","preview"):
             p.error("--subject-mask requires frame or preview")
@@ -1703,7 +1826,11 @@ def main():
                 args.recipe="auto"
             else:
                 p.error("--subject-mask requires --recipe auto or selective")
-    if (args.finish or args.focus_mask) and (args.legacy or args.original_gamut):
+    if (args.focus_mask or args.depth_map) and (args.subject_mask or args.recipe=="selective"):
+        p.error("selective and optical masks are separate effects")
+    if args.depth_map and ((args.focus_mask is not None)!=(str(args.depth_map)=="auto") or args.mode not in ("frame","preview")):
+        p.error("depth auto requires --focus-mask, explicit depth PNG must be used alone in frame/preview")
+    if (args.finish or args.depth_map or args.focus_mask) and (args.legacy or args.original_gamut):
         p.error("finish and focus mask require current rendering")
     if args.rich and (args.legacy or args.original_gamut):
         p.error("--rich conflicts with --legacy and --original-gamut")
@@ -1719,7 +1846,11 @@ def main():
         p.error("--seam-meta requires frame")
     if args.target_height is not None and args.mode != "outpaint-canvas":
         p.error("--target-height requires outpaint-canvas")
-    explicit = {a.split("=")[0] for a in sys.argv[1:] if a.startswith("--")}
+    if args.auto_strength and ("--strength" in explicit or "--grain" in explicit or
+            args.mode not in ("preview","frame") or (args.mode=="frame" and args.recipe!="auto")):
+        p.error("--auto-strength requires auto or preview without fixed strength/grain")
+    if args.look_direction and not args.smart_crop:
+        p.error("--look-direction requires --smart-crop")
     if args.subject_rect and not args.smart_crop:
         p.error("--subject-rect requires --smart-crop")
     if args.focal_rect and not args.smart_crop:
@@ -1729,6 +1860,19 @@ def main():
     ignored = set()
     if args.mode != "frame":
         ignored.update(("recipe", "presentation", "bar-scale"))
+    if args.mode=="preview" and args.recipe=="selective":
+        ignored.discard("recipe")
+    if args.subject_original and "--subject-style" in explicit and args.subject_style!="original":
+        p.error("use either --subject-original or --subject-style")
+    if args.subject_original:
+        args.subject_style="original"
+    args.subject_original=args.subject_style=="original"
+    if "--subject-style" in explicit and (args.mode not in ("frame","preview") or
+            (args.mode=="frame" and args.recipe not in ("auto","selective"))):
+        p.error("--subject-style requires selective or auto")
+    if args.subject_original and (args.mode not in ("frame","preview") or
+            (args.mode=="frame" and args.recipe not in ("selective","auto"))):
+        p.error("--subject-original requires selective or auto")
     if args.mode not in ("frame", "preview"):
         ignored.update(
             "width fit rich finish focus-mask strength grain vignette hdf drc clarity grid focal-x focal-y".split()
@@ -1774,10 +1918,10 @@ def main():
         v = getattr(args, name)
         if not math.isfinite(v) or not 0 <= v <= 1:
             p.error(f"--{name.replace('_', '-')} must be within [0, 1], got {v}")
-    for name in ("strength", "grain", "vignette"):
+    for name,limit in (("strength",3),("grain",8),("vignette",4)):
         v = getattr(args, name)
-        if not math.isfinite(v) or v < 0 or v > 1e6:
-            p.error(f"--{name} must be a finite number within 0..1000000, got {v}")
+        if not math.isfinite(v) or v < 0 or v > limit:
+            p.error(f"--{name} must be a finite number within 0..{limit}, got {v}")
     if args.bar_scale is not None and (
         not math.isfinite(args.bar_scale) or not 0 <= args.bar_scale <= MAX_BAR_SCALE
     ):
@@ -1806,10 +1950,16 @@ def publish(args,p):
         ]
     in_path = Path(args.input)
     sources = [in_path] + ([args.generated, args.meta] if args.generated else [])
+    if args.previous_meta:
+        sources.append(args.previous_meta)
     if args.seam_meta:
         sources.append(args.seam_meta)
+    if args.subject_trimap:
+        sources.append(args.subject_trimap)
     if args.focus_mask:
         sources.append(args.focus_mask)
+    if args.depth_map and str(args.depth_map)!="auto":
+        sources.append(args.depth_map)
     if args.subject_mask is not None and str(args.subject_mask)!="auto":
         sources.append(args.subject_mask)
     for t in targets:
@@ -1912,35 +2062,83 @@ def render(args, p, dest):
         require_seams(generated, top if vertical else x, im.height if vertical else im.width, vertical)
         generated.save(dest, icc_profile=SRGB_BYTES)
         verify(dest, im, x, top)
-        return f"merged={args.output}"
+        if meta.get("history"):
+            expansion.history(generated,meta,FORMATS,require_seams)
+        state="ready_for_grade" if target(generated.size,meta["ratio"])==generated.size else "next_canvas"
+        return f"merged={args.output} status={state}"
     rect = None
     subject_mask = None
     if args.subject_mask is not None and args.mode in ("frame","preview"):
         subject_mask = subject_colour.load_mask(im,args.subject_mask)
+        if args.gray_point or args.colour_point:
+            subject_mask=subject_colour.refine(im,subject_mask,args.gray_point,args.colour_point)
+        if args.subject_trimap:
+            subject_mask=subject_colour.constrain(subject_mask,args.subject_trimap)
     if args.smart_crop:
         import vision
 
         for left, top, right, bottom in args.subject_rect:
             if not (0 <= left < right <= im.width and 0 <= top < bottom <= im.height):
                 p.error("invalid --subject-rect for corrected input")
-        regions = vision.protected(vision.detect(im), args.require_protection)
+        detected = vision.detect(im)
+        regions = vision.protected(detected, args.require_protection)
+        faces = [box for k,res in detected.items() if k in ("face","yunet") for box in res.boxes]
+        cues = [cue for res in detected.values() for cue in res.cues]
+        direction = args.look_direction
+        if direction is None and len(faces)==len(cues)==1:
+            direction = cues[0][0]
+        if direction=="neutral":
+            direction = None
         from matching import person_area
-        bodies = []
+        bodies,props,objects = [],[],[]
         try:
-            person_area(im, boxes=bodies)
+            person_area(im, boxes=bodies, props=props, objects=objects if args.studio else None)
         except (ImportError, OSError, RuntimeError) as exc:
+            if args.require_protection:
+                p.error(f"body detector required: {exc}")
             print(f"WARNING body detector unavailable: {exc}", file=sys.stderr)
         if bodies:
             regions.append((min(b[0] for b in bodies),min(b[1] for b in bodies),
                             max(b[2] for b in bodies),max(b[3] for b in bodies)))
             print(f"body_union={regions[-1]}", file=sys.stderr)
+        if objects and not (bodies or args.subject_rect or subject_mask or args.focal_rect):
+            regions.extend(objects)
+            for obj in objects:
+                print(f"object_lock={obj}",file=sys.stderr)
+        if props:
+            regions.extend(props)
+            print(f"attached={len(props)}",file=sys.stderr)
         regions.extend(args.subject_rect)
+        if str(args.depth_map)=="auto":
+            with Image.open(args.focus_mask) as lock:
+                if lock.mode!="L" or lock.format!="PNG" or lock.size!=im.size or lock.getextrema()!=(0,255):
+                    p.error("automatic depth needs corrected L PNG subject lock")
+                regions.append(lock.point(lambda v:255 if v>=128 else 0).getbbox())
         if subject_mask is not None:
             regions.append(subject_mask.point(lambda v: 255 if v>=128 else 0).getbbox())
+        # An upper skyline feature may carry little global saliency.
+        # Preserve the tip and reassess the foreground with the new cut.
+        if (args.studio and not (regions or args.focal_rect or args.focus_mask)
+                and im.width < im.height*ratio and ratio>=1):
+            from skyline import crown
+            peak=crown(im)
+            if peak:
+                regions.append(peak)
+                print(f"skyline_lock={peak}",file=sys.stderr)
         try:
             composition = {}
-            rect = vision.choose(im, ratio, regions, args.focal_rect, report=composition)
+            rect = vision.choose(im, ratio, regions, args.focal_rect, report=composition,
+                                 faces=faces,direction=direction,eyes=[y for _,y in cues])
+            composition.update(look=direction,eye_count=len(cues))
             print("composition=" + json.dumps(composition), file=sys.stderr)
+            # A lone face/hand proposal cannot establish the full extent
+            # of a subject. Check the wider scene even when such a box fits.
+            if args.studio and not (bodies or objects or args.focal_rect or args.subject_rect or subject_mask or args.focus_mask):
+                reason=vision.structure_risk(im,rect,composition)
+                if reason:
+                    print("structure_lock="+reason,file=sys.stderr)
+                    regions.append((0,0,im.width,im.height))
+                    raise vision.CropConflict("unresolved scene structure")
         except vision.CropConflict:
             # Grow along the missing dimension. Avoid the edge occupied by a
             # person when the opposite edge is free.
@@ -1960,13 +2158,26 @@ def render(args, p, dest):
     if subject_mask is not None:
         subject_mask,_ = compose(subject_mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
         subject_colour.validate_mask(subject_mask,subject_mask.size)
+    depth_map = None
+    if args.depth_map and str(args.depth_map)!="auto":
+        with Image.open(args.depth_map) as depth:
+            if depth.format!="PNG" or depth.mode!="L" or depth.size!=im.size:
+                p.error("expected corrected L PNG depth map")
+            depth_map,_ = compose(depth,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
     focus_mask = None
     if args.focus_mask:
         with Image.open(args.focus_mask) as mask:
             if mask.format != "PNG" or mask.mode != "L" or mask.size != im.size:
                 p.error("expected L PNG matching corrected image before crop")
-            focus_mask, _ = compose(mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
-            if focus_mask.getextrema() != (0,255):
+            if str(args.depth_map)=="auto":
+                from optics import estimate
+                raw_depth = estimate(im,mask)
+                depth_map,_ = compose(raw_depth,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+                lock,_ = compose(mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+                depth_map.paste(128,(0,0,*depth_map.size),lock.point(lambda x:255 if x==255 else 0))
+            else:
+                focus_mask, _ = compose(mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+            if focus_mask is not None and focus_mask.getextrema() != (0,255):
                 p.error("focus mask must contain black background and white subject")
     if args.mode == "preview":
         if args.recipe == "selective" and subject_mask is None:
@@ -1981,7 +2192,7 @@ def render(args, p, dest):
             ratio,
             args.focal_y,
             args.focal_x,
-            strength=args.strength,
+            strength=args.strength, auto_strength=args.auto_strength,
             grain=args.grain,
             vignette=args.vignette,
             hdf=args.hdf,
@@ -1990,7 +2201,7 @@ def render(args, p, dest):
             fit=args.fit,
             width=args.width,
             grid=args.grid or "thirds",
-            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original,
+            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
         )
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
         return f"saved={args.output} size={sheet.size} recipes={sheet.info['recipes']}"
@@ -2002,6 +2213,25 @@ def render(args, p, dest):
         vertical = fh > im.height
         # Preserve explicit horizontal-canvas CLI refusal for already wide photos.
         # Smart framing and an explicit height request can extend them vertically.
+        previous=getattr(args,"previous",None)
+        if previous:
+            for child,parent,px,py in expansion.chain(im,previous,FORMATS):
+                v=child.height!=parent.height
+                require_seams(child,py if v else px,parent.height if v else parent.width,v)
+            fraction=previous.get("fraction",.5)
+            if type(fraction) not in (float,int) or not 0<=fraction<=1:
+                p.error("invalid expansion fraction")
+            name="top_frac" if vertical else "left_frac"
+            setattr(args,name,fraction)
+            args.explicit.add("--"+name.replace("_","-"))
+        if automatic or previous:
+            sizes=expansion.steps(im.height,fh) if vertical else expansion.steps(im.width,fw)
+            if not sizes:
+                p.error("already at final size")
+            if vertical:
+                args.target_height=sizes[0]
+            else:
+                args.target_width=sizes[0]
         if vertical and ratio >= 1 and not automatic and args.target_height is None:
             p.error("already wider than requested; use --target-height for vertical expansion")
         if fw <= im.width and not vertical:
@@ -2049,6 +2279,9 @@ def render(args, p, dest):
         if ratio < 1 or vertical:
             meta.update(version=3, top_px=top, bottom_px=dh-top, final_height=fh,
                         screen_size=args.screen_size)
+        meta.update(state="pending_generation",fraction=args.top_frac if vertical else args.left_frac,
+                    remaining=expansion.steps(th,fh) if vertical else expansion.steps(tw,fw),
+                    history=expansion.append(previous) if previous else [])
         prompt_path.write_text(prompt(meta))
         meta_path.write_text(json.dumps(meta))
         return (
@@ -2093,14 +2326,31 @@ def render(args, p, dest):
             p.error("invalid seam span")
     if args.recipe == "auto":
         selection = {}
-        scores = rank(content,subject_mask=subject_mask,selection=selection)
+        context=im if args.fit=="crop" and im.size!=content.size else None
+        if args.seam_meta:
+            for _,context,_,_ in expansion.chain(im,m,FORMATS):
+                pass
+        scores = recommend(content,context,
+                           selection,subject_mask,auto_strength=args.auto_strength,subject_style=args.subject_style,strength=args.strength,grain_scale=args.grain,
+                           vignette=args.vignette,rich=args.rich,finish=args.finish,legacy=args.legacy,
+                           original_gamut=args.original_gamut,hdf=args.hdf,drc=args.drc,
+                           clarity=args.clarity,depth_map=depth_map, focus_mask=focus_mask)
         subject_mask = selection.get("mask",subject_mask)
         args.recipe = next(iter(scores))
+        args.strength = selection.get("strength",args.strength)
+        args.grain = selection.get("grain_scale",args.grain)
+    if args.subject_original and args.recipe != "selective":
+        p.error("--subject-original requires a selected person, specify --subject-mask")
     if args.recipe=="selective":
+        ignored_effects = sorted(args.explicit.intersection(
+            {"--auto-strength","--rich","--finish","--focus-mask","--depth-map","--strength","--grain","--vignette",
+             "--hdf","--drc","--clarity","--legacy","--original-gamut"}))
+        if ignored_effects:
+            print("WARNING selective ignores", *ignored_effects, file=sys.stderr)
         if subject_mask is None:
             subject_mask = subject_colour.load_mask(content,"auto")
         print("selective: neutral background, grade effects bypassed. Use PNG for exact pixels.",file=sys.stderr)
-    if args.seam_meta and focus_mask is not None:
+    if args.seam_meta and (focus_mask is not None or depth_map is not None):
         require_seams(content, start, end-start, vertical)
     graded = grade(
         content,
@@ -2110,7 +2360,7 @@ def render(args, p, dest):
         vignette=args.vignette,
         hdf=args.hdf,
         drc=args.drc,
-        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original,
+        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
     )
     tone_review(content, graded, args.recipe)
     content = graded
@@ -2120,7 +2370,16 @@ def render(args, p, dest):
         print(f"safe_ltrb={safe_rect(box)}")
     if args.seam_meta:
         print(f"graded_seam_axis={'y' if vertical else 'x'} span={(start,end)}")
-        require_seams(content, start, end-start, vertical)
+        reduced=scale<.60
+        if reduced:
+            require_seams(im,y if vertical else x,m["original"][int(vertical)],vertical)
+            if m.get("history"):
+                expansion.history(im,m,FORMATS,require_seams)
+        def check_scaled(image,begin,span,axis):
+            require_seams(image,begin,span,axis,native_verified=reduced)
+        check_scaled(content, start, end-start, vertical)
+        if m.get("history"):
+            expansion.history(im,m,FORMATS,check_scaled,graded=content)
     content = pad(content, box, 14 if FORMATS[args.format]["matte"] else 0)
     if args.grid and args.grid != "none":
         content = composition_grid(content, args.grid)

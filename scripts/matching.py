@@ -59,7 +59,48 @@ def _person_net(model, load):
     return _net_state.net
 
 
-def person_area(im, *, boxes=None):
+def attached(bodies,props):
+    """Only keep a prop if it intersects a person or their immediate reach."""
+    def near(body,prop):
+        x,y,r,b=body
+        dx,dy=.06*(r-x),.04*(b-y)
+        return x-dx<prop[2] and prop[0]<r+dx and y-dy<prop[3] and prop[1]<b+dy
+    return [prop for prop in dict.fromkeys(props) if any(near(b,prop) for b in bodies)]
+
+
+def companions(size,candidates):
+    """Protect groups of visually substantial animals without merging their identities."""
+    w,h=size
+    return list(dict.fromkeys((l,t,r,b) for confidence,(l,t,r,b) in candidates
+                             if confidence>=.62 and (r-l)*(b-t)>=.025*w*h))
+
+
+def prominent(size,candidates):
+    """One large, confident subject. Merge near-identical proposals only."""
+    w,h=size
+    def area(box):
+        l,t,r,b=box
+        return (r-l)*(b-t)
+    def priority(item):
+        confidence,box=item
+        l,t,r,b=box
+        distance=((l+r)/w-1)**2+((t+b)/h-1)**2
+        return confidence*area(box)/(1+distance)
+    valid=[item for item in candidates if item[0]>=.62 and area(item[1])>=.08*w*h]
+    if not valid:
+        return None
+    _,primary=max(valid,key=priority)
+    x,y,u,v=primary
+    same=[primary]
+    for _,box in valid:
+        l,t,r,b=box
+        intersection=max(0,min(u,r)-max(x,l))*max(0,min(v,b)-max(y,t))
+        if intersection>=.75*max(area(box),area(primary)):
+            same.append(box)
+    return tuple(fn(b[i] for b in same) for i,fn in enumerate([min,min,max,max]))
+
+
+def person_area(im, *, boxes=None, props=None, objects=None):
     """Largest confident COCO person, relative to unpadded image area."""
     from pathlib import Path
     import cv2
@@ -81,6 +122,15 @@ def person_area(im, *, boxes=None):
     except cv2.error as exc:
         raise RuntimeError("YOLOX inference failed") from exc
     start, largest = 0, 0.
+    accessories=[]
+    subjects=[]
+    animals=[]
+    # Portable objects, animals, vehicles and food. Large structures and
+    # furniture often form the background and must not dominate a crop.
+    foreground=np.array([*range(1,10),*range(14,30),*range(30,56),63,67,77])+5
+    # Bicycle, motorcycle, pets, backpacks, umbrella, bag, tie, case,
+    # skis, snowboard, ball, skateboard, surfboard and racket.
+    classes=np.array([1,3,15,16,24,25,26,27,28,30,31,32,36,37,38])+5
     for stride in (8,16,32):
         end = start + (640//stride)**2
         layer = result[start:end]
@@ -95,7 +145,34 @@ def person_area(im, *, boxes=None):
                 scale_xy = np.asarray(im.size)/size
                 for a,b in zip(lo[areas>=.01],hi[areas>=.01]):
                     boxes.append(tuple(map(int, (*np.floor(a*scale_xy), *np.ceil(b*scale_xy)))))
+        if objects is not None:
+            confidence=layer[:,4]*layer[:,foreground].max(axis=1)
+            ids=np.flatnonzero(confidence>=.62)
+            if len(ids):
+                lo,hi=_bounds(layer[ids],ids,stride,size)
+                factor=np.asarray(im.size)/size
+                for idx,a,b in zip(ids,lo,hi):
+                    box=tuple(map(int,(*np.floor(a*factor),*np.ceil(b*factor))))
+                    proposal=(float(confidence[idx]),box)
+                    subjects.append(proposal)
+                    if 14<=int(layer[idx,5:].argmax())<=23:
+                        animals.append(proposal)
+        if props is not None:
+            ids=np.flatnonzero(layer[:,4]*layer[:,classes].max(axis=1)>.58)
+            if len(ids):
+                lo,hi=_bounds(layer[ids],ids,stride,size)
+                factor=np.asarray(im.size)/size
+                for a,b in zip(lo,hi):
+                    if (b-a).prod()>=.002*size[0]*size[1]:
+                        accessories.append(tuple(map(int,(*np.floor(a*factor),*np.ceil(b*factor)))))
         start = end
+    if props is not None:
+        props.extend(attached(boxes or [],accessories))
+    if objects is not None and not boxes:
+        primary=prominent(im.size,subjects)
+        if primary:
+            objects.append(primary)
+        objects.extend(box for box in companions(im.size,animals) if box!=primary)
     return largest
 
 
@@ -114,7 +191,7 @@ def _visible_area(people, indices, stride, size):
     return float(extent.prod(axis=1).max() / (size[0]*size[1]))
 
 
-def rank(im, *, subject_mask=None, selection=None):
+def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False):
     import vision
     thumb = im.copy() if max(im.size) <= 640 else im.resize(
         tuple(max(1, round(v*640/max(im.size))) for v in im.size), Image.Resampling.LANCZOS)
@@ -123,7 +200,7 @@ def rank(im, *, subject_mask=None, selection=None):
         face = any((r-l)*(b-t) > .002*thumb.width*thumb.height for l,t,r,b in faces)
         detector = "yunet"
     except Exception:
-        face, detector = False, "pixels"
+        faces, face, detector = [], False, "pixels"
     try:
         person = person_area(thumb)
         detector = "yolox+yunet" if face or detector == "yunet" else "yolox"
@@ -211,7 +288,9 @@ def rank(im, *, subject_mask=None, selection=None):
         elif grass<.10 and warmth>.08:
             sunset = True
     diffuse = delta<-.105 and std>.205 and skin.mean()>.32 and (y>.8).mean()<.02
-    if (face and mean>.14) or (isolated and not night) or ((subject or skin_hint) and not (sunset or dawn)):
+    if spread.max()==0:
+        scene="gray"
+    elif (face and mean>.14) or (isolated and not night) or ((subject or skin_hint) and not (sunset or dawn)):
         scene = "portrait"
     elif sunset:
         scene = "sunset" if mean>.39 or amber>.22 or (horizon>.20 and std>.24) else "dusk"
@@ -285,6 +364,12 @@ def rank(im, *, subject_mask=None, selection=None):
         validate_mask(subject_mask,im.size)
         # A colour mask is explicit creative intent, independent of depth masks.
         ordered = {"selective":100., **ordered}
+    if evidence is not None:
+        evidence.update(scene=scene,light=light,detector=detector,
+            faces=[tuple(c*im.size[i%2]/thumb.size[i%2] for i,c in enumerate(box))
+                   for box in faces])
+    if quiet:
+        return ordered
     print(f"scene={scene} light={light} detector={detector} face={int(face)} person={person:.3f} "
           f"mean={mean:.3f} contrast={std:.3f} chroma={sat:.3f} "
           "top3="+",".join(f"{k}:{ordered[k]:.2f}" for k in list(ordered)[:3]))

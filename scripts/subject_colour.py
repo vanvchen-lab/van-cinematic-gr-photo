@@ -1,5 +1,6 @@
 """Mask-dependent selective colour. Never used for static LUT sampling."""
 import hashlib
+from functools import lru_cache
 import sys
 import numpy as np
 from PIL import Image
@@ -16,13 +17,30 @@ def validate_mask(mask, size):
     return mask
 
 
-def person_mask(im):
+@lru_cache(maxsize=4)
+def _verified(path, identity):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream,"sha256").hexdigest() == SHA
+
+
+def valid_model(path):
+    try:
+        st = path.stat()
+        return path.is_file() and _verified(path,(st.st_dev,st.st_ino,st.st_size,st.st_ctime_ns,st.st_mtime_ns))
+    except OSError:
+        return False
+
+
+def person_mask(im, *, probe=False):
     """Infer once before framing. Cap confidence-map memory for large originals."""
     import vision
     path = vision.models()/MODEL
-    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != SHA:
+    if not valid_model(path):
         raise ValueError("missing or invalid segmentation model, run setup or supply --subject-mask PNG")
-    vision.native()
+    try:
+        vision.native()
+    except OSError:
+        pass  # MediaPipe may bundle native libraries on this platform.
     import mediapipe as mp
     api = mp.tasks.vision
     thumb = im.copy()
@@ -35,6 +53,10 @@ def person_mask(im):
             raise ValueError("unexpected segmentation model labels")
         result = engine.segment(mp.Image(image_format=mp.ImageFormat.SRGB,data=data))
         planes = [m.numpy_view().reshape(data.shape[:2]) for m in result.confidence_masks]
+        if probe:
+            if len(planes)<5 or not all(np.isfinite(m).all() for m in planes):
+                raise ValueError("invalid segmentation output")
+            return True
         prob = 1-planes[0]
         evidence = np.maximum.reduce(planes[1:5])
         area = (prob>.5).mean()
@@ -56,7 +78,13 @@ def person_mask(im):
     w = np.clip((prob-.27)/.46,0,1)
     w = w*w*(3-2*w)
     print(f"subject_coverage={area:.2%} verify hair, hands and accessories",file=sys.stderr)
-    return Image.fromarray(np.rint(w*255).astype('uint8')).resize(im.size,Image.Resampling.BILINEAR)
+    mask=Image.fromarray(np.rint(w*255).astype('uint8'))
+    import portrait_matte
+    path=vision.models()/portrait_matte.MODEL
+    if path.is_file():
+        detail=portrait_matte.infer(thumb,path)
+        mask=portrait_matte.consensus(mask,detail)
+    return mask.resize(im.size,Image.Resampling.BILINEAR)
 
 
 def load_mask(im, spec):
@@ -73,25 +101,92 @@ def load_mask(im, spec):
     return validate_mask(mask,im.size)
 
 
-def render(im, mask, *, original=False):
+def paper(im,mask):
+    """Select a common monochrome response from background colour variation."""
+    sample = im.copy()
+    sample.thumbnail((192,192))
+    rgb = np.asarray(sample,np.float32)/255
+    alpha = np.asarray(mask.resize(sample.size,Image.Resampling.BOX))
+    bg = rgb[alpha<24]
+    base = np.array([.27,.63,.10],np.float32)
+    if len(bg)<64:
+        return base,0.
+    # Preserve ordering of neutral ramps. Prefer separation of different
+    # materials at similar brightness without turning blue skies black.
+    choices = np.array([base,[.39,.54,.07],[.20,.69,.11],[.25,.55,.20]],np.float32)
+    tones = bg @ choices.T
+    merit = tones.std(0)-.35*np.abs(tones-tones[:,:1]).mean(0)
+    mix = .35*base + .65*choices[merit.argmax()]
+    spread = np.percentile(bg @ mix,[10,90])
+    curve = float(np.clip((.62-np.ptp(spread))*.4,-.06,.16))
+    return mix,curve
+
+
+# Black floor, paper white, mid contrast, exposure lift, chroma multiplier.
+STYLES = {
+    "natural": (.020, .982, .055, .010, 1.),
+    "cinema": (.027, .959, .25, -.008, .83),
+    "editorial": (.015, .994, .08, .044, .94),
+    "street": (.008, .988, .44, -.015, .74),
+    "original": None,
+}
+
+
+def review_auto(im, mask, faces, style="natural"):
+    """Veto inferred masks that miss faces or concentrate colour in fuzzy edges."""
+    thumb = im.copy()
+    thumb.thumbnail((384,384))
+    m = mask.resize(thumb.size,Image.Resampling.BOX)
+    if m.getextrema() != (0,255):
+        return "uncertain"
+    alpha = np.asarray(m)
+    for face in faces:
+        l,t,r,b = [max(0, round(v*thumb.size[i%2]/im.size[i%2])) for i,v in enumerate(face)]
+        if (r-l)*(b-t) < .002*thumb.width*thumb.height:
+            continue
+        dx,dy = (r-l)//5,(b-t)//5
+        inner = alpha[t+dy:b-dy,l+dx:r-dx]
+        if inner.size and (inner>160).mean() < .75:
+            return "face_coverage"
+    out = np.asarray(render(thumb,m,style=style))
+    chroma = np.ptp(out,axis=2).astype(float)
+    if chroma[alpha>=248].mean() < 16:
+        return "weak_colour"
+    if chroma[alpha<225].sum() > .12*chroma.sum():
+        return "edge_spill"
+    return "ok"
+
+
+def render(im, mask, *, original=False, style="natural"):
     validate_mask(mask,im.size)
-    if original:
+    if original or style=="original":
         return Image.composite(im,im.convert("L").convert("RGB"),mask)
     # One continuous luminance field across the silhouette. Only chroma
     # depends on alpha, so a translucent hair never changes the tone curve.
+    floor, white, contrast, lift, density = STYLES[style]
+    mix,curve = paper(im,mask)
     out = Image.new("RGB",im.size)
     for y in range(0,im.height,256):
         box = (0,y,im.width,min(y+256,im.height))
         rgb = np.asarray(im.crop(box),np.float32)/255
         alpha = np.asarray(mask.crop(box),np.float32)/255
-        gray = rgb @ np.array([.27,.63,.10],np.float32)
-        tone = .023 + .956*gray + .038*(gray-.5)*gray*(1-gray)
+        gray = rgb @ mix
+        mid = gray*(1-gray)
+        tone = floor + (white-floor)*gray + ((contrast+curve)*(gray-.5)+4*lift)*mid
         span = np.ptp(rgb,axis=2)
-        gain = .89 - .30*np.clip((span-.16)/.55,0,1)
+        # A soft shoulder for bright costumes. Keep muted warm tones alive,
+        # tapering their saturation in deep shadows and specular reflections.
+        r,g,b = rgb.transpose(2,0,1)
+        warmth = np.clip((r-g)*14,0,1)*np.clip((g-b)*18,0,1)
+        warm_mid = warmth*np.clip((.53-span)*4,0,1)*4*mid
+        gain = density*(.965 - .39*np.clip((span-.12)/.55,0,1))
+        gain += warm_mid*(.055+.2*(1-density))
+        gain *= .78+.22*np.clip(mid*9,0,1)
+        tone += .012*warm_mid*alpha*(1-gray)
         # Reduce colour spill on uncertain edges, keep the background neutral.
         gain *= alpha*(.62+.38*alpha)
         result = tone[...,None]+(rgb-gray[...,None])*gain[...,None]
-        out.paste(Image.fromarray(np.rint(result*255).astype("uint8")),(0,y))
+        out.paste(Image.fromarray(np.rint(np.clip(result,0,1)*255).astype("uint8")),(0,y))
     return out
 
 
@@ -108,3 +203,45 @@ def colour_contrast(im, mask):
     fg,bg = span[inside],span[outside]
     return (fg.mean()>=26 and fg.mean()>1.32*bg.mean() and bg.mean()<29
             and (fg>42).mean()>.14 and (bg>65).mean()<.10)
+
+
+def constrain(mask,path):
+    """Apply reviewed foreground/background strokes before any crop or resize."""
+    with Image.open(path) as source:
+        if source.format!="PNG" or source.mode!="L" or source.size!=mask.size:
+            raise ValueError("subject trimap requires aligned L PNG")
+        if any(n for i,n in enumerate(source.histogram()) if i not in (0,128,255)):
+            raise ValueError("subject trimap accepts only 0, 128 and 255")
+        keep=source.point(lambda x:255 if x==128 else 0)
+        return validate_mask(Image.composite(mask,source,keep),mask.size)
+
+
+def refine(im,mask,gray,colour):
+    """Bounded, edge-aware strokes in corrected source coordinates."""
+    try:
+        import cv2
+    except ImportError as exc:
+        raise ValueError("mask points require OpenCV") from exc
+    result=mask.copy()
+    for target,points in ((0,gray),(255,colour)):
+        for x,y,r in points:
+            if not (0<=x<im.width and 0<=y<im.height and 0<r<=1024):
+                raise ValueError("mask point outside corrected image or radius outside 1..1024")
+            l,t=max(0,x-r),max(0,y-r)
+            box=l,t,min(im.width,x+r+1),min(im.height,y+r+1)
+            lab=cv2.cvtColor(np.asarray(im.crop(box)),cv2.COLOR_RGB2Lab)
+            h,w=lab.shape[:2]
+            yy,xx=np.ogrid[:h,:w]
+            d2=(yy+t-y)**2+(xx+l-x)**2
+            barrier=np.zeros((h+2,w+2),np.uint8)
+            barrier[1:-1,1:-1]=(d2>r*r)
+            # Edge transitions and a fixed distance to the original seed
+            # both matter. A slow gradient must not spread across a face.
+            tol=(36,12,12)
+            cv2.floodFill(lab,barrier,(x-l,y-t),0,tol,tol,
+                          4|cv2.FLOODFILL_MASK_ONLY|cv2.FLOODFILL_FIXED_RANGE|(2<<8))
+            hit=barrier[1:-1,1:-1]==2
+            weights=np.minimum(1.,(r-np.sqrt(d2)+1)/max(1.,r*.1))
+            alpha=Image.fromarray(np.rint(np.where(hit,255*weights,0)).astype('uint8'))
+            result.paste(target,box,alpha)
+    return validate_mask(result,im.size)

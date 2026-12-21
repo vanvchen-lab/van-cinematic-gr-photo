@@ -50,7 +50,7 @@ def replay(root, out):
                             stack.enter_context(patch(name,side_effect=OSError))
                     with contextlib.redirect_stdout(io.StringIO()) as log:
                         selection = {}
-                        key = next(iter(matching.rank(src,selection=selection)))
+                        key = next(iter(c.recommend(src,None,selection,rich=True,finish=True)))
                 fields = dict(word.split("=",1) for word in log.getvalue().split() if "=" in word)
                 scene,det = fields["scene"],fields["detector"]
                 if det != ("pixels" if mode=="pixels" else "yolox+yunet"):

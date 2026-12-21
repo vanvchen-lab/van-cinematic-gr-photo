@@ -30,6 +30,30 @@ def native():
 
 
 def diagnostics():
+    import matching
+    import subject_colour
+    probe = Image.new("RGB",(128,128),(105,110,120))
+    ok=True
+    checks=[("probe_"+kind,lambda key=kind: list(infer(probe,key))) for kind in FILES]
+    import portrait_matte
+    model=models()/portrait_matte.MODEL
+    if model.is_file():
+        checks.append(("modnet",lambda: portrait_matte.infer(probe,model)))
+    from depth_config import MODEL
+    if (models()/MODEL).is_file():
+        import optics
+        ramp=Image.linear_gradient("L").resize(probe.size)
+        lock=Image.new("L",probe.size)
+        lock.paste(255,(32,32,96,96))
+        checks.append(("midas",lambda: optics.estimate(ramp.convert("RGB"),lock)))
+    for name, check in checks+[("yolox",lambda: matching.person_area(probe)),
+                        ("segmentation",lambda: subject_colour.person_mask(probe,probe=True))]:
+        try:
+            check()
+            print(name,"inference OK")
+        except Exception as exc:
+            ok=False
+            print(name,"unavailable",exc)
     for kind, name in FILES.items():
         print(kind, models() / name, (models() / name).is_file())
     try:
@@ -44,6 +68,8 @@ def diagnostics():
             print(module, importlib.import_module(module).__version__)
         except Exception as exc:
             print(module, exc)
+            ok=False
+    return ok
 
 
 @dataclass
@@ -51,6 +77,21 @@ class Detection:
     status: str
     boxes: list
     reason: str = ""
+    cues: tuple = ()
+
+
+class FaceBox(tuple):
+    """Box compatible with callers that unpack four coordinates."""
+
+
+def head_turn(eye1,eye2,nose):
+    # Project the nose onto the eye baseline to compensate for roll.
+    left,right=sorted((np.asarray(eye1),np.asarray(eye2)),key=lambda pt:pt[0])
+    axis=right-left
+    if axis[0]<5 or abs(axis[1])>.6*axis[0]:
+        return None
+    offset=(np.asarray(nose)-(left+right)/2)@axis/(axis@axis)
+    return "right" if offset>.18 else "left" if offset<-.18 else None
 
 
 def infer(im, kind):
@@ -88,12 +129,16 @@ def infer(im, kind):
         with vision.FaceDetector.create_from_options(opts) as detector:
             for face in detector.detect(image).detections:
                 a = face.bounding_box
-                yield (
+                box = FaceBox((
                     a.origin_x,
                     a.origin_y,
                     a.origin_x + a.width,
                     a.origin_y + a.height,
-                )
+                ))
+                points=[(p.x*w,p.y*h) for p in (face.keypoints or [])[:3]]
+                if len(points)==3 and np.isfinite(points).all():
+                    box.cue=(head_turn(*points),float((points[0][1]+points[1][1])/2))
+                yield box
     else:
         opts = vision.HandLandmarkerOptions(num_hands=8, base_options=base)
         with vision.HandLandmarker.create_from_options(opts) as detector:
@@ -110,9 +155,13 @@ def detect(im):
             results["face"].status == "ok" or os.getenv("VAN_YUNET") != "1"
         ):
             continue
-        boxes = []
+        boxes,cues = [],[]
         try:
-            for l, t, r, b in infer(im, kind):
+            for result in infer(im, kind):
+                l,t,r,b = result
+                cue=getattr(result,"cue",None)
+                if cue and t<cue[1]<b:
+                    cues.append(cue)
                 if not (max(0, l) < min(w, r) and max(0, t) < min(h, b)):
                     raise ValueError("invalid detector bounds")
                 dx, dy = (r - l) * 0.15, (b - t) * 0.15
@@ -124,7 +173,7 @@ def detect(im):
                 )
                 boxes.append(box)
                 print(f"{kind}={box}", file=sys.stderr)
-            results[kind] = Detection("ok", boxes)
+            results[kind] = Detection("ok", boxes,cues=tuple(cues))
             print(f"detector {kind} ok count={len(boxes)}", file=sys.stderr)
         except Exception as exc:
             status = (
@@ -203,7 +252,7 @@ class CropConflict(ValueError):
     """Required regions cannot share a single crop."""
 
 
-def choose(im, ratio, boxes, focal=None, *, report=None):
+def choose(im, ratio, boxes, focal=None, *, report=None, faces=(), direction=None, eyes=()):
     w, h = im.size
     if focal is not None:
         l, t, r, b = focal
@@ -263,6 +312,30 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
             - np.interp(starts + a * span, edges, integral)
         )
     score -= max(1, integral[-1]) * 0.025 * ((starts - travel / 2) / travel) ** 2
+    if boxes:
+        # Prefer breathing room at newly cut borders. Never require space
+        # beyond an existing edge. A small subject can also anchor a third.
+        left = min(b[axis] for b in boxes)
+        right = max(b[axis+2] for b in boxes)
+        headroom = np.where(starts==0,1.,(left-starts)/span)
+        trailing = np.where(starts==travel,1.,(starts+span-right)/span)
+        balance = np.minimum(headroom,trailing)
+        norm = max(1.,integral[-1])
+        score -= .105*norm*np.maximum(0,1-balance/.065)**2
+        if right-left < .52*span:
+            anchor = ((left+right)/2-starts)/span
+            deviation = np.minimum(abs(anchor-1/3),abs(anchor-2/3))
+            score += .025*norm*np.exp(-(deviation/.12)**2)
+    if faces and boxes and axis==1:
+        eye = np.median(eyes or [t+.43*(b-t) for l,t,r,b in faces])
+        height = (eye-starts)/span
+        score += .105*norm*np.exp(-((height-.35)/.13)**2)
+    if direction and boxes and axis==0:
+        cluster=faces or boxes
+        anchor=(min(b[0] for b in cluster)+max(b[2] for b in cluster))/2
+        location=(anchor-starts)/span
+        target=.36 if direction=="right" else .64
+        score += .145*norm*np.exp(-((location-target)/.17)**2)
     if focal is not None:
         # Allow at most 0.5% of total saliency loss. Break coverage ties by score.
         eligible = score >= score.max() - .005 * max(1, integral[-1])
@@ -273,6 +346,15 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
     best = score.argmax()
     start = int(starts[best])
     if report is not None:
+        alternatives = []
+        for idx in np.argsort(-score,kind="stable"):
+            offset = int(starts[idx])
+            if not np.isfinite(score[idx]):
+                break
+            if all(abs(offset-x) >= max(1,.10*span) for x in alternatives):
+                alternatives.append(offset)
+            if len(alternatives)==5:
+                break
         reasons = []
         if retained[best] < .55:
             reasons.append("saliency")
@@ -289,7 +371,7 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
             reasons.append("tight")
         review = bool(reasons)
         report.clear()
-        report.update(axis="xy"[axis], reasons=reasons,
+        report.update(axis="xy"[axis], reasons=reasons, alternatives=alternatives,
             cut_risk=[round(float(r[best]), 3) for r in risks], bands=[
             [round(l), round(r), max(0, min(start+span, round(r))-max(start, round(l)))]
             for l, r in zip(cuts, cuts[1:])],
@@ -334,3 +416,38 @@ def lines(canvas, k, n):
     except Exception as exc:
         print(f"WARNING OpenCV unavailable: {exc}", file=sys.stderr)
         return None
+
+
+def structure_risk(im,rect,report):
+    """Protect broad, spatially coherent content when object detectors are silent."""
+    if not report.get("axis"):
+        return None
+    axis=int(report["axis"]=="y")
+    n=im.size[axis]
+    span=rect[axis+2]-rect[axis]
+    if span>=.88*n:
+        return None
+    if "layer" in report["reasons"] and len(report["bands"])>=3:
+        return "layer"
+    # Measure coherent colour structure, suppressing one-pixel noise. On
+    # a smooth sky or flat wall losing area alone does not imply damage.
+    sample=im.resize((96,96),Image.Resampling.BOX).filter(ImageFilter.GaussianBlur(1.4))
+    a=np.asarray(sample,np.float32)
+    if axis==0:
+        a=a.transpose(1,0,2)
+    if np.mean(a.std(axis=(0,1)))<10:
+        return None
+    if report["retained"]<.55 and max(report["cut_risk"])>.8:
+        return "saliency"
+    # A cut through a bounded shape typically spans two or more transitions
+    # across the boundary. A straight horizon or gentle gradient need not.
+    for position in (rect[axis],rect[axis+2]):
+        if not 0<position<n:
+            continue
+        k=round(position*96/n)
+        strip=a[max(0,k-2):k+3].mean(axis=0)
+        strong=(abs(strip[4:]-strip[:-4]).mean(axis=1)>22).nonzero()[0]
+        if (len(strong)>1 and strong[-1]-strong[0]>=18
+                and (report["retained"]<.69 or report["cut_risk"][int(position==rect[axis+2])]>=1.45)):
+            return "edge"
+    return None
