@@ -210,6 +210,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - 联系表 TOP 1 按 tone 最高值推荐。tone 对接近黑白截断的比例、均亮偏离 90 和标准差偏离 52 扣分。comp 用明暗反差重心到最近三分点的距离评分。两者仅作参考，人工复核主体、视线和裁边。
 - EXIF 自动转正后输出方向。竖图带成对侧边时提示 possible-phone。先看文字、人物和地平线判断朝向，提示不会自行决定左右转。
 - 扩图强制 PNG。新增宽度占比 max(0, RH/W−1)，900×1600 到 2:1 增加 255.6%。`--left-frac 0` 全扩右侧，1 全扩左侧，默认平分。分步时首轮加 `--target-width 1800`，每轮 merge 验收后用该轮无损结果做下轮输入。最终宽度达标才 frame。
+- merge 生成图尺寸必须与 meta 画布完全一致：生成时缩小过画布（如 2656×998），merge 前先把生成图放大回 meta 的 canvas 尺寸再 merge，否则报 invalid dimensions 直接拒绝（2026-12-21 实测）。
 - merge 使用同一输入及相同去边、校正参数。检查尺寸、坐标、原区 SHA-256 和亮度对齐，全图、两侧各 32 列及紧邻接缝的 8 列按结构搜索最多 ±16 px，拒绝明显错位。低纹理或结构不确定时依 manual review 提示人工对齐。整块贴回并回读，changed_pixels 和 max_delta 必须同时为零。接缝各取最多 16 列，逐行 RGB 均值的平均绝对差大于 24 或横纵梯度强度差大于 12 打印 WARNING。跨缝跳变超过 36 且超过邻域中位梯度四倍、三列内回落并连续至少 8 行也报警，stripe_rows 为最长连续行数。报警先复查，未报警也要在 100% 和 200% 检查几何、重影和主体。
 - DRC 限制黑位抬升，清晰度以当前亮度和邻域极值限幅，最后统一加粒。黑白配方以灰度混合。LUT 固定曝光适配，跳过空间操作。烘焙先逐节点验证乱序不变与文件回读。
 - 在 skill 目录依次运行 `python3 scripts/bake_luts.py`、`python3 scripts/test_cinematic_frame.py`、`python3 scripts/test_audit.py`。最后一条可追加审计批次目录，按 scripts/batch.json 逐张检查，缺失及未列样本单报。固定图集按种子 7 和规则生成，无需另存原片。
