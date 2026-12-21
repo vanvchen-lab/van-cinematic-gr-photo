@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
 from matching import rank
+import subject_colour
 from safeguards import budget, digest, prompt, staged, validate, target, screen_ratio
 
 try:
@@ -596,6 +597,26 @@ FINISH = {
 }
 
 
+# F+ accent density, foliage hue, blue hue, recovery of original skin chroma.
+# The last step removes the luma component before mapping into display gamut.
+COLOUR_FINISH = {
+    "gr_snap":        (.14, .030, .019, .24),
+    "gr_mist":        (.06, .013, .010, .32),
+    "gr_night":       (.10, .012, .024, .35),
+    "canon_portrait": (.04, .008, .006, .55),
+    "canon_detail":   (.06, .009, .009, .40),
+    "canon_land":     (.08,-.017, .014, .35),
+    "fuji_chrome":    (.10, .032, .030, .26),
+    "fuji_velvia":    (.06, .019,-.017, .30),
+    "fuji_eterna":    (.05, .014, .019, .28),
+    "fuji_reala":     (.08, .011, .010, .40),
+    "sony_fl":        (.06,-.021, .024, .32),
+    "sony_in":        (.05,-.009, .010, .30),
+    "sony_sh":        (.04,-.006, .009, .44),
+    "sony_vv2":       (.09,-.014, .014, .37),
+}
+
+
 def defocus(photo, mask, radius):
     """Normalized background convolution avoids bleeding faces into scenery."""
     if mask.size != photo.size or mask.mode != "L":
@@ -613,6 +634,11 @@ def defocus(photo, mask, radius):
     return Image.composite(Image.merge("RGB",blurred),photo,Image.fromarray(mix.astype('uint8')))
 
 
+# Only the 36 global transforms in RECIPES can be baked to .cube files.
+PHOTO_RECIPES = (*RECIPES, "selective")
+LABELS["selective"] = "Selective Color"
+
+
 def grade(
     im,
     recipe,
@@ -624,8 +650,12 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
-    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False, finish=False, focus_mask=None,
+    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False, finish=False, focus_mask=None, subject_mask=None, subject_original=False,
 ):
+    if recipe == "selective":
+        if not spatial or _lut:
+            raise ValueError("selective requires a spatial mask, no static LUT")
+        return subject_colour.render(im,subject_mask,original=subject_original)
     if rich and (legacy or original_gamut):
         raise ValueError("rich requires current gamut and recipes")
     if (finish or focus_mask is not None) and (not spatial or legacy or original_gamut):
@@ -933,6 +963,20 @@ def grade(
                 chroma += turn * (r["hue"]*(1-skin))[..., None]
             amber, magenta = r["wb_a"], r["wb_m"]
             chroma += tint(4*l*(1-l)*(1-.8*skin), (amber, -magenta, -amber))
+        if finish:
+            red_gain, leaf_turn, blue_turn, skin_return = COLOUR_FINISH[recipe]
+            value = unit((l-.07)/.21)*unit((.96-l)/.24)
+            strength_map = value*(1-neutral)*(1-skin)
+            original = a-l[...,None]
+            delta = original * (red_gain*accent*strength_map)[...,None]
+            delta += tint(leaf_turn*olive*strength_map, (1.,0.,-.65))
+            delta += tint(blue_turn*cool*strength_map, (-.55,.44,0.))
+            delta += (original-chroma)*(skin_return*skin*value)[...,None]
+            delta -= (delta @ np.array([.213,.715,.072],dtype=np.float32))[...,None]
+            # Protect saturated signs and fabrics from a second push by F+.
+            span_in = np.ptp(a,axis=2)
+            reserve = 1 - .85*unit((span_in-.46)/.35)
+            chroma += delta*reserve[...,None]
         if recipe == "standard":
             tone, chroma = l, a-l[..., None]
         if rich and recipe not in MONO and recipe != "standard":
@@ -1140,6 +1184,7 @@ def preview_font():
         "cross": "正负逆冲",
         "retro": "复古",
         "print400": "彩负印相",
+        "selective": "主体保色",
         "flash": "闪光直打",
     }
     ZH.update({k: v[1] for k,v in BRANDS.items()})
@@ -1211,7 +1256,7 @@ def preview_sheet(
     fit="crop",
     width=0,
     grid="thirds",
-    rect=None, legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None,
+    rect=None, legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None, subject_mask=None, subject_original=False,
 ):
     from PIL import ImageDraw
 
@@ -1219,9 +1264,11 @@ def preview_sheet(
     small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
     thumb_w = 440
     thumb_h = round(thumb_w * box[1] / box[0])
-    scores = rank(small)
+    selection = {}
+    scores = rank(small,subject_mask=subject_mask,selection=selection)
+    subject_mask = selection.get("mask",subject_mask)
     ranked = []
-    names = list(RECIPES)
+    names = list(PHOTO_RECIPES if subject_mask is not None else RECIPES)
     cols = 6 if ratio < 1 else 2
     rows = (len(names) + cols - 1) // cols
     sheet = Image.new("RGB", budget((cols * thumb_w, rows * (thumb_h + 26))), (18, 18, 18))
@@ -1231,7 +1278,7 @@ def preview_sheet(
         g = grade(
             small,
             name,
-            finish=finish, focus_mask=focus_mask, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
+            finish=finish, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -1286,15 +1333,21 @@ def preview_sheet(
         sheet.paste(g, (x, y + 26))
         label = (LABELS.get(name, name) + " " + (ZH[name] if font else "")
                  + f" fit {score:.1f} tone {tone_score:.0f} comp {comp:.0f}")
-        if rich and name not in MONO and name != "standard":
+        if rich and name not in MONO and name not in ("standard","selective"):
             label = "R+ " + label
-        if finish and name not in ("standard", "hicontrast"):
+        if finish and name not in ("standard", "hicontrast","selective"):
             label = "F+ " + label
         face = font
         while face and face.size > 9 and d.textlength(label, font=face) > 338:
             face = face.font_variant(size=face.size-1)
         d.text((x+8, y+1), label, fill=(240, 240, 240), font=face)
-    score, i = max(ranked, key=lambda pair: pair[0])
+    if subject_mask is not None:
+        # Fill the last comparison slot with the ungraded source.
+        y = (rows-1)*(thumb_h+26)
+        reference = pad(small,box,14 if ratio==2 else 0)
+        sheet.paste(reference.resize((thumb_w,thumb_h),Image.LANCZOS),(thumb_w,y+26))
+        d.text((thumb_w+8,y+1),"Original",font=font,fill="white")
+    score, i = max(ranked, key=lambda pair: (pair[0], names[pair[1]]=="selective"))
     d.text(
         ((i % cols) * thumb_w + 352, (i // cols) * (thumb_h + 26) + 1),
         "TOP 1",
@@ -1302,6 +1355,7 @@ def preview_sheet(
         fill="gold",
     )
     print(f"recommended={names[i]} score={score:.2f} grid={grid}")
+    sheet.info["recipes"] = len(names)
     return sheet
 
 
@@ -1550,11 +1604,13 @@ def main():
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
     p.add_argument("--finish", action="store_true", help="brand texture and dynamic range (F+)")
+    p.add_argument("--subject-original", action="store_true", help="selective only: preserve white-mask pixels exactly in PNG")
+    p.add_argument("--subject-mask", type=Path, help="selective colour: corrected L PNG or auto for local people")
     p.add_argument("--focus-mask", type=Path, help="aligned grayscale PNG, white keeps subject sharp")
     p.add_argument("--rich", action="store_true", help="selective midtone colour (R+)")
     p.add_argument("--original-gamut", action="store_true", help="restore pre-calibration gamut limit")
     p.add_argument("--legacy", action="store_true", help="original positive/negative/bleach grading")
-    p.add_argument("--recipe", choices=[*RECIPES, "auto"], default="positive")
+    p.add_argument("--recipe", choices=[*PHOTO_RECIPES, "auto"], default="positive")
     p.add_argument(
         "--mode",
         choices=["frame", "outpaint-canvas", "preview", "merge"],
@@ -1639,6 +1695,14 @@ def main():
     p.add_argument("--screen-size", help="exact portrait aspect, e.g. 1206x2622")
     p.add_argument("--seam-meta", type=Path, help="recheck full merged frame after grading")
     args = p.parse_args()
+    if args.subject_mask is not None:
+        if args.mode not in ("frame","preview"):
+            p.error("--subject-mask requires frame or preview")
+        if args.mode=="frame" and args.recipe not in ("auto","selective"):
+            if not any(a.split("=")[0]=="--recipe" for a in sys.argv[1:]):
+                args.recipe="auto"
+            else:
+                p.error("--subject-mask requires --recipe auto or selective")
     if (args.finish or args.focus_mask) and (args.legacy or args.original_gamut):
         p.error("finish and focus mask require current rendering")
     if args.rich and (args.legacy or args.original_gamut):
@@ -1746,6 +1810,8 @@ def publish(args,p):
         sources.append(args.seam_meta)
     if args.focus_mask:
         sources.append(args.focus_mask)
+    if args.subject_mask is not None and str(args.subject_mask)!="auto":
+        sources.append(args.subject_mask)
     for t in targets:
         if any(
             t.resolve() == src.resolve() or (t.exists() and t.samefile(src))
@@ -1848,6 +1914,9 @@ def render(args, p, dest):
         verify(dest, im, x, top)
         return f"merged={args.output}"
     rect = None
+    subject_mask = None
+    if args.subject_mask is not None and args.mode in ("frame","preview"):
+        subject_mask = subject_colour.load_mask(im,args.subject_mask)
     if args.smart_crop:
         import vision
 
@@ -1866,6 +1935,8 @@ def render(args, p, dest):
                             max(b[2] for b in bodies),max(b[3] for b in bodies)))
             print(f"body_union={regions[-1]}", file=sys.stderr)
         regions.extend(args.subject_rect)
+        if subject_mask is not None:
+            regions.append(subject_mask.point(lambda v: 255 if v>=128 else 0).getbbox())
         try:
             composition = {}
             rect = vision.choose(im, ratio, regions, args.focal_rect, report=composition)
@@ -1886,6 +1957,9 @@ def render(args, p, dest):
         except ValueError as exc:
             p.error(str(exc))
         print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
+    if subject_mask is not None:
+        subject_mask,_ = compose(subject_mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+        subject_colour.validate_mask(subject_mask,subject_mask.size)
     focus_mask = None
     if args.focus_mask:
         with Image.open(args.focus_mask) as mask:
@@ -1895,6 +1969,9 @@ def render(args, p, dest):
             if focus_mask.getextrema() != (0,255):
                 p.error("focus mask must contain black background and white subject")
     if args.mode == "preview":
+        if args.recipe == "selective" and subject_mask is None:
+            framed, _ = compose(im,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+            subject_mask = subject_colour.load_mask(framed,"auto")
         print(
             "Preview shows content only, without presentation rotation or matte.",
             file=sys.stderr,
@@ -1913,10 +1990,10 @@ def render(args, p, dest):
             fit=args.fit,
             width=args.width,
             grid=args.grid or "thirds",
-            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, focus_mask=focus_mask,
+            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original,
         )
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
-        return f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}"
+        return f"saved={args.output} size={sheet.size} recipes={sheet.info['recipes']}"
     if args.mode == "outpaint-canvas":
         automatic = hasattr(args, "expansion_source")
         if automatic and args.expansion_source != digest(im):
@@ -2015,7 +2092,14 @@ def render(args, p, dest):
                 or (end == (ph if vertical else pw) and (bottom or right))):
             p.error("invalid seam span")
     if args.recipe == "auto":
-        args.recipe = next(iter(rank(content)))
+        selection = {}
+        scores = rank(content,subject_mask=subject_mask,selection=selection)
+        subject_mask = selection.get("mask",subject_mask)
+        args.recipe = next(iter(scores))
+    if args.recipe=="selective":
+        if subject_mask is None:
+            subject_mask = subject_colour.load_mask(content,"auto")
+        print("selective: neutral background, grade effects bypassed. Use PNG for exact pixels.",file=sys.stderr)
     if args.seam_meta and focus_mask is not None:
         require_seams(content, start, end-start, vertical)
     graded = grade(
@@ -2026,7 +2110,7 @@ def render(args, p, dest):
         vignette=args.vignette,
         hdf=args.hdf,
         drc=args.drc,
-        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, focus_mask=focus_mask,
+        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original,
     )
     tone_review(content, graded, args.recipe)
     content = graded

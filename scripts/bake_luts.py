@@ -53,7 +53,7 @@ def bake(original_gamut=False, *, rich=False):
             for name in RECIPES
         }
         (tmp / "manifest.json").write_text(json.dumps(
-            dict(domain="sRGB", size=N, profiles=profiles)))
+            dict(domain="sRGB", size=N, profiles=profiles, spatial_only={"selective": "Requires subject mask; no global LUT"})))
     print(len(RECIPES), len(nodes), "shuffle + readback + publication PASS")
 
 

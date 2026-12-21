@@ -1011,7 +1011,10 @@
       ]
     }
   },
-  "generation": ".generation-vd71jt69",
+  "spatial_only": {
+    "selective": "Requires subject mask; no global LUT"
+  },
+  "generation": ".generation-29ya7es1",
   "files": {
     "van-positive.cube": "1573b8d280c219a958b066f9a0cb07e383914f2398df9bd64e53bdf674d54ec9",
     "van-negative.cube": "02b5ae7960fa50fa821dac89eebd07ae24fe8948234a9b2d474b46dced3bf423",

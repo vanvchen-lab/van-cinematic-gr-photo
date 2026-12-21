@@ -13,7 +13,10 @@ import cinematic_frame as c
 import matching
 
 # Extra development checks, kept separate from the existing reference score.
-EXTRA = {"in-aj1.jpg":["sunset"], "in-al1.jpg":["dusk"], "in-am1.jpg":["portrait"],
+EXTRA = {
+         "in-an1.jpg":["portrait"], "in-1-cyclist.jpg":["portrait"],
+         "in-e3.jpg":["portrait"], "in-k2.jpg":["portrait"], "in-k3.jpg":["portrait"],
+         "in-m2.jpg":["portrait"], "in-m3.jpg":["portrait"], "in-aj1.jpg":["sunset"], "in-al1.jpg":["dusk"], "in-am1.jpg":["portrait"],
          "in-am2.jpg":["portrait"], "in-dusk-city.jpg":["dusk","sunset"]}
 
 
@@ -46,7 +49,8 @@ def replay(root, out):
                         for name in ("vision.infer","matching.person_area"):
                             stack.enter_context(patch(name,side_effect=OSError))
                     with contextlib.redirect_stdout(io.StringIO()) as log:
-                        key = next(iter(matching.rank(src)))
+                        selection = {}
+                        key = next(iter(matching.rank(src,selection=selection)))
                 fields = dict(word.split("=",1) for word in log.getvalue().split() if "=" in word)
                 scene,det = fields["scene"],fields["detector"]
                 if det != ("pixels" if mode=="pixels" else "yolox+yunet"):
@@ -55,7 +59,7 @@ def replay(root, out):
                 if expected and scene not in expected:
                     misses.append((mode,p.name,scene,expected))
                 if key not in cache:
-                    cache[key] = c.grade(src,key,finish=True,rich=True)
+                    cache[key] = c.grade(src,key,finish=True,rich=True,subject_mask=selection.get("mask"))
                 photo = cache[key]
                 writer.writerow([p.stem,mode,scene,key,det,*[v for pair in zip(stats(src),stats(photo)) for v in pair]])
                 stream.flush()

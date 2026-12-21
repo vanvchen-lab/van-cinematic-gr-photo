@@ -4,7 +4,7 @@
 
 风格蒸馏自 20 张电影画幅参考图的像素实测，以及 141 张理光照片的逐张场景调色分析（索引见 `references/scene-grading.md`）。参考图只学风格，不复刻其具体内容、人物与地点。
 
-当前版本口径：**36 款配方、36 份 33³ LUT、四种画幅**，与 `SKILL.md`、`agents/openai.yaml`、`luts/manifest.json` 一致。
+当前版本口径：**37 款配方、36 份 33³ LUT、四种画幅**，与 `SKILL.md`、`agents/openai.yaml`、`luts/manifest.json` 一致。
 
 ## 核心特点
 
@@ -17,7 +17,7 @@
   | `portrait195` 真竖屏（默认竖屏） | 9:19.5 | 无黑边、不旋转 | 手机满屏、壁纸、街头人物 |
   | `portrait20` 真竖屏 | 9:20 | 无黑边、不旋转 | 巷道、高楼、长屏设备 |
 
-- **36 款配方，按主光选**（也可 `--recipe auto` 按场景与主光自动选配）：
+- **37 款配方，按主光选**（也可 `--recipe auto` 按场景与主光自动选配）：
   - 理光线：`positive`（正片）、`negative`（负片）、`bleach`（漂白旁路）、`standard`、`vivid`、`softmono`、`hicontrast`、`hdrtone`、`cinema_yellow`、`cinema_green`、`gr_snap`、`gr_mist`、`gr_night`
   - 场景线：`golden`（黄金时刻）、`bluehour`（蓝调时刻）、`neon`（夜景人工光）、`portrait`（人像）、`alpine`（高山晴日）、`window`（暗框透景）、`mono`（柔和黑白）、`hardmono`（硬黑白）、`cross`（正负逆冲）、`retro`（复古褪色）、`print400`（彩负印相）、`flash`（闪光直打）
   - 品牌色彩线：富士 `fuji_chrome`/`fuji_velvia`/`fuji_eterna`/`fuji_reala`、佳能 `canon_portrait`/`canon_detail`/`canon_land`、索尼 `sony_fl`/`sony_in`/`sony_sh`/`sony_vv2`
@@ -25,7 +25,7 @@
   先看照亮主体的光，再选配方，不是一键滤镜套所有照片。品牌配方是自调 sRGB 近似，未使用厂家 LUT 或同景 RAW 标定。
 - **负片色相底子**：`negative` 不只是降饱和——红色从实亮退成褪色朱红，真绿色由偏黄转偏蓝，肤色排除在红层外；`positive` 相反，红实亮、绿偏黄橄榄。`print400` 与 `retro` 区分：前者冷影暖亮、保留色彩，后者暖黄褪色、奶白阴影。
 - **胶片式调色引擎**：sigmoid 色调映射（高光滚降不发灰、饱和色不溢色）、阴影/中间调/高光四路调色、halation 高光红晕、随亮度变幅的细颗粒与暗角；另有 `--hdf` 高光扩散、`--drc` 动态范围补偿、`--clarity` 中频对比可叠加任意配方。
-- **33³ 3D LUT**：36 款配方各一份 `luts/van-<配方>.cube`（清单与编码口径见 `luts/manifest.json`），可导入剪映、Premiere、达芬奇给视频套同一调色（颗粒、暗角、halation 等空间操作不进 LUT，视频里另加；LUT 为近似调色，未在剪辑软件逐一实测）。
+- **33³ 3D LUT**：37 款配方各一份 `luts/van-<配方>.cube`（清单与编码口径见 `luts/manifest.json`），可导入剪映、Premiere、达芬奇给视频套同一调色（颗粒、暗角、halation 等空间操作不进 LUT，视频里另加；LUT 为近似调色，未在剪辑软件逐一实测）。
 - **构图审美与检查**：全局构图优先（前景/主体/背景/天空层次），按 CADB 13 类构图判断原图结构；`--smart-crop` 用人脸/手部检测做必保区硬约束加显著性评分；`--grid thirds|golden|diagonal|fibonacci` 网格检查；`--mode preview` 生成 36 配方联系表（英文名后带中文）先选方向再精修。
 - **扩图保主体**：裁切会伤主体时保留全高扩图（横幅左右扩、真竖屏上下扩），生成画布 + 蒙版只补背景；贴回时原区像素逐项核对，主体零变化，接缝自动分级检查，严重错位拒存重扩。
 - **人物保真铁律**：不换脸、不混脸、不美颜、不重组五官；不重绘主体结构与材质；拒绝 HDR 提亮与明信片式高饱和；颗粒最后全图统一。
@@ -137,7 +137,7 @@ PY=.venv/bin/python        # Windows: .venv\Scripts\python.exe
 ## 仓库结构
 
 ```
-SKILL.md                  Skill 主文件：铁律、四种画幅、36 款选配方、出图与验收流程
+SKILL.md                  Skill 主文件：铁律、四种画幅、37 款选配方、出图与验收流程
 README.md                 本文件
 setup.sh / setup.ps1      一键 setup 入口（调用 setup_env.py）
 setup_env.py              建 .venv、装锁定依赖、下载模型/字体、补 EGL、验收冒烟
@@ -146,14 +146,14 @@ requirements-full.txt     完整依赖（+ MediaPipe + OpenCV）
 requirements-acceptance.txt 验收依赖（+ colour-science/OpenColorIO/scikit-image）
 references/
   style-dna.md            20 张参考图画幅与色彩像素实测
-  scene-grading.md        141 张理光参考逐张索引与 36 款配方参数
+  scene-grading.md        141 张理光参考逐张索引与 37 款配方参数
   prompt-templates.md     扩图提示词模板
 scripts/
   cinematic_frame.py      确定性调色 / 裁切 / 黑边 / 预览 / 扩图画布与贴回
   vision.py               智能裁框检测与接缝诊断（MediaPipe/OpenCV，可选导入）
   matching.py             场景/主光自动选配（YOLOX 辅助）
   safeguards.py           输入预算、摘要与发布保护
-  bake_luts.py            36 款配方 33³ LUT 烘焙
+  bake_luts.py            37 款配方 33³ LUT 烘焙
   run_tests.py            回归套件统一入口
   test_*.py / accept_*.py 单元与离线验收（实片批次为本地文件，不随仓库）
 models/

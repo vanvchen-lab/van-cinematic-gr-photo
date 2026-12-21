@@ -975,7 +975,10 @@
       ]
     }
   },
-  "generation": ".generation-b1uk4epa",
+  "spatial_only": {
+    "selective": "Requires subject mask; no global LUT"
+  },
+  "generation": ".generation-d33pixsb",
   "files": {
     "van-positive.cube": "6eca302bb0d4adf51e682011262ad7e1d62d422757a136e508d16d47e1d7ec9f",
     "van-negative.cube": "9b0764fed1bf3d37166c7d7c6dda30a289c9447edaa1a00c8f88f8f4d9996feb",

@@ -114,7 +114,7 @@ def _visible_area(people, indices, stride, size):
     return float(extent.prod(axis=1).max() / (size[0]*size[1]))
 
 
-def rank(im):
+def rank(im, *, subject_mask=None, selection=None):
     import vision
     thumb = im.copy() if max(im.size) <= 640 else im.resize(
         tuple(max(1, round(v*640/max(im.size))) for v in im.size), Image.Resampling.LANCZOS)
@@ -180,6 +180,11 @@ def rank(im):
         dawn = np.lib.stride_tricks.sliding_window_view(band, (4,16)).mean((2,3)).max() >= .85
     # A large person box may be the photographer's legs or equipment.
     environment |= mean > .55 and grass > .25 and skin.mean() < .10
+    # Cool open water behind a warm, off-centre subject is not a tungsten wall.
+    waterside = (sky>.30 and grass<.07 and warmth<-.06 and std>.18
+                 and skin.mean()>.30 and abs(skin[:,:60].mean()-skin[:,60:].mean())>.12)
+    if waterside:
+        environment = False
     subject = person>.22 and mean>.14 and not lamps and not environment
     # Warm walls and sand can dominate the colour of a cooler central figure.
     def prominence(field):
@@ -190,9 +195,14 @@ def rank(im):
     warm_gap = prominence(skin)
     isolated = warm_gap < -.34 and prominence(spread) < -.045 and std > .16
     skin_hint = detector == "pixels" and not night and (
-        (skin[center].mean()>.19 and skin.mean()<.15 and sat>.075)
+        waterside or (skin[center].mean()>.19 and skin.mean()<.15 and sat>.075)
         or (warm_gap>.09 and relief>.009 and std>.23 and grass>.12)
-        or (sky>.40 and relief>.02 and skin.mean()>.025 and mean<.42))
+        or (sky>.40 and relief>.011 and skin.mean()>.025 and mean<.42)
+        or (warm_gap>.16 and relief>.012 and sky>.10 and std>.23)
+        or (relief>.03 and warm_gap>.10 and prominence(y<.22)>.08 and std>.24)
+        or (sat<.025 and std>.17 and prominence(y<.22)>.06 and smooth<.013))
+    if detector=="pixels" and night and not lamps and warm_gap>.28 and prominence(y>.66)>.32:
+        subject = True
     # Mixed skylines can hide a continuous warm band behind towers or swings.
     cool_top = rows[:12].mean() < -.035
     if cool_top and not night and smooth < .035 and horizon>.155 and amber>.06:
@@ -261,6 +271,20 @@ def rank(im):
             penalty += min(16., 80*max(0., ((y>.02) & (y<.214)).mean()-.10))
         scores[name] = max(0.,100-penalty-32*abs(mean-m)-55*abs(std-c)-42*abs(sat-s))
     ordered = dict(sorted(scores.items(), key=lambda item:-item[1]))
+    if (selection is not None and subject_mask is None and scene=="portrait"
+            and light!="spot" and (face or person>.22) and sat>.05):
+        import subject_colour
+        try:
+            candidate = subject_colour.load_mask(im,"auto")
+        except ValueError:
+            candidate = None
+        if candidate is not None and subject_colour.colour_contrast(im,candidate):
+            selection["mask"] = subject_mask = candidate
+    if subject_mask is not None:
+        from subject_colour import validate_mask
+        validate_mask(subject_mask,im.size)
+        # A colour mask is explicit creative intent, independent of depth masks.
+        ordered = {"selective":100., **ordered}
     print(f"scene={scene} light={light} detector={detector} face={int(face)} person={person:.3f} "
           f"mean={mean:.3f} contrast={std:.3f} chroma={sat:.3f} "
           "top3="+",".join(f"{k}:{ordered[k]:.2f}" for k in list(ordered)[:3]))
