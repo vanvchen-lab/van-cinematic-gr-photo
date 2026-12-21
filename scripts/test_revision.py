@@ -113,7 +113,9 @@ class Revision(unittest.TestCase):
         with Image.open(self.canvas) as image:
             image.putpixel((0, 0), (10, 10, 10))
             image.save(self.gen)
-        log = self.merge()
+        log = self.merge(fail=True)
+        self.assertIn("severity=rework", log)
+        self.assertFalse(self.out.exists())
         self.assertIn("WARNING manual review left near_black=99.98%", log)
         self.assertIn("WARNING manual review right near_black=100.00%", log)
 

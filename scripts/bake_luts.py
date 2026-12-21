@@ -13,7 +13,7 @@ N = 33
 OUT = Path(__file__).resolve().parent.parent / "luts"
 
 
-def bake():
+def bake(original_gamut=False):
     axis = np.linspace(0, 255, N).round().astype(np.uint8)
     b, g, r = np.meshgrid(axis, axis, axis, indexing="ij")
     nodes = np.stack((r, g, b), -1).reshape(-1, 3)
@@ -26,7 +26,7 @@ def bake():
 
             def render(data, width):
                 im = Image.fromarray(data.reshape(-1, width, 3))
-                return np.asarray(grade(im, name, spatial=False)).reshape(-1, 3)
+                return np.asarray(grade(im, name, spatial=False, original_gamut=original_gamut)).reshape(-1, 3)
 
             rgb = render(nodes, N)
             np.testing.assert_array_equal(render(nodes[order], N * N), rgb[order])
@@ -38,7 +38,7 @@ def bake():
             )
         profiles = {
             f"van-{name}.cube": dict(
-                recipe=name, strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
+                recipe=name, gamut="original" if original_gamut else "soft-v1", strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
                 node_bits=8, excluded=["adaptive exposure", "sky mask", "halo",
                                        "halation", "bloom tail", "grain", "vignette",
                                        "HDF", "DRC", "clarity", "HDR local contrast", "fine detail", "shadow chroma NR"])

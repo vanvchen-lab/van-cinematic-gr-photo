@@ -296,3 +296,13 @@ lo、hi 分别在亮度 0–0.5、0.5–1 区间围绕 0.25、0.75 调斜率，�
 - Velvia 饱和从 1.27 降到 1.20，给浓彩留余量。借鉴可选 Color Chrome FX Blue，Velvia 和 Classic Chrome 的蓝色亮度最多降低 7.5% 和 4.5%，中性灰不触发。
 - 预览和成片共享 grade。GR Night 的降色噪、颗粒和 Detail 微锐化依赖邻域或随机数，不入 LUT。其他上述色调变换入 LUT。
 - 无确认人脸时，大片蓝天且少肤色，或暖色分布广、中央不突出且反差较强，会降低人物框的优先级。已有暖地平线判据通过后，强暖带且高反差也可选日落。逆光剪影、舞台灯和大面积暖墙仍需看前三名。
+
+## 2026-12-21 色域边缘校准
+
+原先把越界色度直接缩到边界。同一明度与方向上，不同饱和度可能落到同一个通道端点。保留 35 款各自的曝光、色调、白平衡与颗粒。standard 原色直通，四款黑白保留原曲线，其余 30 款在 tint 后、空间效果前按 RGB 可用余量适度收色。
+
+设 u 为每个通道色度偏移与该方向剩余空间之比的最大值。u≤k 保持原值。超过后映射到 k+(1−k)(u−k)/(1−k+u−k)，三通道围绕原 tone 按相同比例回缩。基础 sat≥1 的款式取 k=0.90，为鲜彩和灯光留 10% 过渡区。其余取 0.94，仅在最后 6% 介入，尽量保留柔和款的色彩。两档是工程取舍，按实片端点与 ΔE00 检验，未做厂家色卡拟合。保留的是 sRGB 数值方向，不能保证感知色相完全不变。空间效果和强度大于 1 仍可触顶。
+
+参考 [ACES Core](https://github.com/aces-aswf/aces-core)（约 864 星，Apache-2.0）的[阈值压缩思想](https://docs.acescentral.com/rgc/specification/)，自行设计 sRGB 曲线，未移植 ACES 变换。[Colour](https://github.com/colour-science/colour)（约 2.7k 星，BSD-3-Clause）用于 CIEDE2000，[OpenColorIO](https://github.com/AcademySoftwareFoundation/OpenColorIO)（约 2.2k 星，BSD-3-Clause）用于线性和四面体插值验证。星数为 2026-12-21 页面快照，未引入第三方 LUT。
+
+在技能目录的专用环境中跑 scripts/bake_luts.py、scripts/accept_colour.py 和 scripts/accept_brands.py 批次目录。test_brands.py 在临时目录重烘旧版并核对 original35.sha256 与原 21 款锁定值。新旧预览均用与正片相同的参数。日常重烘默认发布新版。

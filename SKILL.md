@@ -183,7 +183,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 
 - MediaPipe 1.5.0 在转正、去边、校平后定位脸和手（最多 8 手）。人脸框与每只手的关键点外框各向四边留 15% 余量，截到图内后作为硬约束。日志 `face`、`hand`、`smart_crop` 为左上右下像素坐标，右下不含。交集无解退出 2，不发布新图，改比例、扩图或用 `--fit pad`。过宽图转真竖屏可上下扩，其余按情况 pad。小脸、遮挡、发型、全身、文字与地标仍要人工复核。手动焦点与 pad 不启用智能裁框。
 - 显著性用 Python 等效实现，复用 Pillow 10.2.0 与 NumPy 1.26.4，无需 Node 或 smartcrop.js 运行时。最长边 512 的缩图上计算局部细节与全局 RGB 反差，用累积和在可行区内逐像素比较窗口，借鉴 smartcrop.js 给两端各 8% 减权、三分附近加权，轻微偏好居中。评分与 smartcrop.js 不逐项等同。
-- OpenCV contrib 4.11.0.86 在 merge 贴回后自动独立检查每条接缝两侧各最多 160 列。LSD 线段水平跨度至少 16 px、端点距缝不超过 6 px，外推交点差超过 4 px 或角度差超过 8° 且无其他匹配时输出 WARNING 和 unmatched_y。报警不阻断保存，交付前复查。窄区 skipped、无候选 NO_EVIDENCE 均不能判定连续，曲线、短线及近竖直线需放大检查。
+- OpenCV contrib 4.11.0.86 在 merge 贴回后自动独立检查每条接缝两侧各最多 160 列。LSD 线段水平跨度至少 16 px、端点距缝不超过 6 px，外推交点差超过 4 px 或角度差超过 8° 且无其他匹配时输出 WARNING 和 unmatched_y。单独的线段告警记录后放行，交付前复查。窄区 skipped、无候选 NO_EVIDENCE 均不能判定连续，曲线、短线及近竖直线需放大检查。
 - 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite` 和 `hand_landmarker.task`。本机缺的 EGL/GLES 库仅解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地推理，不下载模型。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
 - 基础复测用 `python3 scripts/test_vision.py`。完整复测用 `"$PY" scripts/test_vision.py 样图目录`，目录放来自 `https://storage.googleapis.com/mediapipe-assets/` 的 portrait.jpg、right_hands.jpg、woman_hands.jpg。另跑文末三项回归，重烘可在临时副本进行。
 
@@ -261,7 +261,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - EXIF 自动转正后输出方向。竖图带成对侧边时提示 possible-phone。先看文字、人物和地平线判断朝向，提示不会自行决定左右转。
 - 扩图强制 PNG。新增宽度占比 max(0, RH/W−1)，900×1600 到 2:1 增加 255.6%。`--left-frac 0` 全扩右侧，1 全扩左侧，默认平分。分步时首轮加 `--target-width 1800`，每轮 merge 验收后用该轮无损结果做下轮输入。最终宽度达标才 frame。
 - merge 生成图尺寸必须与 meta 画布完全一致：生成时缩小过画布（如 2656×998），merge 前先把生成图放大回 meta 的 canvas 尺寸再 merge，否则报 invalid dimensions 直接拒绝（2026-12-21 实测）。
-- merge 使用同一输入及相同去边、校正参数。检查尺寸、坐标、原区 SHA-256 和亮度对齐，全图、两侧各 32 列及紧邻接缝的 8 列按结构搜索最多 ±16 px，拒绝明显错位。低纹理或结构不确定时依 manual review 提示人工对齐。整块贴回并回读，changed_pixels 和 max_delta 必须同时为零。接缝各取最多 16 列，逐行 RGB 均值的平均绝对差大于 24 或横纵梯度强度差大于 12 打印 WARNING。跨缝跳变超过 36 且超过邻域中位梯度四倍、三列内回落并连续至少 8 行也报警，stripe_rows 为最长连续行数。报警先复查，未报警也要在 100% 和 200% 检查几何、重影和主体。
+- merge 使用同一输入及相同去边、校正参数。检查尺寸、坐标、原区 SHA-256 和亮度对齐，全图、两侧各 32 列及紧邻接缝的 8 列按结构搜索最多 ±16 px，拒绝明显错位。低纹理或结构不确定时依 manual review 提示人工对齐。整块贴回并回读，changed_pixels 和 max_delta 必须同时为零。接缝各取最多 16 列，逐行 RGB 均值的平均绝对差大于 24 或横纵梯度强度差大于 12 打印 WARNING。跨缝跳变超过 36 且超过邻域中位梯度四倍、三列内回落并连续至少 8 行也报警，stripe_rows 为最长连续行数。按下文分级处置，未报警也要在 100% 和 200% 检查几何、重影和主体。
 - DRC 限制黑位抬升，清晰度以当前亮度和邻域极值限幅，最后统一加粒。黑白配方以灰度混合。LUT 固定曝光适配，跳过空间操作。烘焙先逐节点验证乱序不变与文件回读。
 - 在 skill 目录依次运行 `python3 scripts/bake_luts.py`、`python3 scripts/test_cinematic_frame.py`、`python3 scripts/test_audit.py`。最后一条可追加审计批次目录，按 scripts/batch.json 逐张检查，缺失及未列样本单报。固定图集按种子 7 和规则生成，无需另存原片。
 
@@ -289,3 +289,20 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - 预览和正片均可用 `--smart-crop --focal-rect L T R B`，按转正、去边、校平后的全图半开像素坐标指定一个软框。先满足人脸与手硬框，只在距最高分不超过总显著量 0.5%（总量最低按 1）的候选内最大化交叠面积，同面积按原评分。缺省沿用旧评分，单一合法框不移动。手动 --focal-x/y 仍是行程比例。软框不能保护全身。
 - `scripts/accept_seams.py` 仅对原片完整图块做离线破坏试验。例：在上述环境用 `"$PY" scripts/accept_seams.py input.jpg 260 680 --tool "$(dirname "$PY")/ssimulacra2"`。中心左右上下各留 160 px，选有纹理的区域。依次输出无损、右半下移 1/2/4 px、双影、局部模糊的分数与原报警。无损应接近 100，受损应低于无损，负分有效。无真值的实景扩图仍走 merge 和人工检查。运行回归前 `export VAN_SSIMULACRA2="$(dirname "$PY")/ssimulacra2"` 可启用合成线缆与建筑夹具，缺省明确跳过外部工具。
 - 35 份 LUT 的输入输出编码、强度、适用配方与排除项按文件名记录于 luts/manifest.json 的 profiles。多尺度颗粒和暖晕宽尾只在照片渲染时计算。单测 `python3 scripts/test_gh2.py` 已并入 run_tests.py。
+
+
+## 接缝分级和重扩（2026-12-21）
+
+merge 在写入前检查。最终 frame 加 `--seam-meta 本轮画布_meta.json` 再检查调色及缩放后的内容。没有 meta 的普通 frame 不知道缝的位置。左右或上下独立记录到 stderr，批处理请保留日志。以最严重的一侧决定整张图。
+
+- `severity=ok` 表示现有检测未触发。skipped、NO_EVIDENCE 仍要看图。
+- `severity=minor` 保留 WARNING 并允许保存。包括单独的线段、局部带、宽带、均值差告警及 8–39 行细条，若同时达到下列条件则升级。
+- `severity=rework` 满足任一条件即退出 2，拒存且不覆盖旧文件。连续回落细条 ≥40 行，或清晰度差 >12，或 RGB 带差 >24 且 jump >24，或沿缝 |offset|≥4 px 且 gain≥1.6。jump 取贴缝两像素三通道绝对差的均值，再沿缝取中位。竖图按列计，比较使用未舍入值。依据日志中的 side（seam=left/right/top/bottom）从上一轮无损基准重扩问题侧，再 merge 和复查。不要交付残留旧文件或通过省略 meta 绕过复查。
+
+缝长至少 64 px、两侧各至少 3 px 时，取紧邻两列的 RGB 通道均值，去掉两端各 8 px，在 ±8 px 内寻找平均绝对差最小的偏移。gain 为 ±1 px 内最小误差除以全搜索最小误差（分母最低 1）。无改善时 offset 记 0。重复栅格、单一斜边可能误报，平坦区域和短局部错移可能漏报。
+
+实测 107 张原片各取 1/4、1/2、3/4 宽处，321 条自然切线的 RGB 带差、清晰度差、细条、jump 最大值分别为 50.82、7.90、37、19.33。保留原 24/12，细条和 jump 取高于本批最大值的 40/24。阈值按当前像素尺度定，细长栏杆、真实明暗分界、景深突变可能误拒。短断线、低对比重影、局部错位或羽化渐变可能漏拒，仍需 100% 和 200% 查看。用 `python scripts/accept_calibration.py 批次目录` 复测，另跑 `python scripts/test_gate.py`。
+
+## 色彩兼容
+
+35 款顺序和匹配规则保留。预览、成片和 33³ LUT 共用新版色域压缩。用 `--original-gamut` 在预览和成片复现本次修改前的色彩。`--legacy` 仍复现更早的三款参数并使用旧色域限制。参数、依据和复测见 references/scene-grading.md 末节。

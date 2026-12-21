@@ -19,9 +19,14 @@ from test_audit import run
 root = Path(__file__).resolve().parent
 original = (root/"original21.sha256").read_text().splitlines()
 assert len(original) == 21
-for line in original:
-    digest, path = line.split()
-    assert hashlib.sha256((root/path).read_bytes()).hexdigest() == digest, path
+baseline = (root/"original35.sha256").read_text().splitlines()
+assert len(baseline) == 35 and set(original) <= set(baseline)
+import bake_luts
+with TemporaryDirectory() as tmp, patch.object(bake_luts, "OUT", Path(tmp)):
+    bake_luts.bake(original_gamut=True)
+    for line in baseline:
+        digest, path = line.split()
+        assert hashlib.sha256((Path(tmp)/Path(path).name).read_bytes()).hexdigest() == digest, path
 luts = root.parent/"luts"
 manifest = json.loads((luts/"manifest.json").read_text())
 assert set(manifest["profiles"]) == {f"van-{name}.cube" for name in c.RECIPES}

@@ -506,6 +506,19 @@ def check_alignment(ref, patch, parser, vertical=False):
             )
 
 
+def seam_displacement(a, b):
+    # Allow one pixel of natural slope. Exclude ends for equal-length comparisons.
+    if len(a) < 64 or a.shape[1] < 3:
+        return 0, 0.0
+    left, right = a[:, -1].mean(1), b[:, 0].mean(1)
+    errors = np.array([
+        np.abs(left[8:-8] - right[8+i:len(a)-8+i]).mean() for i in range(-8, 9)
+    ])
+    best = errors.argmin()
+    gain = float(errors[7:10].min() / max(1, errors[best]))
+    return (int(best - 8) if gain > 1 else 0), gain
+
+
 def seam_run(a, b):
     # Look for a jump followed by a return within three columns.
     n = a.shape[1]
@@ -554,7 +567,7 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
-    masks=None, legacy=False,
+    masks=None, legacy=False, original_gamut=False,
 ):
     r = LEGACY.get(recipe, RECIPES[recipe]) if legacy else RECIPES[recipe]
     w, h = im.size
@@ -838,6 +851,14 @@ def grade(
                 (1 - tone) / np.maximum(0.001, chroma.max(2)),
             ),
         )
+        if not (original_gamut or legacy or recipe in MONO or recipe == "standard"):
+            # Smooth the last fraction of available chroma along the same RGB ray.
+            knee = .90 if r["sat"] >= 1 else .94
+            usage = np.maximum(-chroma.min(2) / np.maximum(tone, 1e-6),
+                               chroma.max(2) / np.maximum(1-tone, 1e-6))
+            excess = np.maximum(usage-knee, 0)
+            mapped = knee + (1-knee)*excess/(1-knee+excess)
+            scale = np.minimum(scale, mapped / np.maximum(usage, 1e-6))
         color = tone[..., None] + chroma * scale[..., None]
         if spatial and recipe not in MONO and recipe not in LABELS:
             color += tint(halo[rows] / np.float32(75), (0.095, 0.069, 0.044)) * (
@@ -1053,7 +1074,7 @@ def preview_sheet(
     fit="crop",
     width=0,
     grid="thirds",
-    rect=None, legacy=False,
+    rect=None, legacy=False, original_gamut=False,
 ):
     from PIL import ImageDraw
 
@@ -1073,7 +1094,7 @@ def preview_sheet(
         g = grade(
             small,
             name,
-            masks=masks, legacy=legacy,
+            masks=masks, legacy=legacy, original_gamut=original_gamut,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -1259,6 +1280,7 @@ def wide_bands(canvas, k, space):
 def seams(canvas, x, w, vertical=False):
     if vertical:
         canvas = canvas.transpose(Image.Transpose.TRANSPOSE)
+    worst = "ok"
     axis = "x" if vertical else "y"
     spans = "cols" if vertical else "rows"
     for side, k, space in (("left", x, x), ("right", x + w, canvas.width - x - w)):
@@ -1306,11 +1328,25 @@ def seams(canvas, x, w, vertical=False):
 
         detail = abs(sharp(a) - sharp(b))
         run = seam_run(a, b)
-        warn = warn or colour > 24 or detail > 12 or run >= 8
+        jump = np.median(abs(a[:, -1] - b[:, 0]).mean(1))
+        offset, gain = seam_displacement(a, b)
+        severe = (run >= 40 or (colour > 24 and jump > 24) or detail > 12
+                  or (abs(offset) >= 4 and gain >= 1.6))
+        warn = warn or severe or colour > 24 or run >= 8
+        severity = "rework" if severe else "minor" if warn else "ok"
+        if severe or (warn and worst == "ok"):
+            worst = severity
         print(
-            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f} stripe_{spans}={run}",
+            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f} stripe_{spans}={run} jump={jump:.2f} offset={offset} gain={gain:.2f} severity={severity}",
             file=sys.stderr,
         )
+
+    return worst
+
+
+def require_seams(canvas, start, width, vertical):
+    if seams(canvas, start, width, vertical) == "rework":
+        raise ValueError("severe seam: 拒绝保存，请重扩问题侧后重新合成")
 
 
 def main():
@@ -1341,6 +1377,7 @@ def main():
     p.add_argument("input")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
+    p.add_argument("--original-gamut", action="store_true", help="restore pre-calibration gamut limit")
     p.add_argument("--legacy", action="store_true", help="original positive/negative/bleach grading")
     p.add_argument("--recipe", choices=[*RECIPES, "auto"], default="positive")
     p.add_argument(
@@ -1606,9 +1643,9 @@ def render(args, p, dest):
                         print(f"chroma={channel} block={i},{y}")
                         check_alignment(u, v, p, vertical)
         generated.paste(im, (x, top))
+        require_seams(generated, top if vertical else x, im.height if vertical else im.width, vertical)
         generated.save(dest, icc_profile=SRGB_BYTES)
         verify(dest, im, x, top)
-        seams(generated, top if vertical else x, im.height if vertical else im.width, vertical)
         return f"merged={args.output}"
     rect = None
     if args.smart_crop:
@@ -1639,7 +1676,7 @@ def render(args, p, dest):
             fit=args.fit,
             width=args.width,
             grid=args.grid or "thirds",
-            rect=rect, legacy=args.legacy,
+            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut,
         )
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
         return f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}"
@@ -1712,7 +1749,7 @@ def render(args, p, dest):
         vignette=args.vignette,
         hdf=args.hdf,
         drc=args.drc,
-        clarity=args.clarity, legacy=args.legacy,
+        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut,
     )
     pw, ph = content.size
     if ratio < 1:
@@ -1738,7 +1775,7 @@ def render(args, p, dest):
         if start >= end or m.get("original") != [im.width-x-right, im.height-y-bottom]:
             p.error("invalid seam span")
         print(f"graded_seam_axis={'y' if vertical else 'x'} span={(start,end)}")
-        seams(content, start, end-start, vertical)
+        require_seams(content, start, end-start, vertical)
     content = pad(content, box, 14 if FORMATS[args.format]["matte"] else 0)
     if args.grid and args.grid != "none":
         content = composition_grid(content, args.grid)

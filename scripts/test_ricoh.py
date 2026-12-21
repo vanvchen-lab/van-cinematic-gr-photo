@@ -119,7 +119,7 @@ class Ricoh(unittest.TestCase):
                 self.assertIn("graded_seam_axis=y span=(20, 110)",log)
                 g.paste("white",(0,0,120,y))
                 g.save(gen)
-                self.assertIn("WARNING seam=top",run(self.src,self.out,*merge))
+                self.assertIn("WARNING seam=top",run(self.src,self.out,*merge,fail=True))
                 g.paste(self.im,(0,y+2))
                 g.save(gen)
                 run(self.src,self.out,*merge,fail=True)

@@ -89,7 +89,7 @@ def round_two(d):
                     b[:, lo : lo + width] = 136
                     b[:18, lo : lo + width] = value
                 grey(b).save(gen)
-                log = run(src, out, *merge)
+                log = run(src, out, *merge, fail=width < 66)
                 line = next(s for s in log.splitlines() if f" seam={side}" in s)
                 assert line.startswith("WARNING"), line
                 if width == 66:
@@ -242,7 +242,7 @@ def suite(d):
     print("03", run(src, d / "a.jpg", "--mode", "outpaint-canvas"))
     gen = d / "gen.png"
     merged = d / "merged.png"
-    canvas = Image.open(d / "a.png").convert("RGB")
+    canvas = Image.fromarray(np.pad(np.asarray(im), ((0,0),(83,83),(0,0)), mode="symmetric"))
     canvas.putpixel((90, 10), (0, 0, 0))
     canvas.save(gen)
     merge = ["--mode", "merge", "--meta", d / "a_meta.json", "--generated", gen]
@@ -430,6 +430,7 @@ def suite(d):
             gen,
             "--meta",
             d / "texc_meta.json",
+            fail=kind != "clean",
         )
         lines = log.splitlines()
         assert sum(s.startswith("WARNING seam=") for s in lines) == int(kind != "clean")
