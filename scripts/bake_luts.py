@@ -13,15 +13,18 @@ N = 33
 OUT = Path(__file__).resolve().parent.parent / "luts"
 
 
-def bake(original_gamut=False):
+def bake(original_gamut=False, *, rich=False):
+    if original_gamut and rich:
+        raise ValueError("rich requires current gamut")
+    out = OUT / "rich" if rich else OUT
     axis = np.linspace(0, 255, N, dtype=np.float32)
     if original_gamut:
         axis = axis.round().astype(np.uint8)
     b, g, r = np.meshgrid(axis, axis, axis, indexing="ij")
     nodes = np.stack((r, g, b), -1).reshape(-1, 3)
     order = np.random.default_rng(7).permutation(len(nodes))
-    OUT.mkdir(exist_ok=True)
-    targets = [OUT / f"van-{name}.cube" for name in RECIPES] + [OUT / "manifest.json"]
+    out.mkdir(parents=True, exist_ok=True)
+    targets = [out / f"van-{name}.cube" for name in RECIPES] + [out / "manifest.json"]
     with staged(targets, True) as first:
         tmp = first.parent
         for name in RECIPES:
@@ -31,7 +34,7 @@ def bake(original_gamut=False):
                 if original_gamut:
                     image = grade(Image.fromarray(data), name, spatial=False, original_gamut=True)
                     return np.asarray(image).reshape(-1, 3) / 255
-                return grade(data, name, spatial=False, _lut=True).reshape(-1, 3)
+                return grade(data, name, spatial=False, _lut=True, rich=rich).reshape(-1, 3)
 
             rgb = render(nodes, N)
             np.testing.assert_array_equal(render(nodes[order], N * N), rgb[order])
@@ -43,7 +46,7 @@ def bake(original_gamut=False):
             )
         profiles = {
             f"van-{name}.cube": dict(
-                recipe=name, gamut="original" if original_gamut else "soft-v1", strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
+                recipe=name, **({"palette": "rich-v1"} if rich else {}), gamut="original" if original_gamut else "soft-v1", strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
                 node_bits=8 if original_gamut else 32, sampling="uint8" if original_gamut else "float32", decimals=6, excluded=["adaptive exposure", "sky mask", "halo",
                                        "halation", "bloom tail", "grain", "vignette",
                                        "HDF", "DRC", "clarity", "HDR local contrast", "fine detail", "shadow chroma NR"])
@@ -55,4 +58,7 @@ def bake(original_gamut=False):
 
 
 if __name__ == "__main__":
-    bake()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rich", action="store_true")
+    bake(rich=parser.parse_args().rich)

@@ -218,6 +218,8 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 
 ## 配方预览与水平校正（2026-12-20 补全）
 
+- 用户要求色彩丰富、鲜活或旗舰风格时，先按品牌和场景选配方，再对比 `--rich` 与默认版。选中 R+ 后预览与成片都带 `--rich`。默认 36 款不变，四款黑白和 standard 不增强。与 `--legacy`、`--original-gamut` 互斥。独立 LUT 见 luts/rich/，四品牌选片与复测见 references/scene-grading.md「丰彩 R+」。
+
 - `--mode preview`：36 种配方联系表（同裁切同强度），选方向用；正式出图仍单配方精修。
 - `--straighten 度数`：水平校正，角度由看图判断后传入，脚本旋转并裁掉黑角。自动检测实测不可靠（合成图准、真实照片差几度），已否掉，不假装自动。
 - 放大锐化已 pass（van 定）：不放大充数；但 2.66:1 主体装不下时扩图照常可以，扩图≠放大锐化。

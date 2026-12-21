@@ -21,7 +21,8 @@ def lab(rgb):
     return colour.XYZ_to_Lab(colour.sRGB_to_XYZ(rgb))
 
 
-def main():
+def main(rich=False):
+    root = OUT / "rich" if rich else OUT
     if not __debug__:
         raise SystemExit("optimized Python disables assertions")
     rng = np.random.default_rng(7)
@@ -64,14 +65,14 @@ def main():
     totals = []
     for name in RECIPES:
         ref = (
-            np.asarray(grade(Image.fromarray(codes[:, None]), name, spatial=False))[
+            np.asarray(grade(Image.fromarray(codes[:, None]), name, spatial=False, rich=rich))[
                 :, 0
             ]
             / 255.0
         )
         for method in (ocio.INTERP_LINEAR, ocio.INTERP_TETRAHEDRAL):
             transform = ocio.FileTransform(
-                src=str(OUT / f"van-{name}.cube"), interpolation=method
+                src=str(root / f"van-{name}.cube"), interpolation=method
             )
             cpu = (
                 ocio.Config.CreateRaw().getProcessor(transform).getDefaultCPUProcessor()
@@ -96,4 +97,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rich", action="store_true")
+    main(parser.parse_args().rich)

@@ -574,6 +574,18 @@ def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
 EFFECT_ROWS = 256
 
 
+# Base, foliage, blue/cyan, red/magenta. Additions act on graded chroma.
+RICH = {
+    "gr_snap": (.11,.04,.03,.09), "gr_mist": (.07,.02,.03,.03),
+    "gr_night": (.10,.02,.08,.06), "sony_fl": (.10,.09,.08,.01),
+    "sony_in": (.07,.03,.04,.02), "sony_sh": (.08,.02,.04,.04),
+    "sony_vv2": (.09,.03,.04,.05), "canon_portrait": (.06,.02,.02,.04),
+    "canon_detail": (.10,.04,.04,.02), "canon_land": (.10,.08,.09,.02),
+    "fuji_chrome": (.09,.03,.07,.05), "fuji_velvia": (.09,.08,.05,.06),
+    "fuji_eterna": (.07,.02,.05,.02), "fuji_reala": (.10,.05,.03,.04),
+}
+
+
 def grade(
     im,
     recipe,
@@ -585,8 +597,10 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
-    masks=None, legacy=False, original_gamut=False, *, _lut=False,
+    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False,
 ):
+    if rich and (legacy or original_gamut):
+        raise ValueError("rich requires current gamut and recipes")
     r = LEGACY.get(recipe, RECIPES[recipe]) if legacy else RECIPES[recipe]
     if _lut and spatial:
         raise ValueError("LUT sampling requires spatial=False")
@@ -872,6 +886,17 @@ def grade(
             chroma += tint(4*l*(1-l)*(1-.8*skin), (amber, -magenta, -amber))
         if recipe == "standard":
             tone, chroma = l, a-l[..., None]
+        if rich and recipe not in MONO and recipe != "standard":
+            span = a.max(2) - a.min(2)
+            weight = unit((span-.04)/.12) * unit((.72-span)/.32)
+            weight *= unit((l-.15)/.18) * unit((.90-l)/.18) * (1-skin)
+            base_gain, leaf, sky_gain, red_gain = RICH.get(
+                recipe, (.07 if r["sat"] < .85 else .12, .06, .04, .04))
+            gain = base_gain + leaf*olive + sky_gain*cool + red_gain*accent
+            # Expand along the existing tint, fading before the gamut knee.
+            room = np.minimum(tone/np.maximum(.001,-chroma.min(2)),
+                              (1-tone)/np.maximum(.001,chroma.max(2)))
+            chroma *= (1 + weight*gain*unit((room-1.12)/.55))[...,None]
         # Scale all channels together at gamut boundaries to preserve hue.
         scale = np.minimum(
             1,
@@ -1124,7 +1149,7 @@ def preview_sheet(
     fit="crop",
     width=0,
     grid="thirds",
-    rect=None, legacy=False, original_gamut=False,
+    rect=None, legacy=False, original_gamut=False, rich=False,
 ):
     from PIL import ImageDraw
 
@@ -1144,7 +1169,7 @@ def preview_sheet(
         g = grade(
             small,
             name,
-            masks=masks, legacy=legacy, original_gamut=original_gamut,
+            masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -1199,6 +1224,8 @@ def preview_sheet(
         sheet.paste(g, (x, y + 26))
         label = (LABELS.get(name, name) + " " + (ZH[name] if font else "")
                  + f" fit {score:.1f} tone {tone_score:.0f} comp {comp:.0f}")
+        if rich and name not in MONO and name != "standard":
+            label = "R+ " + label
         face = font
         while face and face.size > 9 and d.textlength(label, font=face) > 338:
             face = face.font_variant(size=face.size-1)
@@ -1435,7 +1462,7 @@ def main():
         allow_abbrev=False,
         epilog=(
             "frame: recipe, presentation, XPan bar-scale. frame/preview: width, fit, "
-            "crop focal or smart-crop, grid and grade controls. outpaint-canvas: "
+            "crop focal or smart-crop, grid, rich and grade controls. outpaint-canvas: "
             "target-width, left-frac or target-height, top-frac. merge: generated, meta, inherited format. "
             "All: format, strip-bars, straighten, overwrite. --self-check runs alone."
         ),
@@ -1457,6 +1484,7 @@ def main():
     p.add_argument("input")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
+    p.add_argument("--rich", action="store_true", help="selective midtone colour (R+)")
     p.add_argument("--original-gamut", action="store_true", help="restore pre-calibration gamut limit")
     p.add_argument("--legacy", action="store_true", help="original positive/negative/bleach grading")
     p.add_argument("--recipe", choices=[*RECIPES, "auto"], default="positive")
@@ -1542,6 +1570,8 @@ def main():
     p.add_argument("--screen-size", help="exact portrait aspect, e.g. 1206x2622")
     p.add_argument("--seam-meta", type=Path, help="recheck full merged frame after grading")
     args = p.parse_args()
+    if args.rich and (args.legacy or args.original_gamut):
+        p.error("--rich conflicts with --legacy and --original-gamut")
     if args.format.startswith("portrait") and args.presentation == "phone":
         p.error("portrait formats cannot use --presentation phone")
     if args.screen_size is not None:
@@ -1564,7 +1594,7 @@ def main():
         ignored.update(("recipe", "presentation", "bar-scale"))
     if args.mode not in ("frame", "preview"):
         ignored.update(
-            "width fit strength grain vignette hdf drc clarity grid focal-x focal-y".split()
+            "width fit rich strength grain vignette hdf drc clarity grid focal-x focal-y".split()
         )
     if args.mode != "outpaint-canvas":
         ignored.update(("left-frac", "top-frac"))
@@ -1758,7 +1788,7 @@ def render(args, p, dest):
             fit=args.fit,
             width=args.width,
             grid=args.grid or "thirds",
-            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut,
+            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich,
         )
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
         return f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}"
@@ -1862,7 +1892,7 @@ def render(args, p, dest):
         vignette=args.vignette,
         hdf=args.hdf,
         drc=args.drc,
-        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut,
+        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich,
     )
     tone_review(content, graded, args.recipe)
     content = graded

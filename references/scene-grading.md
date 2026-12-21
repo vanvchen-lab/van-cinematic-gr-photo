@@ -330,3 +330,28 @@ YOLOX 在同一进程的同一线程内复用模型，文件替换或修改后�
 14 款四品牌配方打开 DRC 且非 legacy 时，量化前将低于原亮度 90% 的暗调按 DRC 强度向下限拉回。下限从输入 0.14 至 0.32 线性衰减到零，后续仍有原有 DRC、暗角和颗粒。默认 DRC 为零。黑位已截断的 JPEG 无法还原原始纹理。
 
 保护框距新裁边不足裁切跨度 1.5%（取整，至少 1 像素）记 tight，不改变可行区。接缝两侧各取 4 像素，用局部斜率中位数扣除自然渐变。相邻差绝对值均值低于 1.6、连续 32 行中至少 28 行同一通道同向残差达到 6 级时提示 flat_step。纵向转置同测。仅触发人工复核，原返工条件不变。
+
+## 丰彩 R+（rich-v1）
+
+对 31 个彩色风格可选。四款黑白和 standard 仍是对照。照片用同一裁切、宽度、强度、颗粒和网格设置比较。以人物为主时先检查脸、颈部与混合光，霓虹检查灯牌红字，风光检查相邻绿叶与天空的渐变。若颜色挤成一片，先去掉 `--rich`。没有按机身 RAW 与 JPEG 配对拟合，以下是风格取向。
+
+| 系列 | 选片方向 | R+ 重点 |
+|---|---|---|
+| 理光 | gr_snap 日街、gr_mist 柔光、gr_night 夜街 | 日街突出红色招牌，柔光保留低彩度，夜街偏蓝青，沿用暗部色噪抑制 |
+| 富士 | fuji_chrome 纪实、fuji_velvia 山野、fuji_eterna 柔影、fuji_reala 日常 | 纪实分离蓝天，山野加强叶色，柔影轻调冷色，日常均衡 |
+| 佳能 | canon_portrait 人像、canon_detail 纹理、canon_land 风光 | 人像轻调背景，纹理保留细节门限，风光突出蓝绿 |
+| 索尼 | sony_fl 晴空、sony_in 哑光、sony_sh 高调、sony_vv2 鲜彩 | 晴空偏绿蓝，哑光与高调轻调，鲜彩照顾红色 |
+
+原配方完成分色、染色与白平衡后，沿已调色的 RGB 偏移向量增加幅度，再进入原有色域压缩。使用源图编码亮度、最大与最小通道差、肤色估计和剩余色域共同限幅。亮度 ≤0.15 或 ≥0.90、通道差 ≤0.04 或 ≥0.72、色域余量比 ≤1.12 时增益归零。过渡区连续衰减。肤色估计可能漏掉彩灯下的脸，也会保护部分木材。染色向量含亮度成分，不能保证亮度严格不变。
+
+在技能目录运行，示例中的输入与输出路径按需替换。
+
+```sh
+python3 scripts/cinematic_frame.py input.jpg -o sheet.png --mode preview --width 440 --grid none --rich
+python3 scripts/cinematic_frame.py input.jpg -o frame.png --recipe canon_land --width 440 --grid none --rich
+python3 scripts/bake_luts.py --rich
+~/.venvs/van-cinematic-gr-photo/bin/python scripts/accept_colour.py --rich
+python3 scripts/accept_palette.py "$BATCH" > paired.csv
+```
+
+`luts/rich/manifest.json` 标记 rich-v1。选取其中同名 33³ 全范围 sRGB LUT 单独使用，勿与原版叠加。只包含逐像素变换，照片的场景曝光、空间蒙版、颗粒、锐化和暗角等仍需脚本。预览 R+ 标出可增强项，fit 仍按原场景排序。回归表 span 为每像素最大减最小通道的图均值，clip 为 0 或 255 通道占比，mae 为两版通道平均绝对差，均在长边至多 160 像素的解码样本上测量。
