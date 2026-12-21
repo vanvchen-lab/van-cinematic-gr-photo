@@ -146,8 +146,12 @@ def protected(results, strict):
     return [box for result in results.values() for box in result.boxes]
 
 
-def choose(im, ratio, boxes):
+def choose(im, ratio, boxes, focal=None):
     w, h = im.size
+    if focal is not None:
+        l, t, r, b = focal
+        if not (0 <= l < r <= w and 0 <= t < b <= h):
+            raise ValueError("invalid --focal-rect for corrected input")
     if w == round(h * ratio) or h == round(w / ratio):
         return (0, 0, w, h)
     axis = 0 if w > h * ratio else 1
@@ -184,6 +188,13 @@ def choose(im, ratio, boxes):
             - np.interp(starts + a * span, edges, integral)
         )
     score -= max(1, integral[-1]) * 0.025 * ((starts - travel / 2) / travel) ** 2
+    if focal is not None:
+        # Allow at most 0.5% of total saliency loss. Break coverage ties by score.
+        eligible = score >= score.max() - .005 * max(1, integral[-1])
+        overlap = np.maximum(0, np.minimum(starts + span, focal[axis+2])
+                             - np.maximum(starts, focal[axis]))
+        score[overlap < overlap[eligible].max()] = -np.inf
+        score[~eligible] = -np.inf
     start = int(starts[score.argmax()])
     return (start, 0, start + span, h) if axis == 0 else (0, start, w, start + span)
 

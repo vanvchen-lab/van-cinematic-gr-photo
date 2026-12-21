@@ -142,7 +142,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - **Sigmoid 色调映射**：亮度分离压缩（darktable filmic/sigmoid 思路），高光滚降不发灰、饱和色不溢色，替代纯 S 曲线。
 - **四路调色**：阴影青（teal）、中间调暖（mid）、高光暖（warm）独立控制，golden/portrait 中间调带琥珀不涨饱和。
 - **Halation**：强高光红橙光晕（胶片基底反射），neon/bleach 最强，招牌灯牌边缘渗红。
-- **颗粒升级**：粒径固定、随亮度变幅，彩色配方另加 0.14 倍独立通道噪声，接近胶片。
+- **颗粒升级**：1、3、7 像素三档混合、随亮度变幅，彩色配方另加 0.14 倍独立通道噪声，接近胶片。
 - **3D LUT**：`luts/van-<配方>.cube`（33³，`scripts/bake_luts.py` 重烘），供剪辑软件作近似调色，未在剪辑软件实测；颗粒/暗角/halation/天空蒙版是空间操作，烘不进 LUT，视频里另加。
 - **参数蒙版**：天空=上部+蓝>红+中亮度，肤色=红>绿>蓝+中低亮度，植被=绿>蓝红，定义统一在脚本 grade()，调阈值改一处。
 
@@ -233,3 +233,9 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - `margins_ltrb` 按交付方向给出左、上、右、下总边宽，`photo_rect` 是交付图的照片半开矩形。已确认旧框可用 `--photo-rect 328 54 1648 933` 精确还原旧 Z1 的照片区，坐标相对 EXIF 转正后、校平前。不能与 --strip-bars 同用。未知夜景保守判断，未剥离时提示人工确认。去边不能还原调色前像素。
 - 对齐检查逐通道遇到完全相同的数组直接返回，亮度一致仍需检查色度。接缝另按 32 行窗口、16 行步长，在两侧跳过 12 或 30 列，各取 20 或 40 列并与同侧外带比较色度和纵向梯度。空间不足时跳过该尺度。wide_band 记录内容区半开行段。线段、色带、细条或清晰度任一报警，该侧最终均报 WARNING。自然纹理也可触发，未报警仍须看图。
 - 新回归 `python3 scripts/test_fifth.py` 已接入 run_tests.py。指定 --batch 后汇总 ran、missing，缺样为 PARTIAL，追加 --strict-batch 后缺样退出非零。实片按清单合成图、三张指定夜景和最多六张匹配手机样本计数。
+
+### 第二轮调研落地与复测
+
+- 预览和正片均可用 `--smart-crop --focal-rect L T R B`，按转正、去边、校平后的全图半开像素坐标指定一个软框。先满足人脸与手硬框，只在距最高分不超过总显著量 0.5%（总量最低按 1）的候选内最大化交叠面积，同面积按原评分。缺省沿用旧评分，单一合法框不移动。手动 --focal-x/y 仍是行程比例。软框不能保护全身。
+- `scripts/accept_seams.py` 仅对原片完整图块做离线破坏试验。例：在上述环境用 `"$PY" scripts/accept_seams.py input.jpg 260 680 --tool "$(dirname "$PY")/ssimulacra2"`。中心左右上下各留 160 px，选有纹理的区域。依次输出无损、右半下移 1/2/4 px、双影、局部模糊的分数与原报警。无损应接近 100，受损应低于无损，负分有效。无真值的实景扩图仍走 merge 和人工检查。运行回归前 `export VAN_SSIMULACRA2="$(dirname "$PY")/ssimulacra2"` 可启用合成线缆与建筑夹具，缺省明确跳过外部工具。
+- 14 份 LUT 的输入输出编码、强度、适用配方与排除项按文件名记录于 luts/manifest.json 的 profiles。多尺度颗粒和暖晕宽尾只在照片渲染时计算。单测 `python3 scripts/test_gh2.py` 已并入 run_tests.py。

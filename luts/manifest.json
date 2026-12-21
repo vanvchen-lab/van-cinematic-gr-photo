@@ -1,7 +1,275 @@
 {
   "domain": "sRGB",
   "size": 33,
-  "generation": ".generation-0hxjhi8t",
+  "profiles": {
+    "van-positive.cube": {
+      "recipe": "positive",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-negative.cube": {
+      "recipe": "negative",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-bleach.cube": {
+      "recipe": "bleach",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-golden.cube": {
+      "recipe": "golden",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-bluehour.cube": {
+      "recipe": "bluehour",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-neon.cube": {
+      "recipe": "neon",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-portrait.cube": {
+      "recipe": "portrait",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-alpine.cube": {
+      "recipe": "alpine",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-window.cube": {
+      "recipe": "window",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-mono.cube": {
+      "recipe": "mono",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-hardmono.cube": {
+      "recipe": "hardmono",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-cross.cube": {
+      "recipe": "cross",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-retro.cube": {
+      "recipe": "retro",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    },
+    "van-flash.cube": {
+      "recipe": "flash",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity"
+      ]
+    }
+  },
+  "generation": ".generation-y8n5bkt5",
   "files": {
     "van-positive.cube": "ed74c843c1ae9d12cce83a57385f34171fd49fee86009f871fe0ffa5d0a355c6",
     "van-negative.cube": "4f00d7b687e92bf24a7892b24367379eb10051094cc6aa55421ed677fae78a9d",

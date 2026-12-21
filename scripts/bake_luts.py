@@ -1,4 +1,5 @@
 """Bake 14 per-pixel transforms and verify every 8-bit sampled node."""
+import json
 
 from pathlib import Path
 
@@ -35,7 +36,16 @@ def bake():
             np.testing.assert_array_equal(
                 np.rint(np.loadtxt(path, skiprows=4) * 255), rgb
             )
-        (tmp / "manifest.json").write_text('{"domain":"sRGB","size":33}')
+        profiles = {
+            f"van-{name}.cube": dict(
+                recipe=name, strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
+                node_bits=8, excluded=["adaptive exposure", "sky mask", "halo",
+                                       "halation", "bloom tail", "grain", "vignette",
+                                       "HDF", "DRC", "clarity"])
+            for name in RECIPES
+        }
+        (tmp / "manifest.json").write_text(json.dumps(
+            dict(domain="sRGB", size=N, profiles=profiles)))
     print(len(RECIPES), len(nodes), "shuffle + readback + publication PASS")
 
 

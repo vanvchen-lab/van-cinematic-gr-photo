@@ -184,6 +184,41 @@ RECIPES = {
 }
 
 
+for _name, _recipe in RECIPES.items():
+    _recipe["cluster"] = .30 if _name == "portrait" else .36
+    _recipe["tail"] = 0 if _name in ("mono", "hardmono") else .10
+
+
+def grain_field(width, start, stop, seed, cluster):
+    """Unit variance, independent rows of random knots in absolute coordinates."""
+    def layer(step):
+        def knots(row):
+            rng = np.random.default_rng([seed, step, int(row)])
+            return rng.standard_normal((width-1)//step+2, dtype=np.float32)
+
+        def blend(a, b, t):
+            return (a*(1-t)+b*t) / np.sqrt((1-t)**2+t**2)
+
+        if step == 1:
+            return np.stack([knots(y)[:width] for y in range(start, stop)])
+        x = np.arange(width)
+        i, dx = x//step, (x%step).astype(np.float32)/step
+        rows = []
+        for j in range(start//step, (stop-1)//step+2):
+            v = knots(j)
+            rows.append(blend(v[i], v[i+1], dx))
+        grid = np.stack(rows)
+        y = np.arange(start, stop)
+        j = y//step-start//step
+        return blend(grid[j], grid[j+1], (y%step).astype(np.float32)[:,None]/step)
+
+    fine = layer(1)
+    if not cluster:
+        return fine
+    return (np.float32((1-cluster**2)**.5)*fine
+            + cluster*(.8*layer(3)+.6*layer(7)))
+
+
 def strip_bars(im, thresh=22, rect=None):
     if rect is not None:
         x, y, r, b = rect
@@ -484,9 +519,10 @@ def grade(
 
         if recipe not in ("mono", "hardmono"):
             halo = shared("halo", lambda: blur(180, max(2, w / 180)))
+            tail = shared("tail", lambda: blur(205, max(9, w / 36)))
             halation = shared("halation", lambda: blur(205, max(3, w / 110)))
     dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1) if spatial else 0.0
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng([seed, 0])
     result = np.empty_like(src)
     x2 = np.linspace(-1, 1, w, dtype=np.float32) ** 2
     y2 = np.linspace(-1, 1, h, dtype=np.float32) ** 2
@@ -691,7 +727,7 @@ def grade(
                 1 - color
             )
             color += tint(
-                halation[rows] / np.float32(50) * r.get("halation", 0) * 0.16,
+                (halation[rows] + np.float32(r["tail"])*(1-.5*hdf)*tail[rows]) / np.float32(50) * r.get("halation", 0) * 0.16,
                 (0.30, 0.055, 0.012),
             ) * (1 - color)
         edge = ((x2 + y2[rows, None]) * 0.5) ** 2
@@ -774,7 +810,7 @@ def grade(
                 * grain_scale
                 * (0.30 + 2.1 * lum * (1 - lum) + 0.55 * (1 - lum) ** 2)
             )
-            arr += (rng.standard_normal(lum.shape).astype(np.float32) * amp)[..., None]
+            arr += (grain_field(w, start, start+len(arr), seed, r["cluster"]) * amp)[..., None]
             if recipe not in ("mono", "hardmono"):
                 arr += (
                     rng.standard_normal(arr.shape).astype(np.float32)
@@ -1193,6 +1229,8 @@ def main():
         action="store_true",
         help="protect detected faces/hands and maximize saliency",
     )
+    p.add_argument("--focal-rect", type=int, nargs=4, metavar=("L","T","R","B"),
+                   help="soft rectangle in corrected pixels for --smart-crop")
     p.add_argument("--focal-x", type=float)
     p.add_argument("--focal-y", type=float)
     p.add_argument("--strength", type=float, default=1.0)
@@ -1247,6 +1285,8 @@ def main():
     p.add_argument("--target-width", type=int, help="intermediate canvas width")
     args = p.parse_args()
     explicit = {a.split("=")[0] for a in sys.argv[1:] if a.startswith("--")}
+    if args.focal_rect and not args.smart_crop:
+        p.error("--focal-rect requires --smart-crop")
     if args.require_protection and not args.smart_crop:
         p.error("--require-protection requires --smart-crop")
     ignored = set()
@@ -1417,7 +1457,7 @@ def render(args, p, dest):
 
         regions = vision.protected(vision.detect(im), args.require_protection)
         try:
-            rect = vision.choose(im, ratio, regions)
+            rect = vision.choose(im, ratio, regions, args.focal_rect)
         except ValueError as exc:
             p.error(str(exc))
         print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
