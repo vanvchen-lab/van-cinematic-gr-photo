@@ -25,9 +25,12 @@
   先看照亮主体的光，再选配方，不是一键滤镜套所有照片。品牌配方是自调 sRGB 近似，未使用厂家 LUT 或同景 RAW 标定。
 - **负片色相底子**：`negative` 不只是降饱和——红色从实亮退成褪色朱红，真绿色由偏黄转偏蓝，肤色排除在红层外；`positive` 相反，红实亮、绿偏黄橄榄。`print400` 与 `retro` 区分：前者冷影暖亮、保留色彩，后者暖黄褪色、奶白阴影。
 - **胶片式调色引擎**：sigmoid 色调映射（高光滚降不发灰、饱和色不溢色）、阴影/中间调/高光四路调色、halation 高光红晕、随亮度变幅的细颗粒与暗角；另有 `--hdf` 高光扩散、`--drc` 动态范围补偿、`--clarity` 中频对比可叠加任意配方。
-- **33³ 3D LUT**：37 款配方各一份 `luts/van-<配方>.cube`（清单与编码口径见 `luts/manifest.json`），可导入剪映、Premiere、达芬奇给视频套同一调色（颗粒、暗角、halation 等空间操作不进 LUT，视频里另加；LUT 为近似调色，未在剪辑软件逐一实测）。
-- **构图审美与检查**：全局构图优先（前景/主体/背景/天空层次），按 CADB 13 类构图判断原图结构；`--smart-crop` 用人脸/手部检测做必保区硬约束加显著性评分；`--grid thirds|golden|diagonal|fibonacci` 网格检查；`--mode preview` 生成 36 配方联系表（英文名后带中文）先选方向再精修。
+- **33³ 3D LUT**：36 款全局配方各一份 `luts/van-<配方>.cube`（`selective` 人物保色为空间蒙版效果，不进 LUT）（清单与编码口径见 `luts/manifest.json`），可导入剪映、Premiere、达芬奇给视频套同一调色（颗粒、暗角、halation 等空间操作不进 LUT，视频里另加；LUT 为近似调色，未在剪辑软件逐一实测）。
+- **构图审美与检查**：全局构图优先（前景/主体/背景/天空层次），按 CADB 13 类构图判断原图结构；`--smart-crop` 用人脸/手部检测做必保区硬约束加显著性评分；`--grid thirds|golden|diagonal|fibonacci` 网格检查；`--mode preview` 生成 37 配方联系表（英文名后带中文）先选方向再精修。
 - **扩图保主体**：裁切会伤主体时保留全高扩图（横幅左右扩、真竖屏上下扩），生成画布 + 蒙版只补背景；贴回时原区像素逐项核对，主体零变化，接缝自动分级检查，严重错位拒存重扩。
+- **`--studio` 统一入口**：自动选配、五档强度试调、主体保护与智能构图一并开启；单图先交 37 款中英双语联系表与首选理由，多图或指定配方直接出正式图。
+- **人物保色 `selective`**：背景全黑白、人物主体保持色彩，五种保色风格（natural/cinema/editorial/street/original），双模型分割加局部修色，发丝与衣物边缘逐项核对。
+- **增强叠加**：`--rich` 丰彩、`--finish` 品牌纹理与动态范围、`--focus-mask` 景深虚化，可与任意配方组合；默认与 rich 各 36 份 LUT。
 - **人物保真铁律**：不换脸、不混脸、不美颜、不重组五官；不重绘主体结构与材质；拒绝 HDR 提亮与明信片式高饱和；颗粒最后全图统一。
 
 ## 安装（fresh clone 一键 setup）
@@ -47,7 +50,7 @@ cd van-cinematic-gr-photo
 3. 下载 MediaPipe 人脸/手部模型与 YuNet 模型到 `.venv/models/`，逐个核对 SHA-256，并核对仓库内 `models/` 的 YOLOX 模型；
 4. 系统没有 CJK 字体时下载 Noto Sans SC 到 `.venv/fonts/`（预览联系表的中文标签用；已有 Noto CJK/苹方/微软雅黑则跳过）；
 5. Linux 缺 `libEGL/libGLES`（无头机器常见，MediaPipe 需要）时，把 libglvnd 库解包到 `.venv/usr/lib/`；桌面系统一般已由图形栈提供，也可 `sudo apt install libegl1 libgles2`；
-6. 跑 `--self-check` 验收（CMS、字体、模型、EGL、OpenCV、MediaPipe 版本），再冒烟出图：36 配方预览、`print400` 成片、`--smart-crop --require-protection` 自动选配成片。
+6. 跑 `--self-check` 验收（CMS、字体、模型、EGL、OpenCV、MediaPipe 版本），再冒烟出图：37 配方预览、`print400` 成片、`--smart-crop --require-protection` 自动选配成片。
 
 可选档位：
 
@@ -86,7 +89,7 @@ cd ~/.codex/skills/van-cinematic-gr-photo && ./setup.sh
 
 ## 用法
 
-先选解释器（setup 建的 venv），单图先看 36 配方预览、选定方向再出正式图；多图可按判断的配方直接出：
+先选解释器（setup 建的 venv），单图先看 37 配方预览、选定方向再出正式图；多图可按判断的配方直接出：
 
 ```bash
 PY=.venv/bin/python        # Windows: .venv\Scripts\python.exe
@@ -94,8 +97,12 @@ PY=.venv/bin/python        # Windows: .venv\Scripts\python.exe
 # 环境自检
 "$PY" scripts/cinematic_frame.py --self-check
 
-# 36 配方联系表预览（同裁切同强度）
+# 37 配方联系表预览（同裁切同强度）
 "$PY" scripts/cinematic_frame.py input.jpg --mode preview --format xpan -o preview.png
+
+# studio 统一入口（推荐）：自动选配 + 强度试调 + 主体保护
+"$PY" scripts/cinematic_frame.py input.jpg --studio --format xpan -o out.jpg
+"$PY" scripts/cinematic_frame.py input.jpg --studio --format xpan --mode preview --width 960 -o preview.png
 
 # 正式出图：超宽银幕 + 正片 / 自动选配 + 智能裁框保人物
 "$PY" scripts/cinematic_frame.py input.jpg -o out.jpg --format xpan --recipe positive
@@ -127,7 +134,7 @@ PY=.venv/bin/python        # Windows: .venv\Scripts\python.exe
 "$PY" scripts/cinematic_frame.py merged.png --format xpan --seam-meta canvas_meta.json -o final.jpg
 ```
 
-改配方参数后重烘 36 份 LUT；跑回归：
+改配方参数后重烘 36 份全局 LUT；跑回归：
 
 ```bash
 "$PY" scripts/bake_luts.py
@@ -144,16 +151,30 @@ setup_env.py              建 .venv、装锁定依赖、下载模型/字体、�
 requirements.txt          核心依赖（Pillow + NumPy）
 requirements-full.txt     完整依赖（+ MediaPipe + OpenCV）
 requirements-acceptance.txt 验收依赖（+ colour-science/OpenColorIO/scikit-image）
+CHANGELOG.md              版本变更记录
+config/                   配方/品牌/构图/保护/质量等参数配置（JSON）
 references/
   style-dna.md            20 张参考图画幅与色彩像素实测
   scene-grading.md        141 张理光参考逐张索引与 37 款配方参数
+  brand-styles.md         理光/富士/佳能/索尼品牌倾向与手动选配
+  composition.md          构图细则与真竖屏裁框
+  workflow.md             预览联系表、网格与校平流程
+  subject-colour.md       人物保色 selective 蒙版规则
+  quality-control.md      强度、暗部、兼容与返工检查
+  repair-checks.md        分步扩图与局部清理验收
+  user-rules.md           用户原定规则（构图审美、扩图、交付）
+  installation.md         安装与诊断、降级边界
+  verification.md         检测器、接缝、LUT 与回归技术记录
+  optics.md               镜头与景深边界
   prompt-templates.md     扩图提示词模板
 scripts/
-  cinematic_frame.py      确定性调色 / 裁切 / 黑边 / 预览 / 扩图画布与贴回
-  vision.py               智能裁框检测与接缝诊断（MediaPipe/OpenCV，可选导入）
+  cinematic_frame.py      确定性调色 / 裁切 / 黑边 / 预览 / 扩图画布与贴回入口
+  cli.py / pipeline.py    命令行与处理管线
+  protection.py           人脸/手/主体保护与蒙版
   matching.py             场景/主光自动选配（YOLOX 辅助）
+  vision.py               智能裁框检测与接缝诊断（MediaPipe/OpenCV，可选导入）
   safeguards.py           输入预算、摘要与发布保护
-  bake_luts.py            37 款配方 33³ LUT 烘焙
+  bake_luts.py            36 款全局配方 33³ LUT 烘焙
   run_tests.py            回归套件统一入口
   test_*.py / accept_*.py 单元与离线验收（实片批次为本地文件，不随仓库）
 models/
