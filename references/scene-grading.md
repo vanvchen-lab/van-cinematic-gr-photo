@@ -284,7 +284,7 @@ lo、hi 分别在亮度 0–0.5、0.5–1 区间围绕 0.25、0.75 调斜率，�
 
 预览与 frame --recipe auto 都在裁切、缩放后且加边前调用 cinematic_frame.recommend，结合 scripts/matching.py 的原图与局部证据以及 scripts/decision.py 的试调。保持相同尺寸、模型和构图才能对照。120×90 色彩样本提取亮度均值、标准差、RGB 极差均值、上方天空与水平暖带、下方绿色、左右亮度差、中央与外围亮度差、高光冷暖、彩灯和暗部占比。scene 表示决策采用的场景，crop_scene 表示裁后观察，light 表示推断的主光特征，不是测光数据。可用类别为 portrait 人像、land 风光、street 街拍及日常、gray 低彩、backlit 逆光、sunset 金色日落、dusk 晨昏、night 夜景。
 
-每款以 100 分开始，场景不符扣 45，主光不符扣 12，三项归一化特征与配方目标的绝对差分别乘 32、55、42 扣除，最低零分。fit 为排序分，top3 供复核，分数不是概率。tone 和 comp 是成片诊断分。这是初筛。裁后有明确人脸且归为人像时按该构图判断。其他场景若原图与局部不同，原图权重 68%，相同则 30%。前六名按当前效果实际试调，再扣局部明暗和通道剪切、肤色变化、反差与色彩损失、效果不明显的代价。其余项未试调，显示分数以上述六款中最低分为上限。网格只供检查。联系表按原配方顺序排列，TOP 1 按决策结果标出。手动指定配方的正式出图跳过试调。
+每款以 100 分开始，场景不符扣 45，主光不符扣 12，三项归一化特征与配方目标的绝对差分别乘 32、55、42 扣除，最低零分。fit 为排序分，top3 供复核，分数不是概率。tone 和 comp 是成片诊断分。这是初筛。裁后有明确人脸且归为人像时按该构图判断。其他场景若原图与局部不同，原图权重 68%，相同则 30%。初筛前 6 名与分差在 9 分以内的近邻（合计最多 10 款）按当前效果实际试调，再扣局部明暗和通道剪切、肤色变化、反差与色彩损失、效果不明显的代价。其余项未试调，显示分数以已试调候选中最低分为上限。网格只供检查。联系表按原配方顺序排列，TOP 1 按决策结果标出。手动指定配方的正式出图跳过试调。
 
 建议使用原 venv 的 OpenCV 和 YuNet。另附 [OpenCV Zoo YOLOX](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_yolox) 原始 ONNX，授权见 models/YOLOX.LICENSE，SHA-256 为 c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063。模型在本机推理，运行时不下载。YuNet 检测脸，YOLOX 估计最大人体框占比，置信分大于 0.5 且占比大于 22% 时辅助识别背影和遮脸主体。两者都不可用时 detector=pixels，使用中央肤色候选。小人物、剪影、橙墙和舞台灯请人工确认。人物推荐不替代 --require-protection 的裁框检查。
 
@@ -398,3 +398,7 @@ selective 从 27%、63%、10% 的 RGB 灰阶基准出发，通过背景候选混
 
 在上表分区处理的基础上，scripts/emulsion.py 的 RESPONSE 分别定义中间调、红绿蓝密度、叶色与蓝青偏移、肤色亮度和红润度。理光 Snap 加强中调与街头颜色，Mist 压缩反差，Night 保护暖灯和冷暗部。佳能 Portrait 控制红橙色与肤色提亮，Detail、Landscape 保留线条和植被。富士 Chrome、Velvia、Eterna、Reala 分别偏重色彩密度、浓色层次、柔和影调、自然还原。索尼 FL、IN、SH、VV2 分别侧重冷暖分离、低反差、通透浅色、鲜亮色彩。参数为创作选择。F+ 不烘进普通或 rich LUT，不能用 LUT 替代完整流程。
 
+
+## 用户确认与测量
+
+可选 `--preferences choices.json` 读取本地 JSON 数组，逐条记录用户明确确认的 scene 和 recipe。同场景全局配方最多加 5 分。未确认的推荐不自动写入。用独立照片先盲选再保存用户选择和预测，两个数组每项均应有原图 sha256、scene、recipe，预测项另含 decision_json 的 top3。执行 `python scripts/evaluate_choices.py labels.json predictions.json --preferences choices.json` 核对 Top 1 和 Top 3。参与偏好学习的记录也须有原图 sha256。无偏好训练时省略该参数。重复或交叉样本会被拒绝。场景或配方类别通过率不能替代用户选择命中率。

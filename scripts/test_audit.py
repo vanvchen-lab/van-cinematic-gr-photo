@@ -152,7 +152,7 @@ def round_two(d):
     assert c.focus_offset(100, 0.28999) == 28
     doc = (
         Path(c.__file__).resolve().parents[1] / "references/scene-grading.md"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert c.recipe_table() in doc and len(c.RECIPES) == 36
     print("R8 generated table matches 36 recipes")
     with patch.dict(c.os.environ, VAN_CJK_FONT="/missing.ttf"):
@@ -164,6 +164,7 @@ def round_two(d):
     ).save(src)
     for fit, width in [("crop", 0), ("pad", 0), ("crop", 320), ("pad", 320)]:
         opts = [
+            "--classic",  # Compare fixed geometry and rendering across all profiles.
             "--fit",
             fit,
             "--width",
@@ -205,9 +206,9 @@ def suite(d):
     mask.write_bytes(b"old")
     run(src, out, "--mode", "outpaint-canvas", fail=True)
     assert not out.exists() and mask.read_bytes() == b"old"
-    run(src, out)
+    run(src, out, "--classic")  # Atomic replacement requires a completed frame.
     inode = out.stat().st_ino
-    run(src, out, "--overwrite", "--recipe", "mono")
+    run(src, out, "--classic", "--overwrite", "--recipe", "mono")
     assert inode != out.stat().st_ino and digest() == before
     print("01 aliases, derived collision, atomic replace PASS sha256", before)
     import argparse
@@ -218,7 +219,7 @@ def suite(d):
     folder = args.folder
     if args.strict_batch and not folder:
         parser.error("--strict-batch requires a directory")
-    cases = json.loads(Path(__file__).with_name("batch.json").read_text())
+    cases = json.loads(Path(__file__).with_name("batch.json").read_text(encoding="utf-8"))
     hits = nights = phones = 0
     if folder:
         for name, (fmt, w, h) in cases.items():
@@ -393,7 +394,7 @@ def suite(d):
             np.asarray(mask) == 0,
             np.broadcast_to((np.arange(w) >= x) & (np.arange(w) < x + 100), (100, w)),
         )
-    log = run(src, d / "sheet.png", "--mode", "preview")
+    log = run(src, d / "sheet.png", "--classic", "--mode", "preview")
     grid = np.asarray(Image.open(d / "sheet.png"))
     assert "grid=thirds" in log
     index = list(c.RECIPES).index(log.split("recommended=")[1].split()[0])
@@ -406,7 +407,7 @@ def suite(d):
         return bool(((region[..., 0] > 220) & (region[..., 2] < 50)).any())
 
     assert [i for i in range(len(c.RECIPES)) if marked(i)] == [index]
-    run(src, d / "plain.png", "--mode", "preview", "--grid", "none")
+    run(src, d / "plain.png", "--classic", "--mode", "preview", "--grid", "none")
     assert np.any(
         grid[26:191, 146] != np.asarray(Image.open(d / "plain.png"))[26:191, 146]
     )
@@ -474,7 +475,7 @@ def suite(d):
     ]:
         if skip and file != "wide.png":
             continue
-        log = run(d / file, out, "--overwrite", "--width", 100)
+        log = run(d / file, out, "--classic", "--overwrite", "--width", 100)
         assert "orientation=" + hint in log
         print("16", file, log.splitlines()[0])
     if folder:
@@ -496,7 +497,7 @@ def suite(d):
                         )
                         assert np.ptp(values) > 10
         for path in sorted(folder.glob("mine-*-rotr.jpg"))[:6]:
-            log = run(path, out, "--overwrite", "--width", 200)
+            log = run(path, out, "--classic", "--overwrite", "--width", 200)
             phones += 1
             print("16 real phone", path.name, log.splitlines()[0])
             assert "possible-phone" in log

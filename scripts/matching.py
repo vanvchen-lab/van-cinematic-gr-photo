@@ -143,7 +143,9 @@ def person_area(im, *, boxes=None, props=None, objects=None):
                 # Use the union for framing. Duplicate YOLOX proposals can only
                 # enlarge protection, never shrink a detected person.
                 scale_xy = np.asarray(im.size)/size
-                for a,b in zip(lo[areas>=.01],hi[areas>=.01]):
+                confidence=layer[indices,4]*layer[indices,5]
+                keep=(areas>=.01)|((areas>=.002)&(confidence>.78))
+                for a,b in zip(lo[keep],hi[keep]):
                     boxes.append(tuple(map(int, (*np.floor(a*scale_xy), *np.ceil(b*scale_xy)))))
         if objects is not None:
             confidence=layer[:,4]*layer[:,foreground].max(axis=1)

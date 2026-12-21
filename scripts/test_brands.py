@@ -18,9 +18,9 @@ from pathlib import Path
 from test_audit import run
 
 root = Path(__file__).resolve().parent
-original = (root/"original21.sha256").read_text().splitlines()
+original = (root/"original21.sha256").read_text(encoding="utf-8").splitlines()
 assert len(original) == 21
-baseline = (root/"original35.sha256").read_text().splitlines()
+baseline = (root/"original35.sha256").read_text(encoding="utf-8").splitlines()
 assert len(baseline) == 35 and set(original) <= set(baseline)
 import bake_luts
 with TemporaryDirectory() as tmp, patch.object(bake_luts, "OUT", Path(tmp)):
@@ -29,7 +29,7 @@ with TemporaryDirectory() as tmp, patch.object(bake_luts, "OUT", Path(tmp)):
         digest, path = line.split()
         assert hashlib.sha256((Path(tmp)/Path(path).name).read_bytes()).hexdigest() == digest, path
 luts = root.parent/"luts"
-manifest = json.loads((luts/"manifest.json").read_text())
+manifest = json.loads((luts/"manifest.json").read_text(encoding="utf-8"))
 assert set(manifest["profiles"]) == {f"van-{name}.cube" for name in c.RECIPES}
 assert len({hashlib.sha256((luts/path).read_bytes().split(b"\n", 1)[1]).digest()
             for path in manifest["profiles"]}) == len(c.RECIPES)
@@ -63,9 +63,9 @@ with patch("vision.infer", return_value=[(10,10,80,90)]):
 with TemporaryDirectory() as tmp:
     src, sheet, auto, manual = [Path(tmp)/(k+".png") for k in ("in","sheet","auto","manual")]
     neon.save(src)
-    log = run(src, sheet, "--mode", "preview")
+    log = run(src, sheet, "--mode", "preview", "--strength",1,"--grain",1)
     name = log.split("recommended=")[1].split()[0]
-    assert "recipe="+name in run(src, auto, "--recipe", "auto")
+    assert "recipe="+name in run(src, auto, "--recipe", "auto", "--strength",1,"--grain",1)
     run(src, manual, "--recipe", name)
     np.testing.assert_array_equal(Image.open(auto), Image.open(manual))
 print("brands PASS")
@@ -73,7 +73,7 @@ print("brands PASS")
 # Default soft gamut is a separate contract from original35.sha256.
 with TemporaryDirectory() as tmp, patch.object(bake_luts, "OUT", Path(tmp)):
     bake_luts.bake()
-    fresh = json.loads((Path(tmp)/"manifest.json").read_text())
+    fresh = json.loads((Path(tmp)/"manifest.json").read_text(encoding="utf-8"))
     assert fresh.pop("generation")
     assert fresh == {k:v for k,v in manifest.items() if k != "generation"}
     for name in manifest["profiles"]:

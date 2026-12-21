@@ -1,6 +1,7 @@
 """Resource checks, expansion contracts and batch publication."""
 
 import hashlib
+from contextvars import ContextVar
 import json
 import os
 import shutil
@@ -12,6 +13,18 @@ import numpy as np
 from PIL import Image
 
 
+BAND_ROWS = ContextVar("van_band_rows",default=192)
+
+
+@contextmanager
+def narrow_bands(enabled):
+    token=BAND_ROWS.set(24 if enabled else 192)
+    try:
+        yield
+    finally:
+        BAND_ROWS.reset(token)
+
+
 def budget(size):
     w, h = size
     # Full image buffers plus floating-point intermediates in a grading strip.
@@ -19,7 +32,7 @@ def budget(size):
         min(size) < 1
         or max(size) > 32768
         or w * h > 50_000_000
-        or 40 * w * h + 480 * w * min(h, 192) > 2**31
+        or 40 * w * h + 480 * w * min(h, BAND_ROWS.get()) > 2**31
     ):
         raise ValueError(
             "pixel/memory budget exceeded; reduce source or output dimensions"
@@ -123,7 +136,7 @@ def validate(meta, im, generated, fmt, formats):
 def prompt(meta):
     template = (
         Path(__file__).resolve().parents[1] / "references/prompt-templates.md"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     text = template.split("## 一、")[1].split("## 三、")[0].split("\n", 1)[1]
     w, h = meta["canvas"]
     return text.format(width=w, height=h, **({"top_px": 0, "bottom_px": 0} | meta))
@@ -143,13 +156,13 @@ def staged(targets, overwrite):
                 snapshot = Path(tempfile.mkdtemp(prefix=".generation-", dir=parent))
                 for path in paths[:-1]:
                     shutil.copyfile(path, snapshot / path.name)
-                manifest = json.loads(paths[-1].read_text())
+                manifest = json.loads(paths[-1].read_text(encoding="utf-8"))
                 manifest["generation"] = snapshot.name
                 manifest["files"] = {
                     p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in paths[:-1]
                 }
-                paths[-1].write_text(json.dumps(manifest, indent=2))
+                paths[-1].write_text(json.dumps(manifest, indent=2), encoding="utf-8")
                 shutil.copyfile(paths[-1], snapshot / paths[-1].name)
             for i, (src, dst) in enumerate(zip(paths, targets)):
                 backup = None

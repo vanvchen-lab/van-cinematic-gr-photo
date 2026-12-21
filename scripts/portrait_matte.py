@@ -40,6 +40,8 @@ def consensus(base, detail):
     core=a>=128
     second=b>=128
     common=(core&second).sum()
+    print(f"matte_overlap={common/max(1,core.sum()):.3f},{common/max(1,second.sum()):.3f} "
+          f"disagreement_box={Image.fromarray(core^second).getbbox()}",file=sys.stderr)
     if common<.80*core.sum() or common<.75*second.sum() or not common:
         print('matte_review=disagreement keep_semantic_mask',file=sys.stderr)
         return base

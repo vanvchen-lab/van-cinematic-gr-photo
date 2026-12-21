@@ -22,7 +22,7 @@ def read(path):
     if path.stat().st_size>65536:
         raise ValueError("oversized expansion metadata")
     try:
-        data=json.loads(path.read_text())
+        data=json.loads(path.read_text(encoding="utf-8"))
     except RecursionError as exc:
         raise ValueError("nested expansion metadata") from exc
     if not isinstance(data,dict):
@@ -35,7 +35,7 @@ def append(previous):
     if not isinstance(history,list) or len(history)>30:
         raise ValueError("invalid expansion history")
     return history+[{k:v for k,v in previous.items() if k not in
-                     ('history','files','generation','remaining','state')}]
+                     ('history','files','generation','remaining','state','task','plan')}]
 
 
 def chain(canvas,meta,formats):

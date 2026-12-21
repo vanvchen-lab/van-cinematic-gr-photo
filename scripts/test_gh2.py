@@ -44,7 +44,7 @@ for hdf in (0, .6):
     diff = render(original)-render(0)
     c.RECIPES['neon']['tail'] = original
     assert diff.max() <= 2 and diff.min() >= 0 and diff.sum()>0
-profiles = json.loads((Path(__file__).resolve().parents[1]/'luts/manifest.json').read_text())['profiles']
+profiles = json.loads((Path(__file__).resolve().parents[1]/'luts/manifest.json').read_text(encoding="utf-8"))['profiles']
 for name in c.RECIPES:
     p = profiles[f'van-{name}.cube']
     assert p['recipe']==name and p['strength']==1 and 'grain' in p['excluded']

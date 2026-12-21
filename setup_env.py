@@ -23,6 +23,7 @@ import io
 import os
 import platform
 import shutil
+import json
 import subprocess
 import sys
 import tarfile
@@ -33,32 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 # (filename in <venv>/models, official source URL, sha256)
-MODELS = [
-    (
-        "blaze_face_short_range.tflite",
-        "https://storage.googleapis.com/mediapipe-models/face_detector/"
-        "blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
-        "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
-    ),
-    (
-        "hand_landmarker.task",
-        "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
-        "hand_landmarker/float16/1/hand_landmarker.task",
-        "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1",
-    ),
-    (
-        "face_detection_yunet_2023mar.onnx",
-        "https://github.com/opencv/opencv_zoo/raw/main/models/"
-        "face_detection_yunet/face_detection_yunet_2023mar.onnx",
-        "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
-    ),
-    (
-        "YuNet.LICENSE",
-        "https://github.com/opencv/opencv_zoo/raw/main/models/"
-        "face_detection_yunet/LICENSE",
-        "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958",
-    ),
-]
+MODELS = json.loads((ROOT / "config/models.json").read_text(encoding="utf-8"))["download"]
 
 # YOLOX ships in the repo (models/); setup only verifies it.
 YOLOX = (
@@ -290,10 +266,39 @@ def smoke(python: Path) -> None:
             print(f"  ok smoke {name} ({out.stat().st_size} bytes)")
 
 
+def check_target(venv, python, allow_python=False):
+    """Inspect the actual target before pip, including an existing venv."""
+    probe = ("import json,platform,struct,sys; print(json.dumps([list(sys.version_info[:2]),"
+             "platform.machine(),8*struct.calcsize('P'),sys.prefix,sys.base_prefix]))")
+    version,arch,bits,prefix,base=json.loads(subprocess.check_output(
+        [str(python),"-I","-c",probe],text=True))
+    print("Target",prefix,"Python",version,arch,bits)
+    if Path(prefix).resolve()!=venv.resolve() or prefix==base:
+        raise SystemExit("target must be an isolated venv at the requested location")
+    if version!=[3,12] and not allow_python:
+        raise SystemExit("target venv requires Python 3.12")
+    if bits!=64:
+        raise SystemExit("64-bit Python is required for the supported model environment")
+    print("Free MiB",shutil.disk_usage(venv).free//2**20)
+    print("Target packages",subprocess.check_output(
+        [str(python),"-m","pip","list","--disable-pip-version-check","--format=freeze"],text=True))
+    print("Model directory",venv/"models")
+    print("Font",any(Path(p).is_file() for p in SYSTEM_FONTS) or (venv/"fonts").exists())
+    if sys.platform=="linux":
+        print("EGL/GLES",egl_loadable(venv))
+    for name,_,digest in MODELS:
+        path=venv/"models"/name
+        if path.is_file():
+            print(name,"verified" if sha256(path)==digest else "needs replacement")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inspect",action="store_true",help="read-only existing target inspection")
     parser.add_argument("--venv", type=Path, default=ROOT / ".venv",
                         help="venv directory (default: ./.venv)")
+    parser.add_argument("--matting", action="store_true", help="install the optional secondary MODNet portrait matte")
+    parser.add_argument("--depth",action="store_true",help="also install optional MiDaS small for --depth-map auto")
     parser.add_argument("--core", action="store_true",
                         help="install Pillow + NumPy only; skip models/font/EGL")
     parser.add_argument("--no-acceptance", action="store_true",
@@ -306,6 +311,10 @@ def main() -> int:
                         help="allow a Python other than 3.12 (untested pins)")
     args = parser.parse_args()
 
+    if args.matting and args.core:
+        parser.error("--matting requires full installation")
+    if args.depth and args.core:
+        parser.error("--depth requires full installation")
     if sys.version_info[:2] != (3, 12) and not args.allow_python:
         raise SystemExit(
             f"Python 3.12 required (pinned wheels are tested on 3.12.3); "
@@ -317,6 +326,11 @@ def main() -> int:
     if not venv.is_absolute():
         venv = (Path.cwd() / venv).resolve()
     python = venv_python(venv)
+    if args.inspect:
+        if not python.is_file():
+            parser.error("no interpreter in target")
+        check_target(venv,python,args.allow_python)
+        return 0
     if not python.is_file():
         print(f"Creating venv at {venv}")
         try:
@@ -329,6 +343,7 @@ def main() -> int:
     else:
         print(f"Reusing venv at {venv}")
 
+    check_target(venv,python,args.allow_python)
     if args.core:
         requirements = ROOT / "requirements.txt"
     elif args.no_acceptance:
@@ -344,6 +359,17 @@ def main() -> int:
         print("Models ->", venv / "models")
         for name, url, expected in MODELS:
             download(url, venv / "models" / name, expected)
+        if args.depth:
+            sys.path.insert(0,str(ROOT/"scripts"))
+            from depth_config import MODEL, SHA
+            download("https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx",
+                     venv/"models"/MODEL,SHA)
+        if args.matting:
+            run([str(python),"-m","pip","install","--disable-pip-version-check","onnxruntime==1.22.1"])
+            sys.path.insert(0,str(ROOT/"scripts"))
+            import matte_config
+            download("https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
+                     venv/"models"/matte_config.MODEL,matte_config.SHA)
         yolox, yolox_sha = YOLOX
         if not yolox.is_file() or sha256(yolox) != yolox_sha:
             raise SystemExit(f"repo model missing or corrupted: {yolox}")
@@ -353,6 +379,7 @@ def main() -> int:
         print("EGL/GLES for MediaPipe")
         ensure_egl(venv)
 
+    run([str(python),"-m","pip","check"])
     print("Self-check")
     report = self_check(python)
     if not args.core and "CJK False" in report and not font_downloaded and args.font != "never":
@@ -361,9 +388,14 @@ def main() -> int:
         report = self_check(python)
 
     if not args.core:
-        required = ["CMS True", "CJK True", "cv2 4.11.0", "mediapipe 1.5.0"]
+        required = ["yolox inference OK","segmentation inference OK","CMS True", "CJK True", "cv2 4.11.0", "mediapipe 1.5.0"]
         if sys.platform == "linux":
             required.append("EGL/GLES OK")
+        required.extend("probe_"+name+" inference OK" for name in ("face","yunet","hand"))
+        if args.depth:
+            required.append("midas inference OK")
+        if args.matting:
+            required.append("modnet inference OK")
         missing = [item for item in required if item not in report]
         model_lines = [line for line in report.splitlines()
                        if line.split(" ")[0] in ("face", "hand", "yunet")]

@@ -11,7 +11,7 @@ from test_audit import run
 
 
 def replay(path,fmt):
-    with TemporaryDirectory() as tmp,patch('vision.detect',return_value={}),patch('matching.person_area',return_value=0):
+    with TemporaryDirectory() as tmp,patch('vision.infer',return_value=[]),patch('matching.person_area',return_value=0):
         d=Path(tmp)
         src=d/'input.png'
         result=d/'result.png'
@@ -24,7 +24,7 @@ def replay(path,fmt):
         assert 'pending_generation=1' in log
         meta=d/'result_outpaint_meta.json'
         for step in range(8):
-            data=json.loads(meta.read_text())
+            data=json.loads(meta.read_text(encoding="utf-8"))
             x-=data['paste_x']
             y-=data['paste_y']
             # Odd rounding remainders must be balanced globally.

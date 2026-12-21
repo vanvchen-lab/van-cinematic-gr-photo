@@ -15,7 +15,7 @@ from accept_finish import EXTRA
 
 
 def replay(root):
-    labels = json.loads(Path(__file__).with_name('brand_cases.json').read_text())
+    labels = json.loads(Path(__file__).with_name('brand_cases.json').read_text(encoding="utf-8"))
     counts = Counter()
     import sys
     writer = csv.writer(sys.stdout)

@@ -5,8 +5,9 @@ import sys
 import numpy as np
 from PIL import Image
 
-MODEL = "selfie_multiclass_256x256.tflite"
-SHA = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
+from photo_config import MODELS
+from safeguards import BAND_ROWS
+MODEL, _, SHA = next(row for row in MODELS["download"] if row[0].startswith("selfie_"))
 
 
 def validate_mask(mask, size):
@@ -84,7 +85,29 @@ def person_mask(im, *, probe=False):
     if path.is_file():
         detail=portrait_matte.infer(thumb,path)
         mask=portrait_matte.consensus(mask,detail)
-    return mask.resize(im.size,Image.Resampling.BILINEAR)
+    mask=mask.resize(im.size,Image.Resampling.BILINEAR)
+    if im.size==thumb.size:
+        return mask
+    try:
+        from cv2.ximgproc import guidedFilter
+    except (ImportError,AttributeError):
+        return mask
+    # Bound memory and keep high-confidence interiors fixed. Overlap by
+    # more than two filter radii on every internal tile boundary.
+    refined=mask.copy()
+    radius=min(12,max(2,round(max(im.size)/600)))
+    for y in range(0,im.height,512):
+        for x in range(0,im.width,768):
+            end=min(x+768,im.width),min(y+512,im.height)
+            box=max(0,x-3*radius),max(0,y-3*radius),min(im.width,end[0]+3*radius),min(im.height,end[1]+3*radius)
+            a=np.asarray(mask.crop(box),np.float32)/255
+            if a.min()==a.max():
+                continue
+            edge=4*a*(1-a)
+            detail=guidedFilter(np.asarray(im.crop(box)),a,radius,55.)
+            output=Image.fromarray(np.rint(255*np.clip(a+.8*edge*(detail-a),0,1)).astype('uint8'))
+            refined.paste(output.crop((x-box[0],y-box[1],end[0]-box[0],end[1]-box[1])),(x,y))
+    return refined
 
 
 def load_mask(im, spec):
@@ -129,6 +152,7 @@ STYLES = {
     "editorial": (.015, .994, .08, .044, .94),
     "street": (.008, .988, .44, -.015, .74),
     "original": None,
+    "auto": None,
 }
 
 
@@ -157,7 +181,24 @@ def review_auto(im, mask, faces, style="natural"):
     return "ok"
 
 
+def choose_style(im,mask):
+    small=im.resize((128,128))
+    a=np.asarray(mask.resize(small.size))
+    y=np.asarray(small.convert("L"))
+    fg=y[a>=200]
+    if fg.size and fg.mean()<82:
+        return "editorial"
+    if np.ptp(np.asarray(small),axis=2).mean()>56:
+        return "cinema"
+    if y.std()<32:
+        return "street"
+    return "natural"
+
+
 def render(im, mask, *, original=False, style="natural"):
+    if style=="auto":
+        style=choose_style(im,mask)
+        print("subject_style="+style,file=sys.stderr)
     validate_mask(mask,im.size)
     if original or style=="original":
         return Image.composite(im,im.convert("L").convert("RGB"),mask)
@@ -165,9 +206,17 @@ def render(im, mask, *, original=False, style="natural"):
     # depends on alpha, so a translucent hair never changes the tone curve.
     floor, white, contrast, lift, density = STYLES[style]
     mix,curve = paper(im,mask)
+    small=np.asarray(im.resize((96,96)),np.float32)/255
+    zones=np.asarray(mask.resize((96,96)))
+    background=small[zones<24]
+    reflected=np.zeros(3,np.float32)
+    if len(background)>128:
+        average=background.mean(0)
+        reflected=average-average.mean()
     out = Image.new("RGB",im.size)
-    for y in range(0,im.height,256):
-        box = (0,y,im.width,min(y+256,im.height))
+    band=min(256,BAND_ROWS.get())
+    for y in range(0,im.height,band):
+        box = (0,y,im.width,min(y+band,im.height))
         rgb = np.asarray(im.crop(box),np.float32)/255
         alpha = np.asarray(mask.crop(box),np.float32)/255
         gray = rgb @ mix
@@ -185,7 +234,14 @@ def render(im, mask, *, original=False, style="natural"):
         tone += .012*warm_mid*alpha*(1-gray)
         # Reduce colour spill on uncertain edges, keep the background neutral.
         gain *= alpha*(.62+.38*alpha)
-        result = tone[...,None]+(rgb-gray[...,None])*gain[...,None]
+        # Suppress reflected background colour selectively in shadows and
+        # translucent edges. No additive tint on neutral or masked pixels.
+        chroma=rgb-gray[...,None]
+        spill=np.clip((chroma@reflected)*6,0,1)
+        gain *= 1-.30*spill*np.maximum(1-alpha,(1-gray)**2)*(1-.7*warm_mid)
+        room=np.minimum(tone/np.maximum(.001,-chroma.min(2)),
+                        (1-tone)/np.maximum(.001,chroma.max(2)))
+        result = tone[...,None]+chroma*np.minimum(room,gain)[...,None]
         out.paste(Image.fromarray(np.rint(np.clip(result,0,1)*255).astype("uint8")),(0,y))
     return out
 

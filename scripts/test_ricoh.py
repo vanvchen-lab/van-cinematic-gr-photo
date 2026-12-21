@@ -53,7 +53,7 @@ class Ricoh(unittest.TestCase):
             exif = Image.Exif()
             exif[274] = 6
             im.transpose(Image.Transpose.ROTATE_90).save(self.src, exif=exif)
-            log = run(self.src,self.out,"--format",fmt,"--recipe","standard","--overwrite")
+            log = run(self.src,self.out,"--classic","--format",fmt,"--recipe","standard","--overwrite")
             self.assertIn("margins_ltrb=(0, 0, 0, 0)",log)
             x = (160-w)//2
             np.testing.assert_array_equal(Image.open(self.out), im.crop((x,0,x+w,260)))
@@ -100,9 +100,9 @@ class Ricoh(unittest.TestCase):
         for opts, y, h in [([],39,260), (["--top-frac",0],0,260),
                            (["--top-frac",1],79,260), (["--target-height",220],19,220)]:
             run(self.src,canvas,*self.fmt,"--mode","outpaint-canvas","--overwrite",*opts)
-            m = json.loads(meta.read_text())
+            m = json.loads(meta.read_text(encoding="utf-8"))
             self.assertEqual((m["version"],m["paste_y"],m["bottom_px"]),(3,y,h-181-y))
-            self.assertIn(f"paste at 0,{y}",(self.d/"canvas_prompt.txt").read_text())
+            self.assertIn(f"paste at 0,{y}",(self.d/"canvas_prompt.txt").read_text(encoding="utf-8"))
             mask = np.asarray(Image.open(self.d/"canvas_mask.png"))
             expected = np.full((h,120),255)
             expected[y:y+181] = 0
@@ -123,11 +123,11 @@ class Ricoh(unittest.TestCase):
                 g.paste(self.im,(0,y+2))
                 g.save(gen)
                 run(self.src,self.out,*merge,fail=True)
-            meta.write_text(json.dumps(dict(m,top_px=y+1)))
+            meta.write_text(json.dumps(dict(m,top_px=y+1)), encoding="utf-8")
             run(self.src,self.out,*merge,fail=True)
         Image.new("RGB",(80,260),"orange").save(self.src)
         run(self.src,canvas,*self.fmt,"--mode","outpaint-canvas","--overwrite")
-        self.assertEqual(json.loads(meta.read_text())["left_px"],20)
+        self.assertEqual(json.loads(meta.read_text(encoding="utf-8"))["left_px"],20)
         Image.new("RGB",(120,260),"orange").save(gen)
         self.assertIn("seam=left",run(self.src,self.out,*merge))
 

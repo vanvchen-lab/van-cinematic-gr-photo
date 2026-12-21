@@ -30,7 +30,7 @@ def test_preview():
     with TemporaryDirectory() as folder:
         src, sheet, frame = [Path(folder)/(k+'.png') for k in ('src','sheet','frame')]
         Image.new('RGB',(440,165),(86,145,179)).save(src)
-        opts = ['--rich','--grid','none','--overwrite']
+        opts = ['--strength','1','--grain','1','--rich','--grid','none','--overwrite']
         run(src,sheet,'--mode','preview',*opts)
         with Image.open(sheet) as image:
             for name in ('gr_snap','fuji_velvia','canon_land','sony_fl'):

@@ -51,7 +51,7 @@ def main(folder):
     for axis, (rows, counts) in axes.items():
         print(axis, "natural p95/p99/max",len(rows), np.percentile(rows,[95,99,100],axis=0),counts)
     for p in sorted(folder.glob("*canvas*meta.json")):
-        meta = json.loads(p.read_text())
+        meta = json.loads(p.read_text(encoding="utf-8"))
         for path in folder.glob(p.name.replace("canvas","merged").replace("_meta.json",".*")):
             with Image.open(path) as im:
                 photo = c.working_rgb(im, parser)

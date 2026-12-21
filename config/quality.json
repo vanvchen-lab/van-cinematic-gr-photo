@@ -1,0 +1,11 @@
+{
+  "bar_threshold": 22,
+  "bar_std": 4,
+  "scene_threshold": 28,
+  "shadow_stop": 5,
+  "highlight_start": 251,
+  "tone_growth_percent": 5,
+  "local_tone": 0.08,
+  "local_channel": 0.18,
+  "max_alignment_mae": 18
+}

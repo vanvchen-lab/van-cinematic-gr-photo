@@ -1,0 +1,28 @@
+{
+  "formats": {
+    "portrait195": {
+      "ratio": 0.46153846153846156,
+      "bar": 0,
+      "matte": false
+    },
+    "portrait20": {
+      "ratio": 0.45,
+      "bar": 0,
+      "matte": false
+    },
+    "xpan": {
+      "ratio": 2.66,
+      "bar": 0.166,
+      "matte": false
+    },
+    "univisium": {
+      "ratio": 2.0,
+      "bar": 0.055,
+      "matte": true
+    }
+  },
+  "format": "xpan",
+  "classic_recipe": "positive",
+  "studio_recipe": "auto",
+  "subject_style": "natural"
+}

@@ -59,13 +59,36 @@ def shortlist(content, scores, render, options, faces=()):
     probe,boxes = resized_trial(content,faces,options,256)
     trials = {}
     adjusted = dict(scores)
-    for key in list(scores)[:6]:
+    # Admit close alternatives without letting untested options win.
+    count = min(10,max(6,sum(v>=max(scores.values())-9 for v in scores.values())))
+    for key in list(scores)[:count]:
         photo = render(probe,key,**options)
         d = assess(probe,photo,boxes)
         risk = 2*d['loss']+d['skin']+d['range_loss']+d['palette']
         adjusted[key] = float(np.clip(scores[key]-risk-6*(1-d['visible']),0,100))
         trials[key] = {k:round(float(v),4) for k,v in d.items()}
-    # A seventh, unrendered candidate must never win by avoiding evaluation.
+    # Finalists compete on a small native-resolution region as well. Prioritize
+    # faces, otherwise the tile with the highest local contrast.
+    if max(content.size)>640 and not any(options.get(k) is not None for k in ("depth_map","focus_mask")):
+        if faces:
+            x,y,r,b=max(faces,key=lambda p:(p[2]-p[0])*(p[3]-p[1]))
+            cx,cy=(x+r)/2,(y+b)/2
+        else:
+            luma=np.asarray(content.resize((48,48)).convert("L"),float)
+            iy,ix=np.unravel_index(luma.reshape(4,12,4,12).std((1,3)).argmax(),(4,4))
+            cx,cy=content.width*(ix+.5)/4,content.height*(iy+.5)/4
+        x=max(0,min(content.width-160,round(cx)-80))
+        y=max(0,min(content.height-160,round(cy)-80))
+        tile=content.crop((x,y,min(x+160,content.width),min(y+160,content.height)))
+        regions=[(max(0,round(l-x)),max(0,round(t-y)),round(r-x),round(b-y))
+                 for l,t,r,b in faces if r>x and b>y and l<x+160 and t<y+160]
+        for key in sorted(trials,key=lambda k:-adjusted[k])[:3]:
+            out=render(tile,key,**dict(options,vignette=0))
+            d=assess(tile,out,regions)
+            penalty=min(3.,.3*d["loss"]+.15*d["skin"])
+            adjusted[key]=max(0.,adjusted[key]-penalty)
+            trials[key]["native_penalty"]=round(penalty,4)
+    # An unrendered candidate must never win by avoiding evaluation.
     best = sorted(trials,key=lambda k:-adjusted[k])
     print('trials='+json.dumps(trials),file=sys.stderr)
     print('chosen='+best[0],file=sys.stderr)
@@ -76,6 +99,17 @@ def shortlist(content, scores, render, options, faces=()):
 
 
 def source_quality(content):
+    if max(content.size)<=640:
+        return _sample_quality(content)
+    w,h=content.size
+    samples=[_sample_quality(content)]
+    for x in (0,max(0,w-320)//8*8):
+        for y in (0,max(0,h-320)//8*8):
+            samples.append(_sample_quality(content.crop((x,y,min(x+320,w),min(y+320,h)))))
+    return {k:round(float(np.percentile([s[k] for s in samples],75)),3) for k in samples[0]}
+
+
+def _sample_quality(content):
     """Native central sample. These are risk indicators, not edit provenance."""
     x,y = (max(0,(n-640)//16*8) for n in content.size)
     sample = content.crop((x,y,min(x+640,content.width),min(y+640,content.height)))

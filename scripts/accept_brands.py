@@ -1,6 +1,6 @@
 """Real-photo CLI parity and scene evaluation, using local images only."""
 import json
-import re
+from workflow import decision
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,7 +14,7 @@ from test_audit import run
 def main(root, enhanced=False):
     import cv2
     cv2.setNumThreads(3)
-    cases = json.loads(Path(__file__).with_name("brand_cases.json").read_text())
+    cases = json.loads(Path(__file__).with_name("brand_cases.json").read_text(encoding="utf-8"))
     hits = 0
     with TemporaryDirectory() as folder:
         auto, manual, sheet = [Path(folder)/(k+".png") for k in ("auto","manual","sheet")]
@@ -24,7 +24,8 @@ def main(root, enhanced=False):
         for filename, expected in cases.items():
             src = root/filename
             log = run(src,auto,*opts,"--recipe","auto")
-            scene, light = re.search(r"scene=(\w+) light=(\w+)",log).groups()
+            record = decision(log)
+            scene, light = record["scene"], record["light"]
             name = log.split("recipe=")[-1].split()[0]
             run(src,manual,*opts,"--recipe",name)
             np.testing.assert_array_equal(Image.open(auto), Image.open(manual))

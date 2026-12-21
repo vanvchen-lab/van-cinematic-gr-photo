@@ -1,0 +1,564 @@
+import math
+import numpy as np
+import subject_colour
+from PIL import Image, ImageFilter, ImageOps
+from emulsion import develop
+from recipes import BRANDS, COLOUR_FINISH, FINISH, LABELS, LEGACY, MONO, RECIPES, RICH
+from safeguards import BAND_ROWS
+
+
+EFFECT_ROWS = 256
+
+
+def grain_field(width, start, stop, seed, cluster):
+    """Unit variance, independent rows of random knots in absolute coordinates."""
+    def layer(step):
+        def knots(row):
+            rng = np.random.default_rng([seed, step, int(row)])
+            return rng.standard_normal((width-1)//step+2, dtype=np.float32)
+
+        def blend(a, b, t):
+            return (a*(1-t)+b*t) / np.sqrt((1-t)**2+t**2)
+
+        if step == 1:
+            return np.stack([knots(y)[:width] for y in range(start, stop)])
+        x = np.arange(width)
+        i, dx = x//step, (x%step).astype(np.float32)/step
+        rows = []
+        for j in range(start//step, (stop-1)//step+2):
+            v = knots(j)
+            rows.append(blend(v[i], v[i+1], dx))
+        grid = np.stack(rows)
+        y = np.arange(start, stop)
+        j = y//step-start//step
+        return blend(grid[j], grid[j+1], (y%step).astype(np.float32)[:,None]/step)
+
+    fine = layer(1)
+    if not cluster:
+        return fine
+    return (np.float32((1-cluster**2)**.5)*fine
+            + cluster*(.8*layer(3)+.6*layer(7)))
+
+
+def defocus(photo, mask, radius):
+    """Normalized background convolution avoids bleeding faces into scenery."""
+    if mask.size != photo.size or mask.mode != "L":
+        raise ValueError("focus mask must be L and match content dimensions")
+    kernel = ImageFilter.GaussianBlur(radius)
+    bg = ImageOps.invert(mask)
+    support = np.asarray(bg.filter(kernel))
+    # Avoid amplifying rounding noise where the kernel sees almost no background.
+    mix = np.minimum(np.asarray(bg), np.clip((support.astype(int)-48)*3,0,255))
+    blurred = []
+    for band in photo.split():
+        weighted = Image.fromarray(np.rint(np.asarray(band,dtype=np.float32)*np.asarray(bg)/255).astype('uint8'))
+        mean = np.asarray(weighted.filter(kernel),dtype=np.float32)*255/np.maximum(support,1)
+        blurred.append(Image.fromarray(np.rint(np.minimum(mean,255)).astype('uint8')))
+    return Image.composite(Image.merge("RGB",blurred),photo,Image.fromarray(mix.astype('uint8')))
+
+
+def grade(
+    im,
+    recipe,
+    strength=1.0,
+    grain_scale=1.0,
+    seed=7,
+    vignette=1.0,
+    spatial=True,
+    hdf=0.0,
+    drc=0.0,
+    clarity=0.0,
+    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
+):
+    if recipe == "selective":
+        if not spatial or _lut:
+            raise ValueError("selective requires a spatial mask, no static LUT")
+        return subject_colour.render(im,subject_mask,original=subject_original,style=subject_style)
+    if rich and (legacy or original_gamut):
+        raise ValueError("rich requires current gamut and recipes")
+    if depth_map is not None and focus_mask is not None:
+        raise ValueError("choose one optical mask")
+    if (finish or depth_map is not None or focus_mask is not None) and (not spatial or legacy or original_gamut):
+        raise ValueError("finish and focus mask require current spatial rendering")
+    family = recipe.split("_")[0]
+    lift_ratio, shoulder, texture, cluster, blur_ratio = FINISH.get(family, FINISH["gr"])
+    protect = finish and recipe not in ("standard", "hicontrast")
+    finish = finish and recipe in BRANDS
+    r = LEGACY.get(recipe, RECIPES[recipe]) if legacy else RECIPES[recipe]
+    if _lut and spatial:
+        raise ValueError("LUT sampling requires spatial=False")
+    w, h = im.shape[1::-1] if _lut else im.size
+    src = np.asarray(im)
+    strip_rows = BAND_ROWS.get()
+    cache = {} if masks is None else masks
+
+    def shared(key, make):
+        if key not in cache:
+            cache[key] = np.asarray(make())
+            cache[key].setflags(write=False)
+        return cache[key]
+
+    if spatial:
+        light = shared("light", lambda: im.convert("L"))
+
+        def blur(threshold, radius):
+            return Image.fromarray(np.maximum(light, threshold) - threshold).filter(
+                ImageFilter.GaussianBlur(radius)
+            )
+
+        if finish or recipe == "canon_detail":
+            fine = shared("fine", lambda: im.convert("L").filter(ImageFilter.GaussianBlur(.85)))
+        if recipe == "gr_night":
+            smooth_rgb = shared("night_rgb", lambda: im.filter(ImageFilter.GaussianBlur(1)))
+        if recipe == "hdrtone":
+            local = shared("local", lambda: im.convert("L").filter(
+                ImageFilter.GaussianBlur(max(3, min(w, h)/45))))
+        if recipe not in MONO and recipe not in LABELS:
+            halo = shared("halo", lambda: blur(180, max(2, w / 180)))
+            tail = shared("tail", lambda: blur(205, max(9, w / 36)))
+            halation = shared("halation", lambda: blur(205, max(3, w / 110)))
+    dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1) if spatial else 0.0
+    rng = np.random.default_rng([seed, 0])
+    result = np.empty_like(src)
+    x2 = np.linspace(-1, 1, w, dtype=np.float32) ** 2
+    y2 = np.linspace(-1, 1, h, dtype=np.float32) ** 2
+    unit = lambda z: np.clip(z, 0, 1)
+    dusk = recipe in ("bluehour", "golden")
+    if spatial and (dusk or recipe == "positive"):
+        guide = shared(
+            "guide", lambda: im.filter(ImageFilter.GaussianBlur(max(2, w / 160)))
+        )
+        height = np.linspace(0, 1, h, dtype=np.float32)[:, None]
+    for start in range(0, h, strip_rows):
+        rows = slice(start, start + strip_rows)
+        a = src[rows].astype(np.float32) / 255
+        red, green, blue = a.transpose(2, 0, 1)
+        l = 0.213 * red + 0.715 * green + 0.072 * blue
+        skin = (
+            unit((red - green) * 14)
+            * unit((green - blue) * 20)
+            * unit((0.42 - red + green) * 8)
+        )
+        # Shadowed skin has small absolute RGB differences.
+        skin = np.maximum(
+            skin,
+            unit((red - green + 0.004) * 56)
+            * unit((red - blue) * 31)
+            * unit((0.34 - l) * 8)
+            * unit((0.22 - red + green) * 10),
+        )
+        olive = unit((green - blue) * 10) * unit((green - red + 0.045) * 10)
+        cool = unit((blue - red) * 7) * unit((blue - green + 0.04) * 9)
+        accent = unit((red - np.maximum(green, blue)) * 6)
+        neutral = unit(1 - (a.max(2) - a.min(2)) / 0.18)
+        white = neutral * unit((l - 0.61) / 0.26)
+        if recipe == "alpine":
+            olive *= 0.34
+            cool *= 0.58
+        # Preserve shadow steps on already dark inputs and reserve white headroom.
+        depth = (1 - 0.68 * dark) * (1 - 0.72 * skin)
+        tone = l * (1 + (2 ** (r["ev"] / 2.2) - 1) * depth * (1 - l * l))
+        # Sigmoid tone mapping (darktable filmic/sigmoid inspired): compress
+        # luminance only, hue preserved by chroma scaling below; soft toe/shoulder.
+        sig = 1 / (1 + np.exp(-(l - 0.52) * (2.2 + 3.4 * r["s"])))
+        sig = (sig - 1 / (1 + np.exp(0.52 * (2.2 + 3.4 * r["s"])))) / (
+            1 / (1 + np.exp(-0.48 * (2.2 + 3.4 * r["s"])))
+            - 1 / (1 + np.exp(0.52 * (2.2 + 3.4 * r["s"])))
+        )
+        tone += depth * (
+            0.45 * r["s"] * l * (1 - l) * (l - 0.52)
+            + 0.55 * (np.clip(sig, 0, 1) - l) * r["s"]
+        )
+        tone *= 1 - 0.13 * olive - 0.07 * cool
+        tone = np.clip(tone + r.get("tk", 0) * (1 - np.abs(l - 0.5) * 2), 0, 1)
+        sat = r["sat"] + 0.35 * accent + 0.32 * cool - 0.46 * olive
+        sat += (1 - sat) * skin * 0.88
+        if recipe in MONO:
+            sat = sat * 0
+        shadow = (
+            unit((0.63 - l) / 0.42) * unit(l / 0.16) * r["teal"] * (1 - 0.92 * skin)
+        )
+        gold = (
+            unit((l - 0.27) / 0.46)
+            * unit((1 - l) / 0.21)
+            * r["warm"]
+            * (1 - 0.73 * skin)
+            * (1 - 0.88 * cool)
+        )
+        gold *= 1 - 0.85 * white
+        if recipe == "alpine":
+            tone += 0.54 * white * (l - tone)
+            shadow *= 1 - 0.65 * neutral
+        elif recipe == "window":
+            # Keep the surround dense while easing compression in the view.
+            view = unit((l - 0.18) / 0.44)
+            tone += 0.68 * view * (l - tone)
+            shadow *= view
+            sat += 0.6 * (1 - sat) * neutral
+        elif recipe == "negative":
+            shadow *= 1 - 0.65 * neutral
+            gold *= 1 - 0.65 * neutral
+            # Negative-film hue base (not just desaturation): reds retreat
+            # from solid-bright to faded vermilion (darker, less blue/purple,
+            # a touch of orange), greens turn from yellow toward blue.
+            # Skin is excluded so faces keep their colour.
+            neg_red = accent * (1 - skin)
+            # Only genuinely green, reasonably saturated pixels turn blue;
+            # pale cream/yellow walls must not go cyan.
+            neg_green = (
+                olive
+                * (1 - skin)
+                * unit((green - np.maximum(red, blue)) * 9)
+                * unit(((a.max(2) - a.min(2)) - 0.06) * 7)
+            )
+            tone *= 1 - (0.09 if legacy else .045) * neg_red
+            sat -= (0.22 if legacy else .11) * neg_red + 0.05 * neg_green
+        elif recipe == "neon":
+            sat += 0.65 * (1 - sat) * unit((a.max(2) - 0.72) / 0.26)
+        elif recipe == "portrait":
+            tone += 0.34 * skin * (l - tone)
+        # Neutral black fabric and lettering have little headroom for teal.
+        if recipe != "bleach" or not legacy:
+            detail = unit((0.23 - l) / 0.17)
+            shadow *= 1 - 0.72 * detail
+            tone += 0.42 * detail * np.maximum(l - tone, 0)
+        if recipe == "bleach":
+            # Preserve lit cloud edges, including the original cool side.
+            pale = unit((l - 0.32) / 0.2) * unit((red - blue + 0.12) / 0.12)
+            shadow *= 1 - pale
+            gold *= 1 - 0.8 * cool
+        if spatial and recipe == "positive":
+            rr, gg, bb = (guide[rows].astype(np.float32) / 255).transpose(2, 0, 1)
+            daylight = (
+                unit((0.70 - height[rows]) / 0.6)
+                * unit((bb - gg) / 0.12)
+                * unit((gg - rr) / 0.12)
+                * cool
+                * unit((l - 0.19) / 0.16)
+            )
+            tone *= 1 - 0.09 * daylight
+            shadow *= 1 - 0.85 * daylight
+            gold *= 1 - daylight
+        if spatial and dusk:
+            y = height[rows]
+            # Include muted cyan skies, fading out before peach clouds.
+            upper = unit((0.57 - y) / 0.48)
+            rr, gg, bb = (guide[rows].astype(np.float32) / 255).transpose(2, 0, 1)
+            sky = (
+                upper
+                * unit((bb - rr + 0.12) / 0.12)
+                * unit((bb - gg + 0.135) / 0.09)
+                * unit((gg - rr + 0.025) / 0.048)
+                * unit((l - 0.18) / 0.18)
+                * unit((0.96 - l) / 0.2)
+                * (1 - skin)
+            )
+            sky *= 0.78 if recipe == "bluehour" else 0.25
+            warm = unit((red - blue) * 12) * unit((green - blue) * 20)
+            sunset = warm * unit((0.8 - y) / 0.18) * unit((l - 0.45) / 0.23)
+            sat += 0.14 * sunset * (1 - 0.88 * skin)
+            # Keep reflected amber on pavement and taper teal on neutral asphalt.
+            road = unit((y - 0.64) / 0.19) * unit((red - blue + 0.045) / 0.065)
+            shadow *= (1 - warm) * (1 - 0.78 * road) * (1 - sky)
+            gold *= 1 - sky
+            tone *= 1 - 0.13 * sky
+        if "lo" in r:
+            # Separate contrast pivots at quarter and three-quarter grey.
+            u = np.where(l < .5, l, l - .5)
+            zone = np.where(l < .5, r["lo"], r["hi"])
+            tone = unit(tone + zone * (u - .25) * (16*u*(.5-u)) * (1-.8*skin))
+        if recipe in LABELS and recipe not in MONO:
+            sat = r["sat"] + (1-r["sat"]) * skin * .85
+        if recipe in BRANDS:
+            nature = np.maximum(olive, cool)
+            if recipe in ("sony_fl", "canon_land", "fuji_velvia"):
+                boost = .29 if recipe == "sony_fl" else .12
+                sat += boost * nature * (1-skin)
+            if recipe in ("fuji_velvia", "fuji_chrome"):
+                # Optional in-camera Color Chrome FX Blue inspired density.
+                blue_depth = cool * unit((blue-green-.04)*6) * (1-skin)
+                tone *= 1 - (.075 if recipe == "fuji_velvia" else .045)*blue_depth
+            if spatial and recipe == "canon_detail":
+                residual = light[rows].astype(np.float32) - fine[rows]
+                # Reject weak noise and strong edges prone to halos.
+                gate = unit((np.abs(residual)-2)/4)*unit((32-np.abs(residual))/18)
+                tone = unit(tone + .22*residual*gate*(1-.9*skin)/255)
+            if recipe in ("sony_in", "gr_mist", "fuji_eterna"):
+                tone = .035 + .93*tone
+            if finish:
+                # Preserve the black point and avoid piling contrast on skin.
+                if recipe in ("gr_mist","fuji_eterna","sony_in"):
+                    # Reopen midtones without lowering the raised black point.
+                    tone += .05*(tone-.48)*4*tone*(1-tone)*(1-.7*skin)
+                residual = light[rows].astype(np.float32)-fine[rows]
+                band = unit((np.abs(residual)-3)/4)*unit((29-np.abs(residual))/15)
+                if recipe not in ("canon_detail","gr_mist","gr_night","fuji_eterna","sony_in"):
+                    tone = unit(tone + texture*band*residual*(1-skin)/255)
+            if recipe == "canon_portrait":
+                tone = unit(tone + .15*skin*l*(1-l))
+            if recipe in ("canon_detail", "fuji_reala", "canon_land"):
+                tone = unit(tone / (1-.10*olive-.05*cool))
+        if protect:
+            floor = l * lift_ratio * unit((.33-l)/.16)
+            tone += np.maximum(floor-tone, 0)
+            bright = np.maximum(tone-.72,0)
+            tone -= shoulder * bright**2
+            # Reintroduce source slope into already clipped shoulders.
+            tone += unit((bright-.16)/.12) * .12 * (l-tone)
+        if recipe == "softmono":
+            tone = .06 + .88*l
+        elif recipe == "hicontrast":
+            tone = unit((l - .5)*1.68 + .48)
+        elif recipe == "hdrtone":
+            tone = l + .75*l*(1-l)*(.5-l)
+            if spatial:
+                detail = (light[rows].astype(np.float32)-local[rows])/255
+                tone = unit(tone + .085*np.tanh(detail*9)*(1-.75*skin))
+        if spatial and drc and recipe in BRANDS and not legacy:
+            # Protect source separation before gamut mapping and quantization.
+            floor = .90*l*unit((.32-l)/.18)
+            tone += drc*np.maximum(floor-tone, 0)
+        chroma = (a - l[..., None]) * sat[..., None]
+
+        if spatial and recipe == "gr_night":
+            diff = smooth_rgb[rows].astype(np.float32)/255 - a
+            dy = diff @ np.array([.213,.715,.072], dtype=np.float32)
+            weight = .46*unit((.40-l)/.24)*unit(1-np.abs(dy)*14)
+            weight *= unit(1-np.max(np.abs(diff),axis=2)*6)*(1-skin)
+            chroma += (diff-dy[...,None])*weight[...,None]
+
+        def tint(mask, rgb):
+            return mask[..., None] * np.asarray(rgb, dtype=np.float32)
+
+        chroma += tint(shadow, (-0.092, 0.018, 0.088)) + tint(
+            gold, (0.119, 0.038, -0.104)
+        )
+        mid_mask = (
+            unit(1 - np.abs(l - 0.48) / 0.34) * (1 - 0.8 * skin) * (1 - 0.7 * cool)
+        )
+        if recipe not in MONO:
+            chroma += tint(mid_mask * r.get("mid", 0), (0.052, 0.016, -0.046))
+        if recipe == "negative":
+            # Greens go blue-leaning instead of olive; reds shift vermilion.
+            chroma += tint(olive * (1 - neg_green), (0.075, -0.012, -0.054))
+            chroma += tint(neg_green, (-0.034, 0.008, 0.042))
+            chroma += tint(neg_red, (-0.018, 0.038, -0.048))
+            # Warm brown negative base (reference: stone street, faded warm
+            # shadows, bright sky): shadows/mids lean brown, not teal-blue.
+            # Cool glass/sky keeps some blue via the cool mask taper.
+            brown = (
+                unit((0.72 - l) / 0.55)
+                * unit(l / 0.10)
+                * (1 - 0.75 * cool)
+                * (1 - 0.6 * skin)
+            )
+            chroma += tint(brown, (0.058, 0.026, -0.052))
+        elif recipe == "cross":
+            # Cross process: shadows go green-cyan, highlights yellow.
+            chroma += tint(unit((0.6 - l) / 0.5), (-0.05, 0.075, 0.045))
+            chroma += tint(unit((l - 0.55) / 0.4), (0.07, 0.045, -0.09))
+            chroma += tint(olive, (-0.03, 0.05, 0.02))
+        elif recipe == "print400":
+            # Cool paper blacks and warm upper midtones, taper at paper white.
+            tone = .019 + .958*tone
+            chroma += tint(unit((.44-l)/.36)*(1-skin), (-.018,.009,.016))
+            chroma += tint(4*l*(1-l)*l, (.032,.006,-.027))
+        elif recipe == "retro":
+            # Retro: faded warm wash, lifted milky shadows.
+            chroma += tint(unit((0.75 - l) / 0.6), (0.045, 0.02, -0.04))
+            chroma += tint(olive, (0.06, -0.01, -0.045))
+        elif recipe in MONO or recipe in LABELS:
+            pass  # true monochrome: no colour tints at all
+        elif recipe == "flash":
+            # Direct flash: foreground pops, edges fall to black (vignette
+            # handled spatially); keep skin/white foreground clean.
+            chroma += tint(olive, (0.075, -0.012, -0.054))
+        else:
+            chroma += tint(olive, (0.075, -0.012, -0.054))
+        if spatial and dusk:
+            chroma += tint(sky, (-0.16, -0.014, 0.145))
+        if "wb_a" in r:
+            # Approximate hue rotation around the grey axis, then two WB axes.
+            if "hue" in r:
+                turn = np.stack((blue-green, red-blue, green-red), axis=-1)
+                chroma += turn * (r["hue"]*(1-skin))[..., None]
+            amber, magenta = r["wb_a"], r["wb_m"]
+            chroma += tint(4*l*(1-l)*(1-.8*skin), (amber, -magenta, -amber))
+        if finish:
+            red_gain, leaf_turn, blue_turn, skin_return = COLOUR_FINISH[recipe]
+            value = unit((l-.07)/.21)*unit((.96-l)/.24)
+            strength_map = value*(1-neutral)*(1-skin)
+            original = a-l[...,None]
+            delta = original * (red_gain*accent*strength_map)[...,None]
+            delta += tint(leaf_turn*olive*strength_map, (1.,0.,-.65))
+            delta += tint(blue_turn*cool*strength_map, (-.55,.44,0.))
+            delta += (original-chroma)*(skin_return*skin*value)[...,None]
+            delta -= (delta @ np.array([.213,.715,.072],dtype=np.float32))[...,None]
+            # Protect saturated signs and fabrics from a second push by F+.
+            span_in = np.ptp(a,axis=2)
+            reserve = 1 - .85*unit((span_in-.46)/.35)
+            chroma += delta*reserve[...,None]
+            tone,chroma = develop(recipe,a,l,skin,tone,chroma)
+        if recipe == "standard":
+            tone, chroma = l, a-l[..., None]
+        if rich and recipe not in MONO and recipe != "standard":
+            span = a.max(2) - a.min(2)
+            weight = unit((span-.04)/.12) * unit((.72-span)/.32)
+            weight *= unit((l-.15)/.18) * unit((.90-l)/.18) * (1-skin)
+            base_gain, leaf, sky_gain, red_gain = RICH.get(
+                recipe, (.07 if r["sat"] < .85 else .12, .06, .04, .04))
+            gain = base_gain + leaf*olive + sky_gain*cool + red_gain*accent
+            # Expand along the existing tint, fading before the gamut knee.
+            room = np.minimum(tone/np.maximum(.001,-chroma.min(2)),
+                              (1-tone)/np.maximum(.001,chroma.max(2)))
+            chroma *= (1 + weight*gain*unit((room-1.12)/.55))[...,None]
+        if finish and rich:
+            # Limit only newly introduced over-saturation in stacked modes.
+            rendered_span = np.ptp(chroma,axis=2)
+            allowance = np.maximum(.50,span+.08)
+            excess = unit((rendered_span-allowance)/np.maximum(.001,rendered_span))
+            chroma *= (1-.65*excess)[...,None]
+        # Scale all channels together at gamut boundaries to preserve hue.
+        scale = np.minimum(
+            1,
+            np.minimum(
+                tone / np.maximum(0.001, -chroma.min(2)),
+                (1 - tone) / np.maximum(0.001, chroma.max(2)),
+            ),
+        )
+        if not (original_gamut or legacy or recipe in MONO or recipe == "standard"):
+            # Smooth the last fraction of available chroma along the same RGB ray.
+            knee = .90 if r["sat"] >= 1 else .94
+            usage = np.maximum(-chroma.min(2) / np.maximum(tone, 1e-6),
+                               chroma.max(2) / np.maximum(1-tone, 1e-6))
+            excess = np.maximum(usage-knee, 0)
+            mapped = knee + (1-knee)*excess/(1-knee+excess)
+            scale = np.minimum(scale, mapped / np.maximum(usage, 1e-6))
+        color = tone[..., None] + chroma * scale[..., None]
+        if spatial and recipe not in MONO and recipe not in LABELS:
+            color += tint(halo[rows] / np.float32(75), (0.095, 0.069, 0.044)) * (
+                1 - color
+            )
+            color += tint(
+                (halation[rows] + np.float32(r["tail"])*(1-.5*hdf)*tail[rows]) / np.float32(50) * r.get("halation", 0) * 0.16,
+                (0.30, 0.055, 0.012),
+            ) * (1 - color)
+        edge = ((x2 + y2[rows, None]) * 0.5) ** 2
+        protection = np.maximum(skin, unit((0.32 - l) / 0.24))
+        if recipe == "standard":
+            color = a
+        if spatial and recipe != "standard":
+            color *= (
+                1
+                - (0.42 if recipe == "flash" else 0.21)
+                * vignette
+                * edge
+                * (1 - 0.75 * protection)
+            )[..., None]
+        if protect:
+            # A second floor after optical falloff only affects very deep shadows.
+            # Fade by source intensity, with no pedestal on true black.
+            guide_y = light[rows].astype(np.float32)/255
+            target = guide_y * (1.12-.28*unit(guide_y/.08))
+            current = color @ np.array([.299,.587,.114],dtype=np.float32)
+            correction = np.maximum(0,target-current)*unit((.14-guide_y)/.08)
+            color += correction[...,None]
+            if recipe=="portrait":
+                # Keep pale daylight and white textiles close to the input
+                # chromaticity without flattening the exposure curve.
+                weights=np.array([.213,.715,.072],np.float32)
+                change=color-a
+                drift=change-(change@weights)[...,None]
+                pale=unit((l-.52)/.22)*unit((.21-np.ptp(a,axis=2))/.15)
+                blend=np.maximum(.54*pale,.34*skin*unit((l-.2)/.25))
+                color-=blend[...,None]*drift
+        base = (
+            np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
+        )
+        color = base + strength * (color - base)
+        result[rows] = unit(color) if _lut else np.rint(unit(color) * 255).astype(np.uint8)
+    if _lut:
+        return result
+    out = Image.fromarray(result)
+    if spatial and (hdf or drc or clarity):
+        # Keep the DRC float values until clarity has used its rounded guide.
+        if drc:
+            k = drc * min(1.0, ((light > 242).mean() + (light < 12).mean()) * 6 + 0.25)
+
+        def adjusted(rows):
+            arr = result[rows].astype(np.float32) / 255
+            if drc:
+                lift = 0.03 * k * (1 - arr) * np.clip((0.35 - arr) / 0.35, 0, 1) ** 2
+                roll = 0.18 * k * arr * (1 - arr) * np.clip((arr - 0.6) / 0.4, 0, 1)
+                arr = np.clip(arr + lift - roll, 0, 1)
+            return arr
+
+        def quantize(a):
+            return np.rint(np.clip(a, 0, 1) * 255).astype(np.uint8)
+
+        radius = max(3, w / 90)
+        overlap = math.ceil(radius * 3) + 4 if clarity else 0
+        processed = np.empty_like(result)
+        effect_rows = min(strip_rows,EFFECT_ROWS) if strip_rows<192 else EFFECT_ROWS
+        for start in range(0, h, effect_rows):
+            end = min(start + effect_rows, h)
+            lo = max(0, start - overlap)
+            core = slice(start - lo, end - lo)
+            arr = adjusted(slice(lo, min(h, end + overlap)))
+            if clarity:
+                grey = Image.fromarray(quantize(arr)).convert("L")
+
+                def channel(filt):
+                    return np.asarray(grey.filter(filt))[core].astype(float)
+
+                blur = channel(ImageFilter.GaussianBlur(radius))
+                low = channel(ImageFilter.MinFilter(3))
+                high = channel(ImageFilter.MaxFilter(3))
+                y = np.asarray(grey)[core].astype(float)
+                gain = clarity * 0.55 * np.clip(1 - (high - low) / 60, 0, 1)
+                delta = np.clip((y - blur) * gain, low - y, high - y)
+                processed[start:end] = quantize(
+                    arr[core] + np.clip(delta, -5, 5)[..., None] / 255
+                )
+            else:
+                processed[start:end] = quantize(arr)
+        if hdf:
+            light_out = np.asarray(Image.fromarray(processed).convert("L"))
+            hl = Image.fromarray(np.maximum(light_out, 150) - 150)
+            glow = np.asarray(hl.filter(ImageFilter.GaussianBlur(max(4, w / 60))))
+            for start in range(0, h, strip_rows):
+                rows = slice(start, start + strip_rows)
+                arr = processed[rows].astype(np.float32) / 255
+                mix = np.clip(glow[rows].astype(np.float32) / 105 * hdf * 0.55, 0, 1)
+                processed[rows] = quantize(1 - (1 - arr) * (1 - mix[..., None]))
+        out = Image.fromarray(processed)
+    if depth_map is not None:
+        from optics import aperture
+        out = aperture(out,depth_map,min(w,h)*blur_ratio*1.15)
+    if focus_mask is not None:
+        out = defocus(out,focus_mask,max(.75,min(w,h)*blur_ratio))
+    if spatial and grain_scale:
+        # Apply grain once, in strips, after all optical effects.
+        result = np.asarray(out).copy()
+        for start in range(0, h, strip_rows):
+            rows = slice(start, start + strip_rows)
+            arr = result[rows].astype(np.float32) / 255
+            lum = arr @ np.array([0.213, 0.715, 0.072], dtype=np.float32)
+            amp = (
+                0.023
+                * r["grain"]
+                * grain_scale
+                * (0.30 + 2.1 * lum * (1 - lum) + 0.55 * (1 - lum) ** 2)
+            )
+            if protect:
+                # Grain should not overwhelm the first few recorded shadow levels.
+                amp *= .12 + .88*unit((lum-.018)/.085)
+            arr += (grain_field(w, start, start+len(arr), seed, cluster if finish else r["cluster"]) * amp)[..., None]
+            if recipe not in MONO:
+                arr += (
+                    rng.standard_normal(arr.shape).astype(np.float32)
+                    * (amp * 0.14)[..., None]
+                )
+            result[rows] = np.rint(unit(arr) * 255).astype(np.uint8)
+        out = Image.fromarray(result)
+    return out

@@ -30,7 +30,7 @@ from unittest.mock import patch
 from test_audit import run
 import json
 
-with TemporaryDirectory() as tmp, patch.object(vision, "detect", return_value={}):
+with TemporaryDirectory() as tmp, patch.object(vision, "detect", return_value={k: __import__("vision").Detection("ok", []) for k in ("face","hand")}):
     src, auto, manual = [Path(tmp)/f"{name}.png" for name in ("src", "auto", "manual")]
     im.save(src)
     opts = ["--format", "univisium", "--smart-crop", "--grain", 0]

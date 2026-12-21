@@ -52,23 +52,24 @@ def aperture(photo,depth,radius):
 
 from depth_config import MODEL, SHA
 
-def estimate(photo, lock, model=None):
-    """MiDaS inverse depth. Lock a reviewed subject, never guess the focal plane."""
+def relative_depth(photo, model=None):
     import hashlib
     import vision
     try:
         import cv2
     except ImportError as exc:
         raise ValueError("automatic depth needs full setup") from exc
-    if lock.mode!='L' or lock.size!=photo.size or lock.getextrema()!=(0,255):
-        raise ValueError("need aligned black and white subject lock")
     model = model or vision.models()/MODEL
     if not model.is_file():
         raise ValueError("missing MiDaS, install with setup --depth or supply depth PNG")
     with model.open('rb') as stream:
         if hashlib.file_digest(stream,'sha256').hexdigest()!=SHA:
             raise ValueError("invalid MiDaS model")
-    guide = np.asarray(photo.resize((256,256),Image.Resampling.BICUBIC))
+    scale=256/max(photo.size)
+    w,h=(max(1,round(n*scale)) for n in photo.size)
+    x,y=(256-w)//2,(256-h)//2
+    pixels=np.asarray(photo.resize((w,h),Image.Resampling.BICUBIC))
+    guide=np.pad(pixels,((y,256-h-y),(x,256-w-x),(0,0)),mode="edge")
     try:
         net = cv2.dnn.readNetFromONNX(str(model))
         net.setInput(cv2.dnn.blobFromImage(guide,1/255))
@@ -77,7 +78,17 @@ def estimate(photo, lock, model=None):
             depth = cv2.ximgproc.guidedFilter(guide,depth,3,64.)
     except cv2.error as exc:
         raise ValueError("MiDaS inference failed") from exc
-    core = np.asarray(lock.resize((256,256),Image.Resampling.BOX))>=220
+    if not np.isfinite(depth).all():
+        raise ValueError("invalid depth field")
+    return depth[y:y+h,x:x+w]
+
+
+def estimate(photo, lock, model=None):
+    """Estimate depth without stretching geometry, then anchor to a reviewed mask."""
+    if lock.mode!='L' or lock.size!=photo.size or lock.getextrema()!=(0,255):
+        raise ValueError("need aligned black and white subject lock")
+    depth=relative_depth(photo,model)
+    core = np.asarray(lock.resize(depth.shape[::-1],Image.Resampling.BOX))>=220
     if core.sum()<16 or not np.isfinite(depth).all():
         raise ValueError("insufficient focus evidence")
     focal = np.median(depth[core])

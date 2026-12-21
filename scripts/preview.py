@@ -1,0 +1,257 @@
+import json
+import math
+import numpy as np
+import os
+import subject_colour
+import sys
+from PIL import Image
+from decision import shortlist, tune
+from framing import compose, composition_grid, pad, safe_rect
+from grading import grade
+from matching import rank
+from pathlib import Path
+from quality import tone_review
+from recipes import BRANDS, LABELS, MONO, PHOTO_RECIPES, RECIPES
+from safeguards import budget
+
+
+def preview_font():
+    from PIL import ImageFont
+
+    ZH = {
+        "positive": "正片",
+        "negative": "负片",
+        "bleach": "漂白",
+        "golden": "黄金时刻",
+        "bluehour": "蓝调时刻",
+        "neon": "霓虹夜景",
+        "portrait": "人像",
+        "alpine": "高山晴日",
+        "window": "窗框式",
+        "mono": "单色",
+        "standard": "标准", "vivid": "鲜艳", "softmono": "柔和单色",
+        "hicontrast": "高反差黑白", "hdrtone": "高动态影调",
+        "cinema_yellow": "电影黄", "cinema_green": "电影绿",
+        "hardmono": "硬黑白",
+        "cross": "正负逆冲",
+        "retro": "复古",
+        "print400": "彩负印相",
+        "selective": "主体保色",
+        "flash": "闪光直打",
+    }
+    ZH.update({k: v[1] for k,v in BRANDS.items()})
+    font = None
+    paths = (
+        os.getenv("VAN_CJK_FONT", "").split(os.pathsep)
+        if os.getenv("VAN_CJK_FONT")
+        else [
+            str(Path(sys.prefix) / "fonts" / "NotoSansSC.ttf"),
+            str(Path(sys.prefix) / "fonts" / "NotoSansCJK-Regular.ttc"),
+            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+            "C:/Windows/Fonts/msyh.ttc",
+        ]
+    )
+    for path in paths:
+        try:
+            candidate = ImageFont.truetype(path, 17)
+            missing = bytes(candidate.getmask(chr(0xFFFF)))
+            if all(
+                bytes(candidate.getmask(ch)) != missing
+                for ch in set("".join(ZH.values()))
+            ):
+                font = candidate
+                break
+        except (OSError, ValueError):
+            continue
+    if font is None:
+        print(
+            "WARNING font: " + " ".join(f"{k}={v}" for k, v in ZH.items()),
+            file=sys.stderr,
+        )
+    return font, ZH
+
+
+def recommend(content, context, selection, subject_mask=None, auto_strength=False, **options):
+    local = {}
+    # An automatic spatial effect must not silently cancel requested optics.
+    optics_requested = any(options.get(k) is not None for k in ("depth_map","focus_mask"))
+    scores = rank(content,subject_mask=subject_mask,selection=None if optics_requested else selection,
+                  evidence=local,quiet=True)
+    if "mask" in selection and subject_mask is None:
+        reason = subject_colour.review_auto(content,selection["mask"],local["faces"],
+                                             options.get("subject_style","natural"))
+        print("selective_trial="+reason,file=sys.stderr)
+        if reason != "ok":
+            del selection["mask"], scores["selective"]
+    automatic_mask = "selective" in scores and subject_mask is None
+    if automatic_mask:
+        del scores["selective"]
+    scene = local["scene"]
+    if context is not None and "selective" not in scores:
+        original = {}
+        prior = rank(context,evidence=original,quiet=True)
+        # Source anchors the story. A visible face in a close crop takes priority.
+        if not local["faces"] or scene != "portrait":
+            weight = .68 if scene != original["scene"] else .30
+            combined = {k:weight*prior[k]+(1-weight)*v for k,v in scores.items()}
+            scores = dict(sorted(combined.items(),key=lambda pair:-pair[1]))
+            scene = original["scene"]
+    from preferences import apply, choices
+    preferences = options.pop("preferences",None)
+    if preferences and subject_mask is None:
+        scores = apply(scores,scene,choices(preferences))
+    scores = shortlist(content,scores,grade,options,local["faces"])
+    if automatic_mask:
+        from decision import assess
+        sample=content.copy()
+        sample.thumbnail((320,320))
+        matte=selection["mask"].resize(sample.size,Image.Resampling.BOX)
+        style=options.get("subject_style","natural")
+        if style=="auto":
+            style=subject_colour.choose_style(sample, matte)
+        view=subject_colour.render(sample,matte,style=style)
+        d=assess(sample,view)
+        a=np.asarray(matte)
+        lum=np.asarray(view.convert("L"),float)
+        gap=abs(lum[a>200].mean()-lum[a<40].mean()) if (a>200).any() and (a<40).any() else 255
+        bg=np.asarray(sample)[a<40]
+        richness=float(np.ptp(bg,axis=1).mean()) if len(bg) else 255
+        score=max(0.,99.-2*d["loss"]-d["range_loss"]-.25*max(0,gap-70)-.65*max(0,richness-10))
+        scores["selective"]=score
+        scores=dict(sorted(scores.items(),key=lambda item:-item[1]))
+        print(f"selective_fit={score:.2f} background_chroma={richness:.2f}",file=sys.stderr)
+    key = next(iter(scores))
+    if auto_strength and key!="selective":
+        selection.update(tune(content,key,grade,options,local["faces"]))
+    print("decision_json="+json.dumps(dict(scene=scene,crop_scene=local["scene"],light=local["light"],
+          detector=local["detector"],top3=list(scores)[:3],recipe=key,
+          strength=selection.get("strength",options.get("strength",1.)),
+          grain=selection.get("grain_scale",options.get("grain_scale",1.)))),file=sys.stderr)
+    print(f"scene={scene} crop_scene={local['scene']} light={local['light']} detector={local['detector']} "
+          "top3="+",".join(f"{k}:{scores[k]:.2f}" for k in list(scores)[:3]))
+    return scores
+
+
+def preview_sheet(
+    im,
+    ratio,
+    focal_y,
+    focal_x,
+    strength=1.0,
+    grain=1.0,
+    vignette=1.0,
+    hdf=0.0,
+    drc=0.0,
+    clarity=0.0,
+    fit="crop",
+    width=0,
+    grid="thirds", auto_strength=False,
+    preferences=None, rect=None, legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
+):
+    from PIL import ImageDraw
+
+    font, ZH = preview_font()
+    small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
+    thumb_w = 440
+    thumb_h = round(thumb_w * box[1] / box[0])
+    selection = {}
+    scores = recommend(small,im if fit=="crop" and im.size!=small.size else None,
+                       selection,subject_mask,preferences=preferences,auto_strength=auto_strength,subject_style=subject_style,strength=strength,grain_scale=grain,vignette=vignette,
+                       rich=rich,finish=finish,legacy=legacy,original_gamut=original_gamut,
+                       hdf=hdf,drc=drc,clarity=clarity,depth_map=depth_map, focus_mask=focus_mask)
+    subject_mask = selection.get("mask",subject_mask)
+    strength = selection.get("strength",strength)
+    grain = selection.get("grain_scale",grain)
+    ranked = []
+    names = list(PHOTO_RECIPES if subject_mask is not None else RECIPES)
+    cols = 6 if ratio < 1 else 2
+    rows = (len(names) + cols - 1) // cols
+    sheet = Image.new("RGB", budget((cols * thumb_w, rows * (thumb_h + 26))), (18, 18, 18))
+    d = ImageDraw.Draw(sheet)
+    masks = {}
+    for i, name in enumerate(names):
+        g = grade(
+            small,
+            name,
+            finish=finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, subject_style=subject_style, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
+            strength=strength,
+            grain_scale=grain,
+            vignette=vignette,
+            hdf=hdf,
+            drc=drc,
+            clarity=clarity,
+        )
+        if name == next(iter(scores)):
+            tone_review(small, g, name)
+        y8 = np.asarray(g.convert("L"))
+        tone_score = (
+            100
+            - 70 * ((y8 < 5) | (y8 > 250)).mean()
+            - abs(y8.mean() - 90) * 0.25
+            - abs(y8.std() - 52) * 0.2
+        )
+        g = pad(g, box, 14 if ratio == 2 else 0).resize((thumb_w, thumb_h), Image.LANCZOS)
+        # Contrast-weighted centroid distance to thirds intersections.
+        active_w, active_h = (
+            max(1, round(n * scale))
+            for n, scale in zip(y8.shape[::-1], (thumb_w / box[0], thumb_h / box[1]))
+        )
+        intensity = np.asarray(
+            Image.fromarray(y8).resize((active_w, active_h)), dtype=float
+        )
+        weights = abs(intensity - intensity.mean()) + 0.01
+        cy, cx = [
+            (np.average(axis, weights=weights) + 0.5 - n / 2) / extent + 0.5
+            for axis, n, extent in zip(
+                np.indices(weights.shape), weights.shape, (thumb_h, thumb_w)
+            )
+        ]
+        comp = 100 * (
+            1
+            - min(
+                1,
+                2
+                * math.hypot(
+                    min(abs(cx - t) for t in (1 / 3, 2 / 3)),
+                    min(abs(cy - t) for t in (1 / 3, 2 / 3)),
+                ),
+            )
+        )
+        score = scores[name]
+        ranked.append((score, i))
+        if grid != "none":
+            g = Image.blend(g, composition_grid(g, grid), 0.45)
+        if ratio < 1 and grid != "none":
+            ImageDraw.Draw(g).rectangle(safe_rect(g.size), outline="#ffd36b", width=2)
+        x = (i % cols) * thumb_w
+        y = (i // cols) * (thumb_h + 26)
+        sheet.paste(g, (x, y + 26))
+        label = (LABELS.get(name, name) + " " + (ZH[name] if font else "")
+                 + f" fit {score:.1f} tone {tone_score:.0f} comp {comp:.0f}")
+        if rich and name not in MONO and name not in ("standard","selective"):
+            label = "R+ " + label
+        if finish and name not in ("standard", "hicontrast","selective"):
+            label = "F+ " + label
+        face = font
+        while face and face.size > 9 and d.textlength(label, font=face) > 338:
+            face = face.font_variant(size=face.size-1)
+        d.text((x+8, y+1), label, fill=(240, 240, 240), font=face)
+    if subject_mask is not None:
+        # Fill the last comparison slot with the ungraded source.
+        y = (rows-1)*(thumb_h+26)
+        reference = pad(small,box,14 if ratio==2 else 0)
+        sheet.paste(reference.resize((thumb_w,thumb_h),Image.LANCZOS),(thumb_w,y+26))
+        d.text((thumb_w+8,y+1),"Original",font=font,fill="white")
+    i = names.index(next(iter(scores)))
+    score = scores[names[i]]
+    d.text(
+        ((i % cols) * thumb_w + 352, (i // cols) * (thumb_h + 26) + 1),
+        "TOP 1",
+        font=font,
+        fill="gold",
+    )
+    print(f"recommended={names[i]} score={score:.2f} grid={grid}")
+    sheet.info["recipes"] = len(names)
+    return sheet

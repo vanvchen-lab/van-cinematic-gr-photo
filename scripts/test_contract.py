@@ -1,0 +1,47 @@
+"""Guard the public command, config, reference links and user instructions."""
+if not __debug__:
+    raise SystemExit("optimized Python disables assertions")
+
+import hashlib
+import re
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import cinematic_frame as frame
+import photo_config as config
+import vision
+
+root = Path(__file__).resolve().parents[1]
+rules = (root / "references/user-rules.md").read_text(encoding="utf-8")
+assert hashlib.sha256(rules.encode()).hexdigest() == "56678c6847893d435be93611aaee8ff8a793c2ce3c153699ec27c5798467208c"
+for path in [root / "SKILL.md", *(root / "references").glob("*.md")]:
+    for link in re.findall(r'\]\(([^ )]+\.md)\)', path.read_text(encoding="utf-8")):
+        if "://" not in link:
+            assert (path.parent / link).is_file(), (path, link)
+assert len(frame.RECIPES) == 36 and frame.PHOTO_RECIPES == (*frame.RECIPES, "selective")
+assert set(frame.preview_font()[1]) == set(frame.PHOTO_RECIPES)
+assert set(frame.FORMATS) == {"xpan", "univisium", "portrait195", "portrait20"}
+assert len(frame.BRANDS) == 14 and frame.BRANDS.keys() <= frame.RECIPES.keys()
+assert set(vision.FILES.values()) <= {row[0] for row in config.MODELS["download"]}
+assert frame.recipe_table() in (root / "references/scene-grading.md").read_text(encoding="utf-8")
+
+
+def options(*argv):
+    with patch.object(sys, "argv", ["frame", "in.jpg", "-o", "out.png", *argv]), patch("cli.publish") as send:
+        frame.main()
+        return send.call_args.args[0]
+
+
+for mode in ("frame", "preview"):
+    args = options("--mode", mode, "--format=xpan", "--width", "480")
+    assert args.studio and args.smart_crop and args.require_protection and args.auto_strength
+    assert args.recipe == "auto"
+assert not options("--classic").smart_crop
+assert not options("--fit", "pad").smart_crop
+assert not options("--focal-x", "0.4").smart_crop
+assert not options("--mode", "outpaint-canvas").smart_crop
+assert not options("--seam-meta", "merge.json").smart_crop
+assert options("--studio", "--recipe", "positive").require_protection
+assert options("--studio", "--recipe", "selective").subject_mask == Path("auto")
+print("contract PASS")

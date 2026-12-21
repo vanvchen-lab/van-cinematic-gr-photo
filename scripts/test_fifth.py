@@ -19,7 +19,7 @@ class Fifth(unittest.TestCase):
         import json
 
         run(self.src, self.canvas, "--mode", "outpaint-canvas")
-        x = json.loads(self.meta.read_text())["paste_x"]
+        x = json.loads(self.meta.read_text(encoding="utf-8"))["paste_x"]
         with Image.open(self.canvas) as canvas:
             background = Image.new("RGB", canvas.size, (148, 128, 128))
         background.paste((129, 128, 128), (x, 0, x+self.im.width, self.im.height))

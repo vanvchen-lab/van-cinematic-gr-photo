@@ -1,0 +1,42 @@
+{
+  "download": [
+    [
+      "selfie_multiclass_256x256.tflite",
+      "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite",
+      "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
+    ],
+    [
+      "blaze_face_short_range.tflite",
+      "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+      "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f"
+    ],
+    [
+      "hand_landmarker.task",
+      "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+    ],
+    [
+      "face_detection_yunet_2023mar.onnx",
+      "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+      "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+    ],
+    [
+      "YuNet.LICENSE",
+      "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/LICENSE",
+      "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958"
+    ]
+  ],
+  "detectors": {
+    "face": "blaze_face_short_range.tflite",
+    "hand": "hand_landmarker.task",
+    "yunet": "face_detection_yunet_2023mar.onnx"
+  },
+  "depth": [
+    "midas-v21-small.onnx",
+    "2d8c6cb8f415229daf1eb041024208e2608c9f98e17c81cc7c6ecb449c56fd58"
+  ],
+  "matte": [
+    "modnet.onnx",
+    "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9"
+  ]
+}

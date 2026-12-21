@@ -43,7 +43,7 @@ class Revision(unittest.TestCase):
 
     def create(self, *options):
         run(self.src, self.canvas, "--mode", "outpaint-canvas", "--overwrite", *options)
-        return json.loads(self.meta.read_text())
+        return json.loads(self.meta.read_text(encoding="utf-8"))
 
     def merge(self, *options, fail=False):
         return run(
@@ -132,7 +132,7 @@ class Revision(unittest.TestCase):
 
     def test06_round(self):
         self.create("--target-width", 180, "--left-frac", 0)
-        text = (self.d / "canvas_prompt.txt").read_text()
+        text = (self.d / "canvas_prompt.txt").read_text(encoding="utf-8")
         self.assertEqual(text.count("180x100"), 2)
         for term in (
             "left 0, right 21",
@@ -170,7 +170,7 @@ class Revision(unittest.TestCase):
                 )
             ],
         ):
-            self.meta.write_text(json.dumps(invalid))
+            self.meta.write_text(json.dumps(invalid), encoding="utf-8")
             self.merge(fail=True)
 
     def test08_isoluminant(self):
@@ -232,7 +232,7 @@ class Revision(unittest.TestCase):
                 ):
                     with safeguards.staged(files, overwrite) as first:
                         for f in files:
-                            (first.parent / f.name).write_text("{}")
+                            (first.parent / f.name).write_text("{}", encoding="utf-8")
                 for f in files:
                     self.assertEqual(f.exists(), overwrite)
                     if overwrite:
@@ -252,11 +252,11 @@ class Revision(unittest.TestCase):
         cache = {}
         g = c.grade(im, "positive", masks=cache, **opts)
         self.assertTrue(all(not a.flags.writeable for a in cache.values()))
-        with patch.object(c, "EFFECT_ROWS", im.height):
+        with patch("grading.EFFECT_ROWS", im.height):
             np.testing.assert_array_equal(g, c.grade(im, "positive", **opts))
 
     def test12_cases(self):
-        cases = json.loads((ROOT / "batch.json").read_text())
+        cases = json.loads((ROOT / "batch.json").read_text(encoding="utf-8"))
         self.assertEqual(cases["v2-merged.jpg"], ["univisium", 1706, 853])
         for fmt, w, h in cases.values():
             self.assertEqual(round(h * c.FORMATS[fmt]["ratio"]), w)
@@ -286,7 +286,7 @@ class Revision(unittest.TestCase):
             run(self.src, self.out, "--smart-crop", "--require-protection", fail=True)
 
     def test14_domain(self):
-        self.assertIn("全幅 sRGB", (ROOT.parent / "SKILL.md").read_text())
+        self.assertIn("全幅 sRGB", (ROOT.parent / "SKILL.md").read_text(encoding="utf-8"))
         self.assertEqual(len(c.RECIPES), 36)
         for recipe in c.RECIPES:
             self.assertTrue((ROOT.parent / f"luts/van-{recipe}.cube").exists())
@@ -297,16 +297,16 @@ class Revision(unittest.TestCase):
             DOC / "style-dna.md",
             DOC / "prompt-templates.md",
         ):
-            self.assertIn("双侧不可扩", doc.read_text())
+            self.assertIn("双侧不可扩", doc.read_text(encoding="utf-8"))
         self.assertEqual(
             [round((r * 1600 / 900 - 1) * 100, 1) for r in (2, 2.66)], [255.6, 372.9]
         )
 
     def test16_recipe_docs(self):
-        s = (DOC / "scene-grading.md").read_text()
+        s = (DOC / "scene-grading.md").read_text(encoding="utf-8")
         self.assertIn(c.recipe_table(), s)
         self.assertIn("历史对照", s)
-        self.assertNotIn("九配方", (DOC / "style-dna.md").read_text())
+        self.assertNotIn("九配方", (DOC / "style-dna.md").read_text(encoding="utf-8"))
 
     def test17_grain(self):
         with patch.object(ImageFilter, "GaussianBlur", side_effect=AssertionError):
@@ -347,7 +347,7 @@ class Revision(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("--mode", proc.stdout)
-        with patch.object(c, "SRGB", None):
+        with patch("colour_io.SRGB", None):
             self.assertIn("LittleCMS", run(self.src, self.out, fail=True))
         with patch.dict(os.environ, VAN_MODEL_DIR=str(self.d)):
             self.assertEqual(vision.models(), self.d)

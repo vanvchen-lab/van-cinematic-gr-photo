@@ -23,7 +23,7 @@ EXTRA = {
 def replay(root, out):
     import cv2
     cv2.setNumThreads(1)
-    labels = json.loads(Path(__file__).with_name("brand_cases.json").read_text())
+    labels = json.loads(Path(__file__).with_name("brand_cases.json").read_text(encoding="utf-8"))
     paths = sorted(root.glob("in-*.jpg"))
     missing = (labels.keys() | EXTRA.keys()) - {p.name for p in paths}
     if missing:
@@ -31,7 +31,7 @@ def replay(root, out):
     out.mkdir(parents=True,exist_ok=False)
     boards = {mode:Image.new("RGB",(960,108*((len(paths)+7)//8))) for mode in ("model","pixels")}
     misses = []
-    with (out/"measure.csv").open("w",newline="") as stream:
+    with (out/"measure.csv").open("w",encoding="utf-8",newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow("name mode scene recipe detector black0 black1 white0 white1 chroma0 chroma1".split())
         for i,p in enumerate(paths):
@@ -42,7 +42,7 @@ def replay(root, out):
                 y = np.asarray(im.convert("L"))
                 return (round((y<5).mean(),6),round((y>250).mean(),6),
                         round(np.ptp(np.asarray(im),axis=2).mean(),3))
-            cache = {}
+
             for mode,board in boards.items():
                 with contextlib.ExitStack() as stack:
                     if mode=="pixels":
@@ -58,9 +58,7 @@ def replay(root, out):
                 expected = labels.get(p.name,EXTRA.get(p.name))
                 if expected and scene not in expected:
                     misses.append((mode,p.name,scene,expected))
-                if key not in cache:
-                    cache[key] = c.grade(src,key,finish=True,rich=True,subject_mask=selection.get("mask"))
-                photo = cache[key]
+                photo = c.grade(src,key,finish=True,rich=True,subject_mask=selection.get("mask"))
                 writer.writerow([p.stem,mode,scene,key,det,*[v for pair in zip(stats(src),stats(photo)) for v in pair]])
                 stream.flush()
                 photo.save(out/f"{p.stem}-{mode}.png")

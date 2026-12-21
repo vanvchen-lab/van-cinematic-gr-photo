@@ -1,4 +1,4 @@
 interface:
   display_name: "van 电影画质 · 理光 GR"
   short_description: "37 款配方，支持人物保色与黑白背景，按场景自动选色，横幅黑边或无框真竖屏，支持四向扩图"
-  default_prompt: "Use $van-cinematic-gr-photo to review the full photo, preserve all people and accessories, then use --studio for the requested framing. Compare the recommended looks, respect explicit brand and selective colour choices, and extend the background when the subject cannot fit. Follow the single-photo preview and delivery rules."
+  default_prompt: "Use $van-cinematic-gr-photo to review the full photo, preserve all people and accessories, then explicitly use --studio even with editing flags for the requested framing. Compare the recommended looks, respect explicit brand and selective colour choices, and extend the background when the subject cannot fit. Follow the single-photo preview and delivery rules."

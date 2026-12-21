@@ -35,7 +35,7 @@ with TemporaryDirectory() as tmp:
     opts = ['--smart-crop','--subject-rect',90,5,200,175]
     assert 'pending_generation=1' in run(src,dest,*opts)
     import json
-    kit = json.loads((dest.parent/'output_outpaint_meta.json').read_text())
+    kit = json.loads((dest.parent/'output_outpaint_meta.json').read_text(encoding="utf-8"))
     bounds = (kit["paste_x"],kit["paste_y"],kit["paste_x"]+im.width,kit["paste_y"]+im.height)
     np.testing.assert_array_equal(Image.open(dest.parent/'output_outpaint.png').crop(bounds),im)
     assert Image.open(dest.parent/'output_outpaint_mask.png').crop(bounds).getextrema()==(0,0)
@@ -47,7 +47,10 @@ with TemporaryDirectory() as tmp:
         '--subject-rect',10,2,40,18,'--subject-rect',90,155,200,175)
     assert 'invalid --subject-rect' in run(src,dest,'--overwrite','--smart-crop',
         '--subject-rect',10,2,400,18,fail=True)
-    assert 'F+' not in run(src,dest,'--overwrite','--recipe','standard','--finish')
+    assert 'F+' not in run(src,dest,'--classic','--overwrite','--recipe','standard','--finish')
+    mask.paste(0,(0,0,320,180))
+    mask.paste(255,(90,60,230,120))
+    mask.save(matte)
     auto = run(src,dest,'--overwrite','--recipe','auto','--rich','--finish','--focus-mask',matte)
     recipe = auto.split('recipe=')[-1].split()[0]
     sheet = run(src,dest,'--overwrite','--mode','preview','--rich','--finish','--focus-mask',matte)
@@ -64,14 +67,14 @@ assert dark_fraction(True)<.01 and dark_fraction(False)>.03
 
 # A wide source needs extra height even when the requested format is landscape.
 from unittest.mock import patch
-with TemporaryDirectory() as tmp, patch("vision.detect",return_value={}), patch("matching.person_area",return_value=0):
+with TemporaryDirectory() as tmp, patch("vision.detect",return_value={k: __import__("vision").Detection("ok", []) for k in ("face","hand")}), patch("matching.person_area",return_value=0):
     folder=Path(tmp)
     src,dest,gen,merged=[folder/n for n in ("wide.png","result.jpg","generated.png","merged.png")]
     Image.new("RGB",(600,200),(70,100,125)).save(src)
     opts=["--smart-crop","--subject-rect",2,0,598,180,"--format","univisium"]
     assert "pending_generation=1" in run(src,dest,*opts)
     meta=folder/"result_outpaint_meta.json"
-    payload=json.loads(meta.read_text())
+    payload=json.loads(meta.read_text(encoding="utf-8"))
     assert payload["canvas"]==[600,300] and payload["top_px"]==0 and payload["bottom_px"]==100
     assert not dest.exists()
     assert "unsafe or existing" in run(src,dest,*opts,fail=True)

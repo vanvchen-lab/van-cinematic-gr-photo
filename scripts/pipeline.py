@@ -1,0 +1,292 @@
+import workflow
+import expansion
+import json
+import numpy as np
+import subject_colour
+import sys
+from PIL import Image
+from canvas import merge, outpaint
+from colour_io import SRGB_BYTES, working_rgb
+from framing import compose, composition_grid, letterbox, pad, safe_rect, straighten, strip_bars
+from grading import grade
+from pathlib import Path
+from photo_config import FORMATS, QUALITY
+from preview import preview_sheet, recommend
+from protection import StartExpansion, protected_crop
+from quality import tone_review
+from safeguards import budget, screen_ratio, staged, target, validate
+from seams import seam_guard
+
+
+def publish(args,p):
+    # Output guard: never overwrite the input; existing outputs need opt-in.
+    out_path = Path(args.output)
+    if args.mode in ("merge", "outpaint-canvas") and out_path.suffix.lower() != ".png":
+        out_path = out_path.with_suffix(".png")  # lossless: JPEG breaks zero-diff
+        args.output = str(out_path)
+    targets = [out_path]
+    if args.mode == "outpaint-canvas":
+        targets += [
+            out_path.with_name(out_path.stem + "_mask.png"),
+            out_path.with_name(out_path.stem + "_prompt.txt"),
+            out_path.with_name(out_path.stem + "_meta.json"),
+        ]
+    in_path = Path(args.input)
+    sources = [in_path] + ([args.generated, args.meta] if args.generated else [])
+    if args.preferences:
+        sources.append(args.preferences)
+    if args.previous_meta:
+        sources.append(args.previous_meta)
+    if args.seam_meta:
+        sources.append(args.seam_meta)
+    if args.subject_trimap:
+        sources.append(args.subject_trimap)
+    if args.focus_mask:
+        sources.append(args.focus_mask)
+    if args.depth_map and str(args.depth_map)!="auto":
+        sources.append(args.depth_map)
+    if args.subject_mask is not None and str(args.subject_mask)!="auto":
+        sources.append(args.subject_mask)
+    for t in targets:
+        if any(
+            t.resolve() == src.resolve() or (t.exists() and t.samefile(src))
+            for src in sources
+        ):
+            p.error(f"refusing to overwrite input: {t}")
+        if t.is_symlink() or (t.exists() and (not args.overwrite or not t.is_file())):
+            p.error(
+                f"unsafe or existing output: {t} (use --overwrite for regular files)"
+            )
+    try:
+        with staged(targets, args.overwrite) as dest:
+            message = render(args, p, dest)
+    except StartExpansion:
+        try:
+            args.task = workflow.task(args)
+        except (ValueError, OSError) as exc:
+            p.error(str(exc))
+        original = args.output
+        args.output = str(out_path.with_name(out_path.stem + "_outpaint.png"))
+        args.mode = "outpaint-canvas"
+        args.smart_crop = False
+        args.requested = original
+        return publish(args,p)
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        p.error(str(exc))
+    state = {"frame":"completed", "preview":"preview", "outpaint-canvas":"pending_generation"}.get(args.mode)
+    if args.mode=="merge":
+        state = message.rsplit("status=",1)[1]
+    if state=="pending_generation":
+        print(f"status=outpaint-canvas pending_generation=1 requested={getattr(args,'requested',args.output)}",file=sys.stderr)
+    workflow.event(state, path=str(out_path), files=list(map(str,targets)),
+                   recipe=args.recipe if args.mode=="frame" else None,
+                   seam_severity=getattr(args,"seam_severity",None),
+                   review=getattr(args,"review",False))
+    print(message)
+    return 0
+
+
+def render(args, p, dest):
+    require_seams = seam_guard(args)
+    with Image.open(args.input) as raw:
+        budget(raw.size)
+        exif = raw.getexif().get(274, 1)
+        im = working_rgb(raw, p)
+    hint = "landscape" if im.width >= im.height else "portrait"
+    if im.height > im.width:
+        # Advisory only. JPEG ringing at the inner edge must not hide side bars.
+        grey = np.asarray(im.convert("L"))
+        n = max(1, im.width // 25)
+        sides = (grey[:, :n], grey[:, -n:])
+        if (
+            all(np.percentile(side, 95) <= QUALITY["bar_threshold"] and side.std() < QUALITY["bar_std"] for side in sides)
+            and np.percentile(grey, 85) > QUALITY["scene_threshold"]
+        ):
+            hint = "possible-phone"
+    print(f"EXIF={exif} orientation={hint} size={im.size}", file=sys.stderr)
+    if hint != "landscape":
+        print(
+            "Check sideways content before cropping or rotating again.", file=sys.stderr
+        )
+    if args.strip_bars or args.photo_rect:
+        im = strip_bars(im, rect=args.photo_rect)
+    if args.straighten:
+        im, tilt = straighten(im, args.straighten)
+        print(f"straighten tilt={tilt:.2f}deg size={im.size}")
+    ratio = screen_ratio(args.screen_size, FORMATS[args.format]["ratio"])
+
+    if args.mode == "merge":
+        return merge(args, p, dest, im, ratio)
+    rect = None
+    subject_mask = None
+    if args.subject_mask is not None and args.mode in ("frame","preview"):
+        subject_mask = subject_colour.load_mask(im,args.subject_mask)
+        if args.gray_point or args.colour_point:
+            subject_mask=subject_colour.refine(im,subject_mask,args.gray_point,args.colour_point)
+        if args.subject_trimap:
+            subject_mask=subject_colour.constrain(subject_mask,args.subject_trimap)
+    if args.smart_crop:
+        rect = protected_crop(args, p, im, ratio, subject_mask)
+    if subject_mask is not None:
+        subject_mask,_ = compose(subject_mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+        subject_colour.validate_mask(subject_mask,subject_mask.size)
+    depth_map = None
+    if args.depth_map and str(args.depth_map)!="auto":
+        with Image.open(args.depth_map) as depth:
+            if depth.format!="PNG" or depth.mode!="L" or depth.size!=im.size:
+                p.error("expected corrected L PNG depth map")
+            depth_map,_ = compose(depth,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+    focus_mask = None
+    if args.focus_mask:
+        with Image.open(args.focus_mask) as mask:
+            if mask.format != "PNG" or mask.mode != "L" or mask.size != im.size:
+                p.error("expected L PNG matching corrected image before crop")
+            if str(args.depth_map)=="auto":
+                from optics import estimate
+                raw_depth = estimate(im,mask)
+                depth_map,_ = compose(raw_depth,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+                lock,_ = compose(mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+                depth_map.paste(128,(0,0,*depth_map.size),lock.point(lambda x:255 if x==255 else 0))
+            else:
+                focus_mask, _ = compose(mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+            if focus_mask is not None and focus_mask.getextrema() != (0,255):
+                p.error("focus mask must contain black background and white subject")
+    if args.mode == "preview":
+        if args.recipe == "selective" and subject_mask is None:
+            framed, _ = compose(im,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+            subject_mask = subject_colour.load_mask(framed,"auto")
+        print(
+            "Preview shows content only, without presentation rotation or matte.",
+            file=sys.stderr,
+        )
+        sheet = preview_sheet(
+            im,
+            ratio,
+            args.focal_y,
+            args.focal_x,
+            strength=args.strength, auto_strength=args.auto_strength,
+            grain=args.grain,
+            vignette=args.vignette,
+            hdf=args.hdf,
+            drc=args.drc,
+            clarity=args.clarity,
+            fit=args.fit,
+            width=args.width,
+            grid=args.grid or "thirds",
+            preferences=args.preferences, rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
+        )
+        sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
+        return f"saved={args.output} size={sheet.size} recipes={sheet.info['recipes']}"
+    if args.mode == "outpaint-canvas":
+        return outpaint(args, p, dest, im, ratio)
+    content, box = compose(
+        im, ratio, args.fit, args.width, args.focal_y, args.focal_x, rect
+    )
+    if args.seam_meta:
+        if args.seam_meta.stat().st_size > 65536:
+            p.error("oversized metadata")
+        try:
+            m = json.loads(args.seam_meta.read_text(encoding="utf-8"))
+        except RecursionError:
+            p.error("invalid nested metadata")
+        pw, ph = content.size
+        if (not isinstance(m, dict) or m.get("canvas") != list(im.size)
+                or m.get("ratio") != ratio or m.get("screen_size") != args.screen_size or args.fit != "crop"
+                or target(im.size, ratio) != im.size):
+            p.error("seam check requires matching full final canvas")
+        coords = [m.get(k) for k in ("paste_x", "paste_y", "right_px", "bottom_px")]
+        if m.get("version") == 2:
+            coords[3] = 0
+        if any(type(n) is not int or n < 0 for n in coords):
+            p.error("invalid seam coordinates")
+        x, y, right, bottom = coords
+        if x+right >= im.width or y+bottom >= im.height:
+            p.error("invalid original bounds")
+        # Bind the seam positions to the lossless restored centre, before grading.
+        original = im.crop((x, y, im.width-right, im.height-bottom))
+        validate(m, original, im, args.format, FORMATS)
+        del original
+        vertical = bool(y or bottom)
+        scale = ph/im.height if vertical else pw/im.width
+        start = round((y if vertical else x)*scale)
+        end = (ph if vertical else pw)-round((bottom if vertical else right)*scale)
+        if (start >= end or (start == 0 and (x or y))
+                or (end == (ph if vertical else pw) and (bottom or right))):
+            p.error("invalid seam span")
+    if args.recipe == "auto":
+        selection = {}
+        context=im if args.fit=="crop" and im.size!=content.size else None
+        if args.seam_meta:
+            for _,context,_,_ in expansion.chain(im,m,FORMATS):
+                pass
+        scores = recommend(content,context,
+                           selection,subject_mask,preferences=args.preferences,auto_strength=args.auto_strength,subject_style=args.subject_style,strength=args.strength,grain_scale=args.grain,
+                           vignette=args.vignette,rich=args.rich,finish=args.finish,legacy=args.legacy,
+                           original_gamut=args.original_gamut,hdf=args.hdf,drc=args.drc,
+                           clarity=args.clarity,depth_map=depth_map, focus_mask=focus_mask)
+        subject_mask = selection.get("mask",subject_mask)
+        args.recipe = next(iter(scores))
+        args.strength = selection.get("strength",args.strength)
+        args.grain = selection.get("grain_scale",args.grain)
+    if args.subject_original and args.recipe != "selective":
+        p.error("--subject-original requires a selected person, specify --subject-mask")
+    if args.recipe=="selective":
+        ignored_effects = sorted(args.explicit.intersection(
+            {"--auto-strength","--rich","--finish","--focus-mask","--depth-map","--strength","--grain","--vignette",
+             "--hdf","--drc","--clarity","--legacy","--original-gamut"}))
+        if ignored_effects:
+            print("WARNING selective ignores", *ignored_effects, file=sys.stderr)
+        if subject_mask is None:
+            subject_mask = subject_colour.load_mask(content,"auto")
+        print("selective: neutral background, grade effects bypassed. Use PNG for exact pixels.",file=sys.stderr)
+    if args.seam_meta and (focus_mask is not None or depth_map is not None):
+        require_seams(content, start, end-start, vertical)
+    graded = grade(
+        content,
+        args.recipe,
+        args.strength,
+        args.grain,
+        vignette=args.vignette,
+        hdf=args.hdf,
+        drc=args.drc,
+        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
+    )
+    args.review = tone_review(content, graded, args.recipe) or getattr(args,"review",False)
+    content = graded
+    del graded
+    pw, ph = content.size
+    if ratio < 1:
+        print(f"safe_ltrb={safe_rect(box)}")
+    if args.seam_meta:
+        print(f"graded_seam_axis={'y' if vertical else 'x'} span={(start,end)}")
+        reduced=scale<.60
+        if reduced:
+            require_seams(im,y if vertical else x,m["original"][int(vertical)],vertical)
+            if m.get("history"):
+                expansion.history(im,m,FORMATS,require_seams)
+        def check_scaled(image,begin,span,axis):
+            require_seams(image,begin,span,axis,native_verified=reduced)
+        check_scaled(content, start, end-start, vertical)
+        if m.get("history"):
+            expansion.history(im,m,FORMATS,check_scaled,graded=content)
+    content = pad(content, box, 14 if FORMATS[args.format]["matte"] else 0)
+    if args.grid and args.grid != "none":
+        content = composition_grid(content, args.grid)
+    bar_scale = (
+        args.bar_scale
+        if args.bar_scale is not None
+        else (1.0 if args.presentation == "phone" else 0.25)
+    )
+    out_im = letterbox(content, args.format, bar_scale)
+    l = (out_im.width - pw) // 2
+    t = (out_im.height - ph) // 2
+    r, b = out_im.width - pw - l, out_im.height - ph - t
+    if args.presentation == "phone":
+        l, t, r, b = b, l, t, r
+        out_im = out_im.rotate(-90, expand=True)  # landscape top -> portrait right
+    out_im.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
+    return (
+        f"saved={args.output} size={out_im.size} photo_ratio={pw/ph:.6f} canvas_ratio={box[0]/box[1]:.6f} "
+        f"margins_ltrb={(l,t,r,b)} photo_rect={(l,t,out_im.width-r,out_im.height-b)} "
+        f"format={args.format} recipe={args.recipe}"
+    )

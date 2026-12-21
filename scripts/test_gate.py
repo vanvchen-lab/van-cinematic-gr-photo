@@ -45,18 +45,18 @@ class Gate(unittest.TestCase):
             photo = Image.new("RGB",(266,100),"gray")
             photo.save(gen)
             opts = ("--recipe","standard","--seam-meta",meta)
-            data = json.loads(meta.read_text())
+            data = json.loads(meta.read_text(encoding="utf-8"))
             for invalid in (dict(version=99), dict(left_px=0), dict(format="wrong"),
                             dict(sha256="wrong"), dict(paste_y=1,original=[264,99])):
-                meta.write_text(json.dumps(dict(data,**invalid)))
+                meta.write_text(json.dumps(dict(data,**invalid)), encoding="utf-8")
                 run(gen,out,*opts,fail=True)
                 self.assertFalse(out.exists())
-            meta.write_text(json.dumps(data))
+            meta.write_text(json.dumps(data), encoding="utf-8")
             run(gen,out,*opts,"--width",80,fail=True)
             photo.putpixel((80,10),(123,124,125))
             photo.save(gen)
             run(gen,out,*opts,fail=True)
-            meta.write_text("["*1500+"]"*1500)
+            meta.write_text("["*1500+"]"*1500, encoding="utf-8")
             run(gen,out,*opts,fail=True)
 
     def test_publication(self):
@@ -65,7 +65,7 @@ class Gate(unittest.TestCase):
                 ("src.png","canvas.png","gen.png","out.png","canvas_meta.json")]
             Image.new("RGB",(100,100),"gray").save(src)
             run(src,canvas,"--mode","outpaint-canvas")
-            x = json.loads(meta.read_text())["paste_x"]
+            x = json.loads(meta.read_text(encoding="utf-8"))["paste_x"]
             photo = Image.new("RGB",(266,100),"gray")
             opts = ("--mode","merge","--meta",meta,"--generated",gen,"--overwrite")
             photo.paste("white",(x-1,0,x,12))

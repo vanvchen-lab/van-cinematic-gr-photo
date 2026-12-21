@@ -61,5 +61,26 @@ def develop(key, rgb, l, skin, tone, chroma):
         tone += .036*window*np.clip((.52-l)/.32,0,1)*(1-.65*skin)
     if key.startswith('sony'):
         delta -= chroma*((1-np.minimum(1,span/.13))*.48)[...,None]
+    # Family response is confined to spatial F+. Neutral greys remain neutral.
+    intense = np.clip((span-.50)/.38,0,1)
+    if key.startswith("canon_"):
+        # Ease orange casts in warm mixed light and soften the cheek shoulder.
+        cast = skin*window*np.clip((r-b-.16)/.25,0,1)
+        delta -= chroma*(.085*cast)[...,None]
+        tone += .014*cast*(1-2*l)
+    elif key.startswith("fuji_"):
+        # Keep yellow leaves separate from deep greens. Blue dye density
+        # rolls off in brilliant skies before the gamut boundary.
+        yellow = foliage*np.clip((r-b)/norm,0,1)
+        delta += (field*yellow)[...,None]*np.array([.021,.003,-.009],np.float32)
+        tone -= .014*field*sky*(1-intense)
+    elif key.startswith("gr_"):
+        shadow = field*np.clip((.5-l)*3,0,1)
+        delta += shadow[...,None]*np.array([-.010,.004,.009],np.float32)
+        tone += (.026 if key=="gr_snap" else .009)*field*(l-.42)
+    elif key.startswith("sony_"):
+        # Reduce deep chromatic noise and hold LED highlight colour.
+        delta -= chroma*(.14*np.clip((.22-l)*5,0,1)+.06*intense)[...,None]
+        tone += .012*field*(1-l)
     delta -= (delta@LUMA)[...,None]
     return np.clip(tone,0,1),chroma+delta
