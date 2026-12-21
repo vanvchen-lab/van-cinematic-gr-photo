@@ -156,7 +156,7 @@ def choose(im, ratio, boxes, focal=None):
         return (0, 0, w, h)
     axis = 0 if w > h * ratio else 1
     length = im.size[axis]
-    span = int(h * ratio) if axis == 0 else max(1, int(w / ratio))
+    span = max(1, int(h * ratio)) if axis == 0 else max(1, int(w / ratio))
     travel = length - span
     low = max([0] + [b[axis + 2] - span for b in boxes])
     high = min([travel] + [b[axis] for b in boxes])

@@ -153,8 +153,8 @@ def round_two(d):
     doc = (
         Path(c.__file__).resolve().parents[1] / "references/scene-grading.md"
     ).read_text()
-    assert c.recipe_table() in doc and len(c.RECIPES) == 14
-    print("R8 generated table matches 14 recipes")
+    assert c.recipe_table() in doc and len(c.RECIPES) == 21
+    print("R8 generated table matches 21 recipes")
     with patch.dict(c.os.environ, VAN_CJK_FONT="/missing.ttf"):
         log = run(src, out, "--overwrite", "--mode", "preview")
         assert "WARNING font" in log and all(name + "=" in log for name in c.RECIPES)
@@ -177,13 +177,13 @@ def round_two(d):
         run(src, out, *opts, "--mode", "preview")
         sheet = Image.open(out)
         assert sheet.info["icc_profile"] == c.SRGB_BYTES
-        row = sheet.height // 7
+        row = sheet.height // ((len(c.RECIPES)+1)//2)
         for i, name in enumerate(c.RECIPES):
             run(src, one, *opts, "--recipe", name, "--bar-scale", 0)
             ref = Image.open(one).resize((440, row - 26), Image.LANCZOS)
             x, y = i % 2 * 440, i // 2 * row
             assert np.array_equal(ref, sheet.crop((x, y + 26, x + 440, y + row))), name
-        print("R10", fit, width, "14/14 pixel exact")
+        print("R10", fit, width, "21/21 pixel exact")
 
 
 def suite(d):
@@ -362,7 +362,7 @@ def suite(d):
         assert a.getpixel((0, 0)) == c.grade(
             im.crop((0, 0, 1, 1)), name, spatial=False
         ).getpixel((0, 0))
-    print("10 14 isolated pixels vs scene PASS")
+    print("10 21 isolated pixels vs scene PASS")
     wide = d / "wide.png"
     Image.new("RGB", (2660, 1000), "white").save(wide)
     for mode, size in [("landscape", (2660, 1124)), ("phone", (1498, 2660))]:
@@ -397,7 +397,7 @@ def suite(d):
     grid = np.asarray(Image.open(d / "sheet.png"))
     assert "grid=thirds" in log
     index = list(c.RECIPES).index(log.split("recommended=")[1].split()[0])
-    row = grid.shape[0] // 7
+    row = grid.shape[0] // ((len(c.RECIPES)+1)//2)
 
     def marked(i):
         y = i // 2 * row
@@ -405,7 +405,7 @@ def suite(d):
         region = grid[y : y + 26, x : x + 90]
         return bool(((region[..., 0] > 220) & (region[..., 2] < 50)).any())
 
-    assert [i for i in range(14) if marked(i)] == [index]
+    assert [i for i in range(len(c.RECIPES)) if marked(i)] == [index]
     run(src, d / "plain.png", "--mode", "preview", "--grid", "none")
     assert np.any(
         grid[26:191, 146] != np.asarray(Image.open(d / "plain.png"))[26:191, 146]

@@ -34,6 +34,25 @@ def digest(im):
     return sha.hexdigest()
 
 
+def target(size, ratio):
+    w, h = size
+    if ratio < 1 and (w == round(h*ratio) or h == round(w/ratio)):
+        return size
+    if ratio < 1 and w > h*ratio:
+        return w, round(w/ratio)
+    return round(h*ratio), h
+
+
+def screen_ratio(screen, ratio):
+    if screen is None:
+        return ratio
+    if (ratio >= 1 or not isinstance(screen, list) or len(screen) != 2
+            or any(type(n) is not int for n in screen)
+            or not 0 < screen[0] < screen[1] <= 32768):
+        raise ValueError("expected portrait --screen-size WxH")
+    return screen[0]/screen[1]
+
+
 def validate(meta, im, generated, fmt, formats):
     if not isinstance(meta, dict) or meta.get("format") not in tuple(formats):
         raise ValueError("invalid or legacy metadata; rebuild canvas")
@@ -41,7 +60,15 @@ def validate(meta, im, generated, fmt, formats):
     if fmt and name != fmt:
         raise ValueError("format conflicts with metadata")
     ratio = formats[name]["ratio"]
-    width = round(im.height * ratio)
+    ratio = screen_ratio(meta.get("screen_size"), ratio)
+    width, height = target(im.size, ratio)
+    portrait = ratio < 1
+    if portrait:
+        for key in ("top_px", "bottom_px", "final_height"):
+            if type(meta.get(key)) is not int or meta[key] < 0:
+                raise ValueError("invalid metadata field " + key)
+        if meta["final_height"] != height:
+            raise ValueError("invalid final height")
     for key in ("version", "paste_x", "paste_y", "left_px", "right_px", "final_width"):
         if type(meta.get(key)) is not int or meta[key] < 0:
             raise ValueError("invalid metadata field " + key)
@@ -50,40 +77,46 @@ def validate(meta, im, generated, fmt, formats):
             type(i) is not int for i in meta[key]
         ):
             raise ValueError("invalid dimensions " + key)
-    x = meta["paste_x"]
+    x, y = meta["paste_x"], meta["paste_y"]
     if (
-        meta["version"] != 2
+        meta["version"] != (3 if portrait else 2)
         or meta.get("ratio") != ratio
         or meta["final_width"] != width
-        or not im.width < generated.width <= width
-        or im.height != generated.height
+        or generated.size == im.size
+        or not im.width <= generated.width <= width
+        or not im.height <= generated.height <= height
         or x != meta["left_px"]
-        or meta["paste_y"]
+        or y != (meta["top_px"] if portrait else 0)
         or x + im.width + meta["right_px"] != generated.width
+        or y + im.height + (meta["bottom_px"] if portrait else 0) != generated.height
         or meta.get("sha256") != digest(im)
     ):
         raise ValueError("source or alignment mismatch")
     blank = Image.new("RGB", generated.size)
-    blank.paste(im, (x, 0))
+    blank.paste(im, (x, y))
     if digest(blank) != meta.get("canvas_sha256"):
         raise ValueError("canvas digest mismatch")
     del blank
     if digest(generated) == meta["canvas_sha256"]:
         raise ValueError("unchanged canvas; generate masked areas first")
-    for side, a, b in (("left", 0, x), ("right", x + im.width, generated.width)):
-        if a == b:
+    W, H = generated.size
+    for side, l, t, r, b in (
+        ("left", 0, 0, x, H), ("right", x+im.width, 0, W, H),
+        ("top", 0, 0, W, y), ("bottom", 0, y+im.height, W, H)
+    ):
+        if l == r or t == b:
             continue
         dark = 0
-        for y in range(0, im.height, 128):
-            tile = generated.crop((a, y, b, min(y + 128, im.height)))
+        for row in range(t, b, 128):
+            tile = generated.crop((l, row, r, min(row+128, b)))
             dark += np.count_nonzero(np.asarray(tile).max(2) <= 2)
-        fraction = dark / ((b - a) * im.height)
+        fraction = dark / ((r-l)*(b-t))
         print(
             "WARNING manual review" if fraction >= 0.5 else "checked",
             side,
             f"near_black={fraction:.2%}",
         )
-    print(f"format={name} final_width={width} intermediate={generated.width < width}")
+    print(f"format={name} final_width={width} intermediate={generated.size != (width,height)} final_height={height}")
     return x
 
 
@@ -93,7 +126,7 @@ def prompt(meta):
     ).read_text()
     text = template.split("## 一、")[1].split("## 三、")[0].split("\n", 1)[1]
     w, h = meta["canvas"]
-    return text.format(width=w, height=h, **meta)
+    return text.format(width=w, height=h, **({"top_px": 0, "bottom_px": 0} | meta))
 
 
 @contextmanager

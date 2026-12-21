@@ -18,7 +18,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-negative.cube": {
@@ -37,7 +38,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-bleach.cube": {
@@ -56,7 +58,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-golden.cube": {
@@ -75,7 +78,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-bluehour.cube": {
@@ -94,7 +98,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-neon.cube": {
@@ -113,7 +118,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-portrait.cube": {
@@ -132,7 +138,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-alpine.cube": {
@@ -151,7 +158,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-window.cube": {
@@ -170,7 +178,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-mono.cube": {
@@ -189,7 +198,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-hardmono.cube": {
@@ -208,7 +218,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-cross.cube": {
@@ -227,7 +238,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-retro.cube": {
@@ -246,7 +258,8 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
       ]
     },
     "van-flash.cube": {
@@ -265,15 +278,156 @@
         "vignette",
         "HDF",
         "DRC",
-        "clarity"
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-standard.cube": {
+      "recipe": "standard",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-vivid.cube": {
+      "recipe": "vivid",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-softmono.cube": {
+      "recipe": "softmono",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-hicontrast.cube": {
+      "recipe": "hicontrast",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-hdrtone.cube": {
+      "recipe": "hdrtone",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-cinema_yellow.cube": {
+      "recipe": "cinema_yellow",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-cinema_green.cube": {
+      "recipe": "cinema_green",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
       ]
     }
   },
-  "generation": ".generation-y8n5bkt5",
+  "generation": ".generation-fyhdjw3g",
   "files": {
-    "van-positive.cube": "ed74c843c1ae9d12cce83a57385f34171fd49fee86009f871fe0ffa5d0a355c6",
-    "van-negative.cube": "4f00d7b687e92bf24a7892b24367379eb10051094cc6aa55421ed677fae78a9d",
-    "van-bleach.cube": "a89db4ddcd5aa5260a0e30eab0f8f2faa9adac07d3eca6ab822a16fcac0e9c1f",
+    "van-positive.cube": "842dbbf8a1ee47c9e7e82e51579a4318bfd323711f375e77ddb5bcccc21b2ac4",
+    "van-negative.cube": "b069352e6d1b86a653c03630a62ff8fddb02cd03585e97de2ebd4f9762cdb7bd",
+    "van-bleach.cube": "6b2b1189638dbd5b4df8e13272b973810487cdd21d21f98ec9ab91256ae5764e",
     "van-golden.cube": "971e0f1abd8218c363a4f430160071d6e2382c9db9aa6ecb8983adb9bef49164",
     "van-bluehour.cube": "e7f81b8fa31ccb13ab2a8b2a1361a910b46945a018181729307791d12b6a57ce",
     "van-neon.cube": "1316e77acea302cce4f9770e92c74b23b1f37aeaf391862c5f9b8895b0ed5816",
@@ -284,6 +438,13 @@
     "van-hardmono.cube": "2358d2308d21c1d31ec9ff8843b17ebcff65c82d4ffdf9ac8e50c4166117a998",
     "van-cross.cube": "9b89968da2875bf7e0fc26e294e41d02dcc3f5ae33781a010c96d417ccc9cfe1",
     "van-retro.cube": "7e615e3f05e2944bf0b2b59f096140d0cf7027e32758d9a8b845b69b46dd5bc3",
-    "van-flash.cube": "68f74a6661b4bba7b10eb26b5fd68a6df190f9fd270fa4edc74e04f9f0fc01c8"
+    "van-flash.cube": "68f74a6661b4bba7b10eb26b5fd68a6df190f9fd270fa4edc74e04f9f0fc01c8",
+    "van-standard.cube": "4afa6d471cc594e47525448588e122748b83e96129c70e6c330a70331dee0fdb",
+    "van-vivid.cube": "bc945f09288ac06ee43fdfcd6b8a80cbe9352b5ce51eee742d1ac911343ea7c7",
+    "van-softmono.cube": "f962ddc23abf613a974d03d12434ae5c5680c915a84c912143bf4acd873323ce",
+    "van-hicontrast.cube": "3d40631e512e44a4b13e3ac913577c42a64ce6df5783bbb121105f0f82f9dbe4",
+    "van-hdrtone.cube": "2212baa65dd1ffd4f06ddddb9d1dded9e224d26ec049d31e1d44be9eeb4d152c",
+    "van-cinema_yellow.cube": "a85fbdbc1404696aff0cf2b819c47540c057d38bd9558ea0c4c2a19d4590fafc",
+    "van-cinema_green.cube": "3be830a1d986349c0de831eacbb9d03e5beefee3d074cb21db31595c85f04eef"
   }
 }

@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
-from safeguards import budget, digest, prompt, staged, validate
+from safeguards import budget, digest, prompt, staged, validate, target, screen_ratio
 
 try:
     from PIL import ImageCms
@@ -29,6 +29,8 @@ except ImportError:
 MAX_BAR_SCALE = 32768
 FORMATS = {
     # content_ratio, bar fraction of canvas height (landscape view), matte
+    "portrait195": dict(ratio=6/13, bar=0, matte=False),
+    "portrait20": dict(ratio=9/20, bar=0, matte=False),
     "xpan": dict(ratio=2.66, bar=0.166, matte=False),
     "univisium": dict(ratio=2.0, bar=0.055, matte=True),
 }
@@ -184,9 +186,36 @@ RECIPES = {
 }
 
 
+MONO = ("mono", "hardmono", "softmono", "hicontrast")
+LABELS = {
+    "standard": "Standard", "vivid": "Vivid", "softmono": "Soft Monotone",
+    "hicontrast": "Hi-Contrast B&W", "hdrtone": "HDR Tone",
+    "cinema_yellow": "Cinema (Yellow)", "cinema_green": "Cinema (Green)",
+}
+RECIPES.update(
+    standard=dict(ev=0, sat=1, s=0, teal=0, warm=0, grain=0),
+    vivid=dict(ev=-.12, sat=1.28, s=.53, teal=.12, warm=.18, grain=0),
+    softmono=dict(ev=0, sat=0, s=.08, teal=0, warm=0, grain=0),
+    hicontrast=dict(ev=-.15, sat=0, s=1, teal=0, warm=0, grain=.52),
+    hdrtone=dict(ev=0, sat=1.04, s=.18, teal=0, warm=0, grain=0),
+    cinema_yellow=dict(ev=-.36, sat=.92, s=.46, teal=.21, warm=.53,
+                       grain=.22, wb_a=.043, wb_m=-.016),
+    cinema_green=dict(ev=-.42, sat=.87, s=.5, teal=.48, warm=.08,
+                      grain=.22, wb_a=-.022, wb_m=-.037),
+)
+
 for _name, _recipe in RECIPES.items():
     _recipe["cluster"] = .30 if _name == "portrait" else .36
-    _recipe["tail"] = 0 if _name in ("mono", "hardmono") else .10
+    _recipe["tail"] = 0 if _name in MONO else .10
+
+
+LEGACY = {k: RECIPES[k].copy() for k in ("positive", "negative", "bleach")}
+RECIPES["positive"].update(lo=.14, hi=-.10, hue=-.035, wb_a=.012, wb_m=.004,
+                           teal=.65, warm=.65)
+RECIPES["negative"].update(lo=-.09, hi=-.06, hue=.026, wb_a=.009, wb_m=.003,
+                           warm=.67, mid=.32)
+RECIPES["bleach"].update(lo=.05, hi=.13, hue=-.018, wb_a=-.006, wb_m=.002,
+                         s=.78, teal=.22, warm=.28, halation=.28)
 
 
 def grain_field(width, start, stop, seed, cluster):
@@ -300,7 +329,7 @@ def working_rgb(raw, parser):
 
 
 def recipe_table():
-    keys = "ev sat s teal warm grain mid halation tk".split()
+    keys = "ev sat s teal warm grain mid halation tk lo hi hue wb_a wb_m".split()
     rows = [["recipe", *keys], ["---"] * (1 + len(keys))]
     for name, params in RECIPES.items():
         rows.append([name, *(f"{params.get(k, 0):.2f}" for k in keys)])
@@ -351,7 +380,9 @@ def edge_samples(ref, left, right, step):
     return (rows, cols), rx, ry
 
 
-def check_alignment(ref, patch, parser):
+def check_alignment(ref, patch, parser, vertical=False):
+    if vertical:
+        ref, patch = ref.T, patch.T
     if np.array_equal(ref, patch):
         print("alignment_mae=0.000 identical channel")
         if np.ptp(ref) < 12:
@@ -376,6 +407,8 @@ def check_alignment(ref, patch, parser):
     if w > 32:
         regions.extend([("left-inner", 0, 8), ("right-inner", w - 8, w)])
     for label, lo, hi in regions:
+        if vertical:
+            label = label.replace("left", "top").replace("right", "bottom")
         ry, rx = min(16, h // 5), min(16, w // 5)
         left, right = max(lo, 1), min(hi, w - 1)
         top = 1
@@ -438,6 +471,8 @@ def check_alignment(ref, patch, parser):
             dx = 0
         if score(0, dx) == value:
             dy = 0
+        if vertical:
+            dy, dx = dx, dy
         if value + 1 < baseline * 0.7:
             parser.error(
                 f"shifted {label} dy={dy} dx={dx} edge_mae={baseline:.2f}->{value:.2f}"
@@ -472,7 +507,7 @@ def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
         return im
     cur = w / h
     if cur > ratio:
-        nw = int(h * ratio)
+        nw = max(1, int(h * ratio))
         x = focus_offset(w - nw, focal_x)
         print(f"manual_crop={(x, 0, x + nw, h)}", file=sys.stderr)
         return im.crop((x, 0, x + nw, h))
@@ -496,9 +531,9 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
-    masks=None,
+    masks=None, legacy=False,
 ):
-    r = RECIPES[recipe]
+    r = LEGACY.get(recipe, RECIPES[recipe]) if legacy else RECIPES[recipe]
     w, h = im.size
     src = np.asarray(im)
     cache = {} if masks is None else masks
@@ -517,7 +552,10 @@ def grade(
                 ImageFilter.GaussianBlur(radius)
             )
 
-        if recipe not in ("mono", "hardmono"):
+        if recipe == "hdrtone":
+            local = shared("local", lambda: im.convert("L").filter(
+                ImageFilter.GaussianBlur(max(3, min(w, h)/45))))
+        if recipe not in MONO and recipe not in LABELS:
             halo = shared("halo", lambda: blur(180, max(2, w / 180)))
             tail = shared("tail", lambda: blur(205, max(9, w / 36)))
             halation = shared("halation", lambda: blur(205, max(3, w / 110)))
@@ -577,7 +615,7 @@ def grade(
         tone = np.clip(tone + r.get("tk", 0) * (1 - np.abs(l - 0.5) * 2), 0, 1)
         sat = r["sat"] + 0.35 * accent + 0.32 * cool - 0.46 * olive
         sat += (1 - sat) * skin * 0.88
-        if recipe in ("mono", "hardmono"):
+        if recipe in MONO:
             sat = sat * 0
         shadow = (
             unit((0.63 - l) / 0.42) * unit(l / 0.16) * r["teal"] * (1 - 0.92 * skin)
@@ -615,14 +653,14 @@ def grade(
                 * unit((green - np.maximum(red, blue)) * 9)
                 * unit(((a.max(2) - a.min(2)) - 0.06) * 7)
             )
-            tone *= 1 - 0.09 * neg_red
-            sat -= 0.22 * neg_red + 0.05 * neg_green
+            tone *= 1 - (0.09 if legacy else .045) * neg_red
+            sat -= (0.22 if legacy else .11) * neg_red + 0.05 * neg_green
         elif recipe == "neon":
             sat += 0.65 * (1 - sat) * unit((a.max(2) - 0.72) / 0.26)
         elif recipe == "portrait":
             tone += 0.34 * skin * (l - tone)
         # Neutral black fabric and lettering have little headroom for teal.
-        if recipe != "bleach":
+        if recipe != "bleach" or not legacy:
             detail = unit((0.23 - l) / 0.17)
             shadow *= 1 - 0.72 * detail
             tone += 0.42 * detail * np.maximum(l - tone, 0)
@@ -666,6 +704,22 @@ def grade(
             shadow *= (1 - warm) * (1 - 0.78 * road) * (1 - sky)
             gold *= 1 - sky
             tone *= 1 - 0.13 * sky
+        if "lo" in r:
+            # Separate contrast pivots at quarter and three-quarter grey.
+            u = np.where(l < .5, l, l - .5)
+            zone = np.where(l < .5, r["lo"], r["hi"])
+            tone = unit(tone + zone * (u - .25) * (16*u*(.5-u)) * (1-.8*skin))
+        if recipe in LABELS and recipe not in MONO:
+            sat = r["sat"] + (1-r["sat"]) * skin * .85
+        if recipe == "softmono":
+            tone = .06 + .88*l
+        elif recipe == "hicontrast":
+            tone = unit((l - .5)*1.68 + .48)
+        elif recipe == "hdrtone":
+            tone = l + .75*l*(1-l)*(.5-l)
+            if spatial:
+                detail = (light[rows].astype(np.float32)-local[rows])/255
+                tone = unit(tone + .085*np.tanh(detail*9)*(1-.75*skin))
         chroma = (a - l[..., None]) * sat[..., None]
 
         def tint(mask, rgb):
@@ -677,7 +731,7 @@ def grade(
         mid_mask = (
             unit(1 - np.abs(l - 0.48) / 0.34) * (1 - 0.8 * skin) * (1 - 0.7 * cool)
         )
-        if recipe not in ("mono", "hardmono"):
+        if recipe not in MONO:
             chroma += tint(mid_mask * r.get("mid", 0), (0.052, 0.016, -0.046))
         if recipe == "negative":
             # Greens go blue-leaning instead of olive; reds shift vermilion.
@@ -703,7 +757,7 @@ def grade(
             # Retro: faded warm wash, lifted milky shadows.
             chroma += tint(unit((0.75 - l) / 0.6), (0.045, 0.02, -0.04))
             chroma += tint(olive, (0.06, -0.01, -0.045))
-        elif recipe in ("mono", "hardmono"):
+        elif recipe in MONO or recipe in LABELS:
             pass  # true monochrome: no colour tints at all
         elif recipe == "flash":
             # Direct flash: foreground pops, edges fall to black (vignette
@@ -713,6 +767,15 @@ def grade(
             chroma += tint(olive, (0.075, -0.012, -0.054))
         if spatial and dusk:
             chroma += tint(sky, (-0.16, -0.014, 0.145))
+        if "wb_a" in r:
+            # Approximate hue rotation around the grey axis, then two WB axes.
+            if "hue" in r:
+                turn = np.stack((blue-green, red-blue, green-red), axis=-1)
+                chroma += turn * (r["hue"]*(1-skin))[..., None]
+            amber, magenta = r["wb_a"], r["wb_m"]
+            chroma += tint(4*l*(1-l)*(1-.8*skin), (amber, -magenta, -amber))
+        if recipe == "standard":
+            tone, chroma = l, a-l[..., None]
         # Scale all channels together at gamut boundaries to preserve hue.
         scale = np.minimum(
             1,
@@ -722,7 +785,7 @@ def grade(
             ),
         )
         color = tone[..., None] + chroma * scale[..., None]
-        if spatial and recipe not in ("mono", "hardmono"):
+        if spatial and recipe not in MONO and recipe not in LABELS:
             color += tint(halo[rows] / np.float32(75), (0.095, 0.069, 0.044)) * (
                 1 - color
             )
@@ -732,7 +795,9 @@ def grade(
             ) * (1 - color)
         edge = ((x2 + y2[rows, None]) * 0.5) ** 2
         protection = np.maximum(skin, unit((0.32 - l) / 0.24))
-        if spatial:
+        if recipe == "standard":
+            color = a
+        if spatial and recipe != "standard":
             color *= (
                 1
                 - (0.42 if recipe == "flash" else 0.21)
@@ -741,7 +806,7 @@ def grade(
                 * (1 - 0.75 * protection)
             )[..., None]
         base = (
-            np.repeat(l[..., None], 3, axis=2) if recipe in ("mono", "hardmono") else a
+            np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
         )
         color = base + strength * (color - base)
         result[rows] = np.rint(unit(color) * 255).astype(np.uint8)
@@ -811,7 +876,7 @@ def grade(
                 * (0.30 + 2.1 * lum * (1 - lum) + 0.55 * (1 - lum) ** 2)
             )
             arr += (grain_field(w, start, start+len(arr), seed, r["cluster"]) * amp)[..., None]
-            if recipe not in ("mono", "hardmono"):
+            if recipe not in MONO:
                 arr += (
                     rng.standard_normal(arr.shape).astype(np.float32)
                     * (amp * 0.14)[..., None]
@@ -874,7 +939,10 @@ def preview_font():
         "portrait": "人像",
         "alpine": "高山晴日",
         "window": "窗框式",
-        "mono": "柔和黑白",
+        "mono": "单色",
+        "standard": "标准", "vivid": "鲜艳", "softmono": "柔和单色",
+        "hicontrast": "高反差黑白", "hdrtone": "高动态影调",
+        "cinema_yellow": "电影黄", "cinema_green": "电影绿",
         "hardmono": "硬黑白",
         "cross": "正负逆冲",
         "retro": "复古",
@@ -911,6 +979,11 @@ def preview_font():
     return font, ZH
 
 
+def safe_rect(size):
+    w, h = size
+    return round(.05*w), round(.10*h), w-round(.05*w), h-round(.08*h)
+
+
 def preview_sheet(
     im,
     ratio,
@@ -925,7 +998,7 @@ def preview_sheet(
     fit="crop",
     width=0,
     grid="thirds",
-    rect=None,
+    rect=None, legacy=False,
 ):
     from PIL import ImageDraw
 
@@ -935,16 +1008,16 @@ def preview_sheet(
     thumb_h = round(thumb_w * box[1] / box[0])
     ranked = []
     names = list(RECIPES)
-    cols = 2
-    rows = (len(names) + 1) // 2
-    sheet = Image.new("RGB", (cols * thumb_w, rows * (thumb_h + 26)), (18, 18, 18))
+    cols = 7 if ratio < 1 else 2
+    rows = (len(names) + cols - 1) // cols
+    sheet = Image.new("RGB", budget((cols * thumb_w, rows * (thumb_h + 26))), (18, 18, 18))
     d = ImageDraw.Draw(sheet)
     masks = {}
     for i, name in enumerate(names):
         g = grade(
             small,
             name,
-            masks=masks,
+            masks=masks, legacy=legacy,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -989,17 +1062,17 @@ def preview_sheet(
         ranked.append((score, i))
         if grid != "none":
             g = Image.blend(g, composition_grid(g, grid), 0.45)
+        if ratio < 1 and grid != "none":
+            ImageDraw.Draw(g).rectangle(safe_rect(g.size), outline="#ffd36b", width=2)
         x = (i % cols) * thumb_w
         y = (i // cols) * (thumb_h + 26)
         sheet.paste(g, (x, y + 26))
-        d.text(
-            (x + 8, y + 1),
-            f"{name} "
-            + (ZH[name] if font else "")
-            + f"  tone {score:.1f}  comp {comp:.0f}",
-            fill=(240, 240, 240),
-            font=font,
-        )
+        label = (LABELS.get(name, name) + " " + (ZH[name] if font else "")
+                 + f"  tone {score:.1f}  comp {comp:.0f}")
+        face = font
+        while face and face.size > 9 and d.textlength(label, font=face) > 338:
+            face = face.font_variant(size=face.size-1)
+        d.text((x+8, y+1), label, fill=(240, 240, 240), font=face)
     score, i = max(ranked, key=lambda pair: pair[0])
     d.text(
         ((i % cols) * thumb_w + 352, (i // cols) * (thumb_h + 26) + 1),
@@ -1078,14 +1151,14 @@ def pad(photo, box, shade=0):
     return canvas
 
 
-def verify(path, im, x):
+def verify(path, im, x, top=0):
     count = maximum = 0
     with Image.open(path) as saved:
         if saved.mode != "RGB" or "transparency" in saved.info:
             raise ValueError("expected opaque RGB without tRNS")
         for y in range(0, im.height, 128):
             end = min(y + 128, im.height)
-            patch = saved.crop((x, y, x + im.width, end))
+            patch = saved.crop((x, top+y, x + im.width, top+end))
             ref = im.crop((0, y, im.width, end))
             diff = abs(np.asarray(patch, np.int16) - np.asarray(ref))
             count += np.any(diff, axis=2).sum()
@@ -1126,8 +1199,14 @@ def wide_bands(canvas, k, space):
             yield gap, start, stop
 
 
-def seams(canvas, x, w):
+def seams(canvas, x, w, vertical=False):
+    if vertical:
+        canvas = canvas.transpose(Image.Transpose.TRANSPOSE)
+    axis = "x" if vertical else "y"
+    spans = "cols" if vertical else "rows"
     for side, k, space in (("left", x, x), ("right", x + w, canvas.width - x - w)):
+        if vertical:
+            side = "top" if side == "left" else "bottom"
         n = min(16, w, space)
         if not n:
             continue
@@ -1140,13 +1219,13 @@ def seams(canvas, x, w):
             total, gaps = result
             status = "WARNING" if gaps else ("OK" if total else "NO_EVIDENCE")
             print(
-                f"{status} lines={side} segments={total} unmatched_y={gaps}",
+                f"{status} lines={side} segments={total} unmatched_{axis}={gaps}",
                 file=sys.stderr,
             )
         warn = result is not None and bool(gaps)
         for gap, lo, hi in wide_bands(canvas, k, min(w, space)):
             warn = True
-            print(f"WARNING wide_band={side} gap={gap} rows=[{lo},{hi}) manual review", file=sys.stderr)
+            print(f"WARNING wide_band={side} gap={gap} {spans}=[{lo},{hi}) manual review", file=sys.stderr)
         a, b = np.split(
             np.asarray(canvas.crop((k - n, 0, k + n, canvas.height)), dtype=float),
             2,
@@ -1161,7 +1240,7 @@ def seams(canvas, x, w):
             for lo, hi in bounds.reshape(-1, 2):
                 warn = True
                 print(
-                    f"WARNING local_band={side} rows=[{lo},{hi + 15}) manual review",
+                    f"WARNING local_band={side} {spans}=[{lo},{hi + 15}) manual review",
                     file=sys.stderr,
                 )
 
@@ -1172,7 +1251,7 @@ def seams(canvas, x, w):
         run = seam_run(a, b)
         warn = warn or colour > 24 or detail > 12 or run >= 8
         print(
-            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f} stripe_rows={run}",
+            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f} stripe_{spans}={run}",
             file=sys.stderr,
         )
 
@@ -1184,7 +1263,7 @@ def main():
         epilog=(
             "frame: recipe, presentation, XPan bar-scale. frame/preview: width, fit, "
             "crop focal or smart-crop, grid and grade controls. outpaint-canvas: "
-            "target-width, left-frac. merge: generated, meta, inherited format. "
+            "target-width, left-frac or target-height, top-frac. merge: generated, meta, inherited format. "
             "All: format, strip-bars, straighten, overwrite. --self-check runs alone."
         ),
     )
@@ -1205,6 +1284,7 @@ def main():
     p.add_argument("input")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
+    p.add_argument("--legacy", action="store_true", help="original positive/negative/bleach grading")
     p.add_argument("--recipe", choices=RECIPES, default="positive")
     p.add_argument(
         "--mode",
@@ -1283,7 +1363,23 @@ def main():
     p.add_argument("--generated", type=Path)
     p.add_argument("--meta", type=Path)
     p.add_argument("--target-width", type=int, help="intermediate canvas width")
+    p.add_argument("--top-frac", type=float, default=.5, help="fraction added above")
+    p.add_argument("--target-height", type=int, help="intermediate portrait height")
+    p.add_argument("--screen-size", help="exact portrait aspect, e.g. 1206x2622")
+    p.add_argument("--seam-meta", type=Path, help="recheck full merged frame after grading")
     args = p.parse_args()
+    if args.format.startswith("portrait") and args.presentation == "phone":
+        p.error("portrait formats cannot use --presentation phone")
+    if args.screen_size is not None:
+        try:
+            args.screen_size = list(map(int, args.screen_size.split("x")))
+            screen_ratio(args.screen_size, FORMATS[args.format]["ratio"])
+        except ValueError:
+            p.error("use --screen-size WxH with a portrait format")
+    if args.seam_meta and args.mode != "frame":
+        p.error("--seam-meta requires frame")
+    if args.target_height is not None and args.mode != "outpaint-canvas":
+        p.error("--target-height requires outpaint-canvas")
     explicit = {a.split("=")[0] for a in sys.argv[1:] if a.startswith("--")}
     if args.focal_rect and not args.smart_crop:
         p.error("--focal-rect requires --smart-crop")
@@ -1297,10 +1393,10 @@ def main():
             "width fit strength grain vignette hdf drc clarity grid focal-x focal-y".split()
         )
     if args.mode != "outpaint-canvas":
-        ignored.add("left-frac")
+        ignored.update(("left-frac", "top-frac"))
     if args.fit == "pad":
         ignored.update(("focal-x", "focal-y"))
-    if args.format == "univisium":
+    if args.format != "xpan":
         ignored.add("bar-scale")
     for key in sorted(ignored):
         if "--" + key in explicit:
@@ -1333,7 +1429,7 @@ def main():
         p.error("width produces zero height")
     # Validate before touching any file: out-of-range focus used to save an
     # all-black frame and report success.
-    for name in ("focal_x", "focal_y", "hdf", "drc", "clarity", "left_frac"):
+    for name in ("focal_x", "focal_y", "hdf", "drc", "clarity", "left_frac", "top_frac"):
         v = getattr(args, name)
         if not math.isfinite(v) or not 0 <= v <= 1:
             p.error(f"--{name.replace('_', '-')} must be within [0, 1], got {v}")
@@ -1361,6 +1457,8 @@ def main():
         ]
     in_path = Path(args.input)
     sources = [in_path] + ([args.generated, args.meta] if args.generated else [])
+    if args.seam_meta:
+        sources.append(args.seam_meta)
     for t in targets:
         if any(
             t.resolve() == src.resolve() or (t.exists() and t.samefile(src))
@@ -1406,7 +1504,7 @@ def render(args, p, dest):
     if args.straighten:
         im, tilt = straighten(im, args.straighten)
         print(f"straighten tilt={tilt:.2f}deg size={im.size}")
-    ratio = FORMATS[args.format]["ratio"]
+    ratio = screen_ratio(args.screen_size, FORMATS[args.format]["ratio"])
 
     if args.mode == "merge":
         if args.meta.stat().st_size > 65536:
@@ -1424,18 +1522,22 @@ def render(args, p, dest):
             args.format if "--format" in args.explicit else None,
             FORMATS,
         )
+        if args.screen_size and args.screen_size != meta.get("screen_size"):
+            p.error("screen size conflicts with metadata")
+        top = meta["paste_y"]
+        vertical = generated.height > im.height
         # Reject displaced or unrelated centres before restoring original pixels.
         ref = np.asarray(im.convert("L"), dtype=np.int16)
         patch = np.asarray(
-            generated.crop((x, 0, x + im.width, im.height)).convert("L"), dtype=np.int16
+            generated.crop((x, top, x + im.width, top+im.height)).convert("L"), dtype=np.int16
         )
-        check_alignment(ref, patch, p)
+        check_alignment(ref, patch, p, vertical)
         # Corresponding blocks, including isoluminant colour boundaries.
         for y in range(0, im.height, 256):
             for i in range(0, im.width, 256):
                 r, b = min(im.width, i + 256), min(im.height, y + 256)
                 a = im.crop((i, y, r, b))
-                z = generated.crop((i + x, y, r + x, b))
+                z = generated.crop((i+x, y+top, r+x, b+top))
                 if a.tobytes() == z.tobytes():
                     continue
                 for channel in ("Cb", "Cr"):
@@ -1445,11 +1547,11 @@ def render(args, p, dest):
                     )
                     if np.ptp(u) >= 24 and np.max(abs(u - v)) >= 8:
                         print(f"chroma={channel} block={i},{y}")
-                        check_alignment(u, v, p)
-        generated.paste(im, (x, 0))
+                        check_alignment(u, v, p, vertical)
+        generated.paste(im, (x, top))
         generated.save(dest, icc_profile=SRGB_BYTES)
-        verify(dest, im, x)
-        seams(generated, x, im.width)
+        verify(dest, im, x, top)
+        seams(generated, top if vertical else x, im.height if vertical else im.width, vertical)
         return f"merged={args.output}"
     rect = None
     if args.smart_crop:
@@ -1480,32 +1582,37 @@ def render(args, p, dest):
             fit=args.fit,
             width=args.width,
             grid=args.grid or "thirds",
-            rect=rect,
+            rect=rect, legacy=args.legacy,
         )
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
         return f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}"
     if args.mode == "outpaint-canvas":
-        # scale original to content height, center on wider canvas
-        target_w = max(im.width, round(im.height * ratio))
-        if target_w == im.width:
+        fw, fh = target(im.size, ratio)
+        vertical = fh > im.height
+        if fw <= im.width and not vertical:
             p.error("already at/above target ratio; use --mode frame")
-        if args.target_width is not None:
-            if not im.width < args.target_width <= target_w:
+        if vertical:
+            if args.target_width is not None or "--left-frac" in args.explicit:
+                p.error("use --target-height and --top-frac for vertical expansion")
+            tw, th = fw, fh if args.target_height is None else args.target_height
+            if not im.height < th <= fh:
+                p.error("intermediate height outside expansion range")
+        else:
+            if args.target_height is not None or "--top-frac" in args.explicit:
+                p.error("use --target-width and --left-frac for horizontal expansion")
+            tw, th = fw if args.target_width is None else args.target_width, fh
+            if not im.width < tw <= fw:
                 p.error("intermediate width outside expansion range")
-            target_w = args.target_width
-        budget((target_w, im.height))
-        canvas = Image.new("RGB", (target_w, im.height), (0, 0, 0))
-        mask = Image.new("L", (target_w, im.height), 255)
-        x = (
-            round((target_w - im.width) * args.left_frac)
-            if "--left-frac" in args.explicit
-            else (target_w - im.width) // 2
-        )
-        canvas.paste(im, (x, 0))
-        mask.paste(0, (x, 0, x + im.width, im.height))
+        canvas = Image.new("RGB", budget((tw, th)))
+        mask = Image.new("L", canvas.size, 255)
+        dw, dh = tw-im.width, th-im.height
+        x = round(dw*args.left_frac) if "--left-frac" in args.explicit else dw//2
+        top = round(dh*args.top_frac) if "--top-frac" in args.explicit else dh//2
+        canvas.paste(im, (x, top))
+        mask.paste(0, (x, top, x+im.width, top+im.height))
         out = dest
         canvas.save(out, icc_profile=SRGB_BYTES)
-        verify(out, im, x)
+        verify(out, im, x, top)
         mask_path = out.with_name(out.stem + "_mask.png")
         mask.save(mask_path)
         prompt_path = out.with_name(out.stem + "_prompt.txt")
@@ -1513,23 +1620,26 @@ def render(args, p, dest):
         meta = dict(
             version=2,
             format=args.format,
-            final_width=round(im.height * ratio),
+            final_width=fw,
             sha256=digest(im),
             canvas_sha256=digest(canvas),
             canvas=list(canvas.size),
             original=list(im.size),
             paste_x=x,
-            paste_y=0,
+            paste_y=top,
             left_px=x,
-            right_px=target_w - im.width - x,
+            right_px=dw-x,
             ratio=ratio,
         )
+        if ratio < 1:
+            meta.update(version=3, top_px=top, bottom_px=dh-top, final_height=fh,
+                        screen_size=args.screen_size)
         prompt_path.write_text(prompt(meta))
         meta_path.write_text(json.dumps(meta))
         return (
             f"canvas={args.output} {canvas.size} mask={mask_path.name} prompt={prompt_path.name} meta={meta_path.name} "
-            f"expand_px={target_w - im.width} left={x} right={target_w - im.width - x} "
-            f"({(target_w / im.width - 1) * 100:.0f}% wider)"
+            f"expand_px={dw+dh} left={x} right={dw-x} top={top} bottom={dh-top} "
+            f"({100*(dw/im.width+dh/im.height):.0f}% {'taller' if vertical else 'wider'})"
         )
 
     content, box = compose(
@@ -1543,9 +1653,33 @@ def render(args, p, dest):
         vignette=args.vignette,
         hdf=args.hdf,
         drc=args.drc,
-        clarity=args.clarity,
+        clarity=args.clarity, legacy=args.legacy,
     )
     pw, ph = content.size
+    if ratio < 1:
+        print(f"safe_ltrb={safe_rect(box)}")
+    if args.seam_meta:
+        if args.seam_meta.stat().st_size > 65536:
+            p.error("oversized metadata")
+        m = json.loads(args.seam_meta.read_text())
+        if (not isinstance(m, dict) or m.get("canvas") != list(im.size)
+                or m.get("ratio") != ratio or args.fit != "crop"
+                or target(im.size, ratio) != im.size):
+            p.error("seam check requires matching full final canvas")
+        coords = [m.get(k) for k in ("paste_x", "paste_y", "right_px", "bottom_px")]
+        if m.get("version") == 2:
+            coords[3] = 0
+        if any(type(n) is not int or n < 0 for n in coords):
+            p.error("invalid seam coordinates")
+        x, y, right, bottom = coords
+        vertical = bool(y or bottom)
+        scale = ph/im.height if vertical else pw/im.width
+        start = round((y if vertical else x)*scale)
+        end = (ph if vertical else pw)-round((bottom if vertical else right)*scale)
+        if start >= end or m.get("original") != [im.width-x-right, im.height-y-bottom]:
+            p.error("invalid seam span")
+        print(f"graded_seam_axis={'y' if vertical else 'x'} span={(start,end)}")
+        seams(content, start, end-start, vertical)
     content = pad(content, box, 14 if FORMATS[args.format]["matte"] else 0)
     if args.grid and args.grid != "none":
         content = composition_grid(content, args.grid)

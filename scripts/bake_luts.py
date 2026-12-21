@@ -1,4 +1,4 @@
-"""Bake 14 per-pixel transforms and verify every 8-bit sampled node."""
+"""Bake 21 per-pixel transforms and verify every 8-bit sampled node."""
 import json
 
 from pathlib import Path
@@ -41,7 +41,7 @@ def bake():
                 recipe=name, strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
                 node_bits=8, excluded=["adaptive exposure", "sky mask", "halo",
                                        "halation", "bloom tail", "grain", "vignette",
-                                       "HDF", "DRC", "clarity"])
+                                       "HDF", "DRC", "clarity", "HDR local contrast"])
             for name in RECIPES
         }
         (tmp / "manifest.json").write_text(json.dumps(
