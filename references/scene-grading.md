@@ -306,3 +306,9 @@ lo、hi 分别在亮度 0–0.5、0.5–1 区间围绕 0.25、0.75 调斜率，�
 参考 [ACES Core](https://github.com/aces-aswf/aces-core)（约 864 星，Apache-2.0）的[阈值压缩思想](https://docs.acescentral.com/rgc/specification/)，自行设计 sRGB 曲线，未移植 ACES 变换。[Colour](https://github.com/colour-science/colour)（约 2.7k 星，BSD-3-Clause）用于 CIEDE2000，[OpenColorIO](https://github.com/AcademySoftwareFoundation/OpenColorIO)（约 2.2k 星，BSD-3-Clause）用于线性和四面体插值验证。星数为 2026-12-21 页面快照，未引入第三方 LUT。
 
 在技能目录的专用环境中跑 scripts/bake_luts.py、scripts/accept_colour.py 和 scripts/accept_brands.py 批次目录。test_brands.py 在临时目录重烘旧版并核对 original35.sha256 与原 21 款锁定值。新旧预览均用与正片相同的参数。日常重烘默认发布新版。
+
+### 2026-12-21 LUT 采样精度
+
+默认 33³ 表在全幅 sRGB 的 i/32 处直接调用 grade 的非空间浮点路径。红通道最快，蓝通道最慢。manifest 的 node_bits 表示计算位宽，decimals 表示文件小数位。预览和成片仍按原有 8 位流程直接渲染，预览不经过 LUT。配方参数、色域压缩、自动排序和构图均保留。旧版 bake(original_gamut=True) 同时恢复旧色域和 8 位节点，供历史哈希复核。
+
+重烘后运行 scripts/accept_colour.py，检查两种插值及 standard 恒等误差。局部肤色、饱和色等快速变化区域仍有插值误差。需要逐像素复现时使用脚本直出。

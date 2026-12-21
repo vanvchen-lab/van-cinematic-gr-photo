@@ -567,10 +567,12 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
-    masks=None, legacy=False, original_gamut=False,
+    masks=None, legacy=False, original_gamut=False, *, _lut=False,
 ):
     r = LEGACY.get(recipe, RECIPES[recipe]) if legacy else RECIPES[recipe]
-    w, h = im.size
+    if _lut and spatial:
+        raise ValueError("LUT sampling requires spatial=False")
+    w, h = im.shape[1::-1] if _lut else im.size
     src = np.asarray(im)
     cache = {} if masks is None else masks
 
@@ -884,7 +886,9 @@ def grade(
             np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
         )
         color = base + strength * (color - base)
-        result[rows] = np.rint(unit(color) * 255).astype(np.uint8)
+        result[rows] = unit(color) if _lut else np.rint(unit(color) * 255).astype(np.uint8)
+    if _lut:
+        return result
     out = Image.fromarray(result)
     if spatial and (hdf or drc or clarity):
         # Keep the DRC float values until clarity has used its rounded guide.

@@ -278,7 +278,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - `--width` 控制 frame/preview 内容或 pad 画布，`--target-width` 只管本轮扩图。默认奇数多留右侧，显式 left-frac 按最近偶数舍入规则取整。900×1600 到 XPan 新增 372.9%。先排除不可扩侧，双侧不可扩就换画幅或 pad。按横版 v2 或真竖屏 v3 meta 的 paste_x、paste_y 和本轮尺寸填写生成的双语模板，旧 meta 重建。merge 继承画幅，显式冲突拒绝，后续 frame 单独指定同一格式。原样画布拒绝，每侧近黑像素达一半提示人工复核。分块检查色度，重复纹理、缩放、超过 ±16 的偏移必须人工检查。16 行滑窗色差下四分位数超过 48 时另报 local_band 半开行段。
 - 四件套的 _meta.json 和 LUT 的 manifest.json 最后发布。并发读取先取清单，再按 generation 读取同目录下隐藏版本目录中的文件并核对 files 摘要。平铺路径兼容旧调用，逐文件替换，普通异常回滚。勿并发写同一组路径。旧版本保留照片副本，确认无读取者后可清理过期版本。中断或磁盘故障请用完整版本恢复。
 - `--smart-crop --require-protection` 要求人脸与手检测器都运行成功，零检出仍须人工复核。VAN_YUNET=1 仅在 MediaPipe 人脸失败时试用 YuNet，不能保手或全身。权重来自 [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)，文件 face_detection_yunet_2023mar.onnx，SHA-256 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4，MIT 许可随 venv 模型存放。无需在线推理。
-- LUT 输入输出为全幅 sRGB 编码值 0–1，节点输入和输出量化到 8 位；不含暗片自适应、空间蒙版、辉光、颗粒、暗角、HDF、DRC、clarity。BT.709 限幅信号先还原全幅、逆传递到线性再编码 sRGB，套表后按目标反向转换。离线验收 `"$PY" scripts/accept_colour.py` 使用 colour-science 0.4.6、opencolorio 2.6.0、scikit-image 0.26.0。单独运行 `python3 scripts/test_revision.py`。测试须关闭 -O；设置 VAN_NO_ROTATION=1 可跳过涉及旋转的旧用例。
+- LUT 输入输出为全幅 sRGB 编码值 0–1，默认按 i/32 精确取样，float32 计算，输出保留六位小数；仅旧色域兼容烘焙沿用 8 位节点；不含暗片自适应、空间蒙版、辉光、颗粒、暗角、HDF、DRC、clarity。BT.709 限幅信号先还原全幅、逆传递到线性再编码 sRGB，套表后按目标反向转换。离线验收 `"$PY" scripts/accept_colour.py` 使用 colour-science 0.4.6、opencolorio 2.6.0、scikit-image 0.26.0。单独运行 `python3 scripts/test_revision.py`。测试须关闭 -O；设置 VAN_NO_ROTATION=1 可跳过涉及旋转的旧用例。
 
 实片复测用 `python3 scripts/accept_composition.py 批次目录`，对所有 in-*.jpg 比较 2:1 裁框与转置后的 1:2 裁框及诊断，排除检测器差异。用 `"$PY" scripts/accept_brands.py 批次目录` 检查 480 px 输出的场景标签、自动与手选像素一致性及四张联系表首选。场景命中率只衡量标签一致性。
 

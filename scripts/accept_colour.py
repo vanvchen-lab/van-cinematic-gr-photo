@@ -88,6 +88,9 @@ def main():
             ]
             print(name, method, *np.round(metrics, 4))
             assert np.isfinite(metrics).all() and metrics[1] < 6 and metrics[3] < 3
+            if name == "standard":
+                # An identity cube must stay neutral between nodes as well.
+                np.testing.assert_allclose(actual, ref, atol=2e-6, rtol=0)
             totals.append(metrics)
     print("worst maxRGB p95RGB maxDE00 p95DE00", np.max(totals, axis=0))
 
