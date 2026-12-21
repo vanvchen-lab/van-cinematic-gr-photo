@@ -19,7 +19,7 @@ description: "把用户照片后期成 van 偏好的电影画质 + 理光 GR 风
 
 ### 扩图铁律
 
-裁切会伤人物或画面主体时，优先保留全高左右扩，尤其是玩偶耳朵、发丝、手脚、车轮贴边时。扩展必须合理、无缝融入场景，透视、消失点、地平线、光线方向、色温、景深、清晰度逐项连续。严禁新增人物、文字、招牌、地标。
+裁切会伤人物或画面主体时，先排除人脸、手、文字、复杂建筑所在的不可扩侧，双侧不可扩就换画幅或 pad。有可延展背景时优先保留全高扩图，尤其是玩偶耳朵、发丝、手脚、车轮贴边时。扩展必须合理、无缝融入场景，透视、消失点、地平线、光线方向、色温、景深、清晰度逐项连续。严禁新增人物、文字、招牌、地标。
 扩图期间人物与画面主体不得有任何变化。贴回前先对齐原图位置与尺度，蒙版边缘留在背景并避开整个主体轮廓。调色前核对原区像素，100% 和 200% 放大切换原图与合成图，检查耳缘等细节及接缝。有残影、重影、漂移立即退回原片返工。操作见 references/prompt-templates.md 第三节。
 
 ## 两种画幅（实测，默认二选一）
@@ -43,7 +43,7 @@ description: "把用户照片后期成 van 偏好的电影画质 + 理光 GR 风
 
 过宽图交换横纵轴，用 floor(H×R) 和 --focal-x。先锁定用户点名的文字、脸和车。其余冲突时优先前景动作与关键天际带，再保招牌连续字段。无法兼顾就换画幅或扩图，不能补字、拉伸或只留车顶。三分线只作候选，保留引导线和有用的树影、护栏，避免把主体压成黑框。参看电影图 01、09 的近景和 11、15 的环境构图。
 
-扩宽量按 max(0, RH/W−1) 算。沿用原流程的检查点（不是成功率预测）：≤60% 先查两侧，60%–120% 仅扩简单连续背景，超过 120% 优先保全高改 2:1，仅在不伤主体时才考虑裁切。必须大扩时分两步，逐次验接缝，见 references/prompt-templates.md。明确只裁切时不得扩图。
+扩宽量按 max(0, RH/W−1) 算。沿用原流程的检查点（不是成功率预测）：≤60% 先查两侧，60%–120% 仅扩简单连续背景，超过 120% 优先保全高改 2:1，仅在不伤主体时才考虑裁切。仅当有可延展侧时自动分步，逐次验接缝，见 references/prompt-templates.md。明确只裁切时不得扩图。
 
 ## 选配方
 
@@ -114,7 +114,7 @@ python3 scripts/cinematic_frame.py merged.png --format xpan -o final.jpg
 
 常用参数：`--fit crop|pad`（裁切填满或加边不裁）、`--focal-y 0.4`（纵向可移动量的 40%）、`--strength 1.0`（调色强度）、`--grain 1.0`（独立颗粒倍率）、`--vignette 1.0`（暗角倍率，随调色强度生效）、`--strip-bars`（先剥已有黑边）。
 
-依赖：Python 3 + Pillow + numpy。没有时先装，或用等效工具实现同一组参数，不要跳过调色直接交图。
+实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。没有时先装，或用等效工具实现同一组参数，不要跳过调色直接交图。
 
 - XPan 默认横版，薄边各 5.5%。明确要手机全屏才用 `--presentation phone`，脚本一次生成各 16.6% 厚边并右转 90°。Univisium 保持四边炭黑框。不要手动再转。
 
@@ -130,7 +130,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 ```
 
 - MediaPipe 1.5.0 在转正、去边、校平后定位脸和手（最多 8 手）。人脸框与每只手的关键点外框各向四边留 15% 余量，截到图内后作为硬约束。日志 `face`、`hand`、`smart_crop` 为左上右下像素坐标，右下不含。交集无解退出 2，不发布新图，改比例、扩图或用 `--fit pad`。过宽图左右扩无助，优先 pad。小脸、遮挡、发型、全身、文字与地标仍要人工复核。手动焦点与 pad 不启用智能裁框。
-- 显著性用 Python 等效实现，复用 Pillow 10.2.0 与 NumPy 1.26.4，无需 Node 或 smartcrop.js。最长边 512 的缩图上计算局部细节与全局 RGB 反差，用累积和在可行区内逐像素选保留显著性最高的窗口，轻微偏好居中。评分与 smartcrop.js 不逐项等同。
+- 显著性用 Python 等效实现，复用 Pillow 10.2.0 与 NumPy 1.26.4，无需 Node 或 smartcrop.js 运行时。最长边 512 的缩图上计算局部细节与全局 RGB 反差，用累积和在可行区内逐像素比较窗口，借鉴 smartcrop.js 给两端各 8% 减权、三分附近加权，轻微偏好居中。评分与 smartcrop.js 不逐项等同。
 - OpenCV contrib 4.11.0.86 在 merge 贴回后自动独立检查每条接缝两侧各最多 160 列。LSD 线段水平跨度至少 16 px、端点距缝不超过 6 px，外推交点差超过 4 px 或角度差超过 8° 且无其他匹配时输出 WARNING 和 unmatched_y。报警不阻断保存，交付前复查。窄区 skipped、无候选 NO_EVIDENCE 均不能判定连续，曲线、短线及近竖直线需放大检查。
 - 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite` 和 `hand_landmarker.task`。本机缺的 EGL/GLES 库仅解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地推理，不下载模型。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
 - 基础复测用 `python3 scripts/test_vision.py`。完整复测用 `"$PY" scripts/test_vision.py 样图目录`，目录放来自 `https://storage.googleapis.com/mediapipe-assets/` 的 portrait.jpg、right_hands.jpg、woman_hands.jpg。另跑文末三项回归，重烘可在临时副本进行。
@@ -140,8 +140,8 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - **Sigmoid 色调映射**：亮度分离压缩（darktable filmic/sigmoid 思路），高光滚降不发灰、饱和色不溢色，替代纯 S 曲线。
 - **四路调色**：阴影青（teal）、中间调暖（mid）、高光暖（warm）独立控制，golden/portrait 中间调带琥珀不涨饱和。
 - **Halation**：强高光红橙光晕（胶片基底反射），neon/bleach 最强，招牌灯牌边缘渗红。
-- **颗粒升级**：暗部粗、亮部细、带轻微彩色颗粒，接近胶片。
-- **3D LUT**：`luts/van-<配方>.cube`（33³，`scripts/bake_luts.py` 重烘），可导入剪映/Premiere/达芬奇给视频用同一调色；颗粒/暗角/halation/天空蒙版是空间操作，烘不进 LUT，视频里另加。
+- **颗粒升级**：粒径固定、随亮度变幅，彩色配方另加 0.14 倍独立通道噪声，接近胶片。
+- **3D LUT**：`luts/van-<配方>.cube`（33³，`scripts/bake_luts.py` 重烘），供剪辑软件作近似调色，未在剪辑软件实测；颗粒/暗角/halation/天空蒙版是空间操作，烘不进 LUT，视频里另加。
 - **参数蒙版**：天空=上部+蓝>红+中亮度，肤色=红>绿>蓝+中低亮度，植被=绿>蓝红，定义统一在脚本 grade()，调阈值改一处。
 
 ## GR 拍法与机内维度（2026-12-20 补全）
@@ -171,7 +171,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 
 ## 扩图触发规则（2026-12-20 van 定）
 
-裁切到目标画幅后，若主体不能大面积保留在画幅内，直接扩图，不交付裁残的版本，也不用先问。主体优先级：人物第一，风景/地标第二——先保人物完整，其次保风景；两者冲突时扩图保人物，风景可让步。人物主体指原图人物的全部特征：脸、五官、发型发色、表情、身体姿态、手臂手部、服装、配饰（眼镜/发圈/包/饰品等）、肤色纹理，扩图贴回与裁切都不得裁掉、改动或重绘其中任何一项。
+裁切到目标画幅后，若主体不能大面积保留在画幅内，仅在背景可延展时自动分步扩图，否则换画幅或 pad，不交付裁残的版本，也不用先问。主体优先级：人物第一，风景/地标第二——先保人物完整，其次保风景；两者冲突时按可扩侧规则保人物，风景可让步。人物主体指原图人物的全部特征：脸、五官、发型发色、表情、身体姿态、手臂手部、服装、配饰（眼镜/发圈/包/饰品等）、肤色纹理，扩图贴回与裁切都不得裁掉、改动或重绘其中任何一项。
 
 ## 扩图后检查（2026-12-20 van 定）
 
@@ -199,7 +199,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 
 ## 审计验收与复测
 
-- 输出前检查原片、生成图、元数据和全部目标，拒绝输入别名和输出符号链接。已有普通文件须显式 `--overwrite`。先暂存再逐文件发布。焦点、left-frac、HDF、DRC、clarity 取有限值 0–1，倍率非负；width 为 0 表示原尺寸，指定宽度须能形成至少一行。crop 超过裁后宽度退出 2，pad 只缩小或补边。source、content、canvas 分别是构图输入、有效内容和加框前画布尺寸。
+- 输出前检查原片、生成图、元数据和全部目标，拒绝输入别名和输出符号链接。已有普通文件须显式 `--overwrite`。先暂存，批量发布见下文。焦点、left-frac、HDF、DRC、clarity 取有限值 0–1，倍率非负；width 为 0 表示原尺寸，指定宽度须能形成至少一行。crop 超过裁后宽度退出 2，pad 只缩小或补边。source、content、canvas 分别是构图输入、有效内容和加框前画布尺寸。
 - 原片与生成图转正后按嵌入 ICC 转到 sRGB，未标记按 sRGB 处理，无效配置报错。照片、预览与扩图 PNG 嵌入 sRGB，灰度蒙版除外。原区哈希和零差异以转换、去边及校正后的基准为准。旧配置基准不符时重建画布。
 - 预览可用 VAN_CJK_FONT 指定字体路径列表（系统路径分隔符）。未设置时依次尝试 Noto、苹方、微软雅黑。缺字时查看 WARNING font 的双语对照。
 - 预览和正式版共用裁框、宽度和调色，pad 在调色后补黑。预览仅缩小内容，不展示边框或手机旋转。默认叠三分网格，`--grid none` 看净图，另可选 golden、diagonal、fibonacci。正式版默认无网格。
@@ -208,4 +208,15 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - 扩图强制 PNG。新增宽度占比 max(0, RH/W−1)，900×1600 到 2:1 增加 255.6%。`--left-frac 0` 全扩右侧，1 全扩左侧，默认平分。分步时首轮加 `--target-width 1800`，每轮 merge 验收后用该轮无损结果做下轮输入。最终宽度达标才 frame。
 - merge 使用同一输入及相同去边、校正参数。检查尺寸、坐标、原区 SHA-256 和亮度对齐，全图、两侧各 32 列及紧邻接缝的 8 列按结构搜索最多 ±16 px，拒绝明显错位。低纹理或结构不确定时依 manual review 提示人工对齐。整块贴回并回读，changed_pixels 和 max_delta 必须同时为零。接缝各取最多 16 列，逐行 RGB 均值的平均绝对差大于 24 或横纵梯度强度差大于 12 打印 WARNING。跨缝跳变超过 36 且超过邻域中位梯度四倍、三列内回落并连续至少 8 行也报警，stripe_rows 为最长连续行数。报警先复查，未报警也要在 100% 和 200% 检查几何、重影和主体。
 - DRC 限制黑位抬升，清晰度以当前亮度和邻域极值限幅，最后统一加粒。黑白配方以灰度混合。LUT 固定曝光适配，跳过空间操作。烘焙先逐节点验证乱序不变与文件回读。
-- 在 skill 目录依次运行 `python3 scripts/bake_luts.py`、`python3 scripts/test_cinematic_frame.py`、`python3 scripts/test_audit.py`。最后一条可追加含 10 张 *-merged.jpg 的审计批次目录。固定图集按种子 7 和规则生成，无需另存原片。
+- 在 skill 目录依次运行 `python3 scripts/bake_luts.py`、`python3 scripts/test_cinematic_frame.py`、`python3 scripts/test_audit.py`。最后一条可追加审计批次目录，按 scripts/batch.json 逐张检查，缺失及未列样本单报。固定图集按种子 7 和规则生成，无需另存原片。
+
+
+### 第四轮验收说明
+
+- 运行 `python3 scripts/cinematic_frame.py --self-check` 查 CMS、字体、模型、原生库。模型和 EGL/GLES 目录可用 VAN_MODEL_DIR 和 VAN_NATIVE_DIR 覆盖。缺 CMS 时帮助仍可用，处理拒绝。先把 I、I;16、F 灰度按明确的满量程和传递函数转换到 8 位 sRGB。非不透明像素须先合成。边长上限 32768、面积 5000 万像素，按每像素 40 字节另加 192 行每像素 480 字节估算，超过 2 GiB 先缩小。估算不保证进程峰值。strength、grain、vignette 上限 1000000，bar-scale 上限 32768。
+- `--width` 控制 frame/preview 内容或 pad 画布，`--target-width` 只管本轮扩图。默认奇数多留右侧，显式 left-frac 按最近偶数舍入规则取整。900×1600 到 XPan 新增 372.9%。先排除不可扩侧，双侧不可扩就换画幅或 pad。按 v2 meta 的 paste_x 和本轮尺寸填写生成的双语模板，旧 meta 重建。merge 继承画幅，显式冲突拒绝，后续 frame 单独指定同一格式。原样画布拒绝，每侧近黑像素达一半提示人工复核。分块检查色度，重复纹理、缩放、超过 ±16 的偏移必须人工检查。16 行滑窗色差下四分位数超过 48 时另报 local_band 半开行段。
+- 四件套的 _meta.json 和 LUT 的 manifest.json 最后发布。并发读取先取清单，再按 generation 读取同目录下隐藏版本目录中的文件并核对 files 摘要。平铺路径兼容旧调用，逐文件替换，普通异常回滚。勿并发写同一组路径。旧版本保留照片副本，确认无读取者后可清理过期版本。中断或磁盘故障请用完整版本恢复。
+- `--smart-crop --require-protection` 要求人脸与手检测器都运行成功，零检出仍须人工复核。VAN_YUNET=1 仅在 MediaPipe 人脸失败时试用 YuNet，不能保手或全身。权重来自 [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)，文件 face_detection_yunet_2023mar.onnx，SHA-256 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4，MIT 许可随 venv 模型存放。无需在线推理。
+- LUT 输入输出为全幅 sRGB 编码值 0–1，节点输入和输出量化到 8 位；不含暗片自适应、空间蒙版、辉光、颗粒、暗角、HDF、DRC、clarity。BT.709 限幅信号先还原全幅、逆传递到线性再编码 sRGB，套表后按目标反向转换。离线验收 `"$PY" scripts/accept_colour.py` 使用 colour-science 0.4.6、opencolorio 2.6.0、scikit-image 0.26.0。单独运行 `python3 scripts/test_revision.py`。测试须关闭 -O；设置 VAN_NO_ROTATION=1 可跳过涉及旋转的旧用例。
+
+统一复测入口为 `python3 scripts/run_tests.py --batch 批次目录 --venv-python "$PY" --fixtures 样图目录`。省略可选参数时明确列出跳过的套件。使用 VAN_NO_ROTATION=1 时仍检查已有手机样本的方向提示。

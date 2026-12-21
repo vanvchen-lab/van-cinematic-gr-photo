@@ -1,10 +1,12 @@
 """Bake 14 per-pixel transforms and verify every 8-bit sampled node."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
+
 import numpy as np
 from PIL import Image
+
 from cinematic_frame import RECIPES, grade
+from safeguards import staged
 
 N = 33
 OUT = Path(__file__).resolve().parent.parent / "luts"
@@ -16,7 +18,9 @@ def bake():
     nodes = np.stack((r, g, b), -1).reshape(-1, 3)
     order = np.random.default_rng(7).permutation(len(nodes))
     OUT.mkdir(exist_ok=True)
-    with TemporaryDirectory(dir=OUT) as tmp:
+    targets = [OUT / f"van-{name}.cube" for name in RECIPES] + [OUT / "manifest.json"]
+    with staged(targets, True) as first:
+        tmp = first.parent
         for name in RECIPES:
 
             def render(data, width):
@@ -31,9 +35,8 @@ def bake():
             np.testing.assert_array_equal(
                 np.rint(np.loadtxt(path, skiprows=4) * 255), rgb
             )
-            print(name, len(nodes), "shuffle + readback PASS")
-        for path in Path(tmp).glob("*.cube"):
-            path.replace(OUT / path.name)
+        (tmp / "manifest.json").write_text('{"domain":"sRGB","size":33}')
+    print(len(RECIPES), len(nodes), "shuffle + readback + publication PASS")
 
 
 if __name__ == "__main__":

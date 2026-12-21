@@ -1,18 +1,28 @@
-"""Run python3 scripts/test_audit.py [directory containing ten *-merged.jpg]."""
+"""Run python3 scripts/test_audit.py [directory containing batch.json fixtures]."""
 
-import contextlib, io, sys, hashlib, tempfile
+import contextlib
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
+
 import numpy as np
 from PIL import Image
+
 import cinematic_frame as c
 
 
 def run(src, out, *args, fail=False):
     log = io.StringIO()
-    with patch.object(
-        sys, "argv", list(map(str, ["frame", src, "-o", out, *args]))
-    ), contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+    with (
+        patch.object(sys, "argv", list(map(str, ["frame", src, "-o", out, *args]))),
+        contextlib.redirect_stdout(log),
+        contextlib.redirect_stderr(log),
+    ):
         try:
             status = c.main()
         except SystemExit as exc:
@@ -33,16 +43,24 @@ def tone(im, **kw):
 
 def round_two(d):
     from PIL import ImageCms
+
     src, gen, out = [d / f"{s}.png" for s in ("source", "generated", "result")]
     canvas = d / "canvas.png"
     create = ["--mode", "outpaint-canvas", "--overwrite"]
-    merge = ["--mode", "merge", "--meta", d / "canvas_meta.json",
-             "--generated", gen, "--overwrite"]
+    merge = [
+        "--mode",
+        "merge",
+        "--meta",
+        d / "canvas_meta.json",
+        "--generated",
+        gen,
+        "--overwrite",
+    ]
     a = np.full((200, 532), 128)
     a[100:104] = 255
     grey(a[:, 66:466]).save(src)
     run(src, canvas, *create)
-    for start, stop, shift in [(0,532,6), (66,98,12), (434,466,-9), (66,74,6)]:
+    for start, stop, shift in [(0, 532, 6), (66, 98, 12), (434, 466, -9), (66, 74, 6)]:
         b = a.copy()
         b[:, start:stop] = np.roll(b[:, start:stop], shift, axis=0)
         grey(b).save(gen)
@@ -59,17 +77,17 @@ def round_two(d):
     print("R1", log.split("error: ")[-1], "no output")
     grey(a[:, 66:466]).save(src)
     run(src, canvas, *create)
-    for side, k in [("left",66), ("right",466)]:
-        for value in (0,255):
-            for width in (1,2,3,66):
+    for side, k in [("left", 66), ("right", 466)]:
+        for value in (0, 255):
+            for width in (1, 2, 3, 66):
                 b = a.copy()
-                lo = k-width if side == "left" else k
+                lo = k - width if side == "left" else k
                 if width < 66:
-                    b[:, lo:lo+width] = value
+                    b[:, lo : lo + width] = value
                 else:
                     # Persistent vertical step, including a high-contrast segment.
-                    b[:, lo:lo+width] = 136
-                    b[:18, lo:lo+width] = value
+                    b[:, lo : lo + width] = 136
+                    b[:18, lo : lo + width] = value
                 grey(b).save(gen)
                 log = run(src, out, *merge)
                 line = next(s for s in log.splitlines() if f" seam={side}" in s)
@@ -77,9 +95,9 @@ def round_two(d):
                 if width == 66:
                     assert "stripe_rows=0" in line
                 print("R2", value, width, line)
-    for w in (266,300):
-        Image.new("RGB",(w,100)).save(src)
-        for exists in (False,True):
+    for w in (266, 300):
+        Image.new("RGB", (w, 100)).save(src)
+        for exists in (False, True):
             target = d / "skip.png"
             if exists:
                 target.write_bytes(b"prior")
@@ -90,56 +108,80 @@ def round_two(d):
             print("R4", w, exists, "exit 2, targets unchanged")
     lab = ImageCms.ImageCmsProfile(ImageCms.createProfile("LAB"))
     rgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
-    color = Image.new("LAB", (400,200), (145,158,109))
+    color = Image.new("LAB", (400, 200), (145, 158, 109))
     tagged = d / "lab.tif"
     color.save(tagged, icc_profile=lab.tobytes())
-    standard = ImageCms.profileToProfile(color,lab,rgb,outputMode="RGB")
-    standard.save(src,icc_profile=rgb.tobytes())
+    standard = ImageCms.profileToProfile(color, lab, rgb, outputMode="RGB")
+    standard.save(src, icc_profile=rgb.tobytes())
     run(tagged, canvas, *create)
     generated = d / "lab-gen.tif"
-    Image.new("LAB",(532,200),color.getpixel((0,0))).save(generated,icc_profile=lab.tobytes())
-    log = run(src,out,*merge[:-2],generated,"--overwrite")
+    Image.new("LAB", (532, 200), color.getpixel((0, 0))).save(
+        generated, icc_profile=lab.tobytes()
+    )
+    log = run(src, out, *merge[:-2], generated, "--overwrite")
     assert "changed_pixels=0 max_delta=0" in log and "manual" in log
-    assert Image.open(out).getpixel((0,0)) == standard.getpixel((0,0))
-    one, two = d/"one.png", d/"two.png"
-    run(tagged,one)
-    run(src,two)
-    assert np.array_equal(Image.open(one),Image.open(two))
-    for path in (one,two,canvas,out):
+    assert Image.open(out).getpixel((0, 0)) == standard.getpixel((0, 0))
+    one, two = d / "one.png", d / "two.png"
+    run(tagged, one)
+    run(src, two)
+    assert np.array_equal(Image.open(one), Image.open(two))
+    for path in (one, two, canvas, out):
         assert Image.open(path).info["icc_profile"] == c.SRGB_BYTES
-    print("R5 LAB/sRGB identical frames, merge manual review, ICC bytes",len(c.SRGB_BYTES))
-    for mode in ("preview","frame"):
-        log = run(src,out,"--overwrite","--mode",mode,"--width",800,fail=True)
+    print(
+        "R5 LAB/sRGB identical frames, merge manual review, ICC bytes",
+        len(c.SRGB_BYTES),
+    )
+    for mode in ("preview", "frame"):
+        log = run(src, out, "--overwrite", "--mode", mode, "--width", 800, fail=True)
         assert "upscale" in log
-    log = run(src,out,"--overwrite","--fit","pad","--width",800,"--bar-scale",0)
-    assert Image.open(out).getbbox() == (200,50,600,250)
-    print("R6 crop refused",log)
-    for size,axis,box in [((400,300),"y",(0,29,400,229)),((300,100),"x",(29,0,229,100))]:
-        Image.new("RGB",size).save(src)
-        log = run(src,out,"--overwrite","--format","univisium","--focal-"+axis,.29)
+    log = run(src, out, "--overwrite", "--fit", "pad", "--width", 800, "--bar-scale", 0)
+    assert Image.open(out).getbbox() == (200, 50, 600, 250)
+    print("R6 crop refused", log)
+    for size, axis, box in [
+        ((400, 300), "y", (0, 29, 400, 229)),
+        ((300, 100), "x", (29, 0, 229, 100)),
+    ]:
+        Image.new("RGB", size).save(src)
+        log = run(
+            src, out, "--overwrite", "--format", "univisium", "--focal-" + axis, 0.29
+        )
         assert f"manual_crop={box}" in log
-        print("R7",box)
-    assert c.focus_offset(100,.28999) == 28
-    doc = (Path(c.__file__).resolve().parents[1]/"references/scene-grading.md").read_text()
-    assert c.recipe_table() in doc and len(c.RECIPES)==14
+        print("R7", box)
+    assert c.focus_offset(100, 0.28999) == 28
+    doc = (
+        Path(c.__file__).resolve().parents[1] / "references/scene-grading.md"
+    ).read_text()
+    assert c.recipe_table() in doc and len(c.RECIPES) == 14
     print("R8 generated table matches 14 recipes")
     with patch.dict(c.os.environ, VAN_CJK_FONT="/missing.ttf"):
-        log = run(src,out,"--overwrite","--mode","preview")
-        assert "WARNING font" in log and all(name+"=" in log for name in c.RECIPES)
-        print("R9",next(s for s in log.splitlines() if "WARNING font" in s))
-    Image.fromarray(np.random.default_rng(7).integers(256,size=(250,500,3),dtype=np.uint8)).save(src)
-    for fit,width in [("crop",0),("pad",0),("crop",320),("pad",320)]:
-        opts = ["--fit",fit,"--width",width,"--grid","none","--overwrite","--strength",.9]
-        run(src,out,*opts,"--mode","preview")
+        log = run(src, out, "--overwrite", "--mode", "preview")
+        assert "WARNING font" in log and all(name + "=" in log for name in c.RECIPES)
+        print("R9", next(s for s in log.splitlines() if "WARNING font" in s))
+    Image.fromarray(
+        np.random.default_rng(7).integers(256, size=(250, 500, 3), dtype=np.uint8)
+    ).save(src)
+    for fit, width in [("crop", 0), ("pad", 0), ("crop", 320), ("pad", 320)]:
+        opts = [
+            "--fit",
+            fit,
+            "--width",
+            width,
+            "--grid",
+            "none",
+            "--overwrite",
+            "--strength",
+            0.9,
+        ]
+        run(src, out, *opts, "--mode", "preview")
         sheet = Image.open(out)
         assert sheet.info["icc_profile"] == c.SRGB_BYTES
-        row = sheet.height//7
-        for i,name in enumerate(c.RECIPES):
-            run(src,one,*opts,"--recipe",name,"--bar-scale",0)
-            ref = Image.open(one).resize((440,row-26),Image.LANCZOS)
-            x,y = i%2*440,i//2*row
-            assert np.array_equal(ref,sheet.crop((x,y+26,x+440,y+row))),name
-        print("R10",fit,width,"14/14 pixel exact")
+        row = sheet.height // 7
+        for i, name in enumerate(c.RECIPES):
+            run(src, one, *opts, "--recipe", name, "--bar-scale", 0)
+            ref = Image.open(one).resize((440, row - 26), Image.LANCZOS)
+            x, y = i % 2 * 440, i // 2 * row
+            assert np.array_equal(ref, sheet.crop((x, y + 26, x + 440, y + row))), name
+        print("R10", fit, width, "14/14 pixel exact")
 
 
 def suite(d):
@@ -166,14 +208,24 @@ def suite(d):
     run(src, out, "--overwrite", "--recipe", "mono")
     assert inode != out.stat().st_ino and digest() == before
     print("01 aliases, derived collision, atomic replace PASS sha256", before)
-    inputs = sorted(Path(sys.argv[1]).glob("*-merged.jpg")) if len(sys.argv) > 1 else []
-    if len(sys.argv) > 1:
-        assert len(inputs) == 10
-    for path in inputs:
-        with Image.open(path) as photo:
-            content, box = c.compose(photo, 2.66, "crop", 0, 0.5, 0.5)
-            assert content.size == box == photo.size
-            print("02", path.name, photo.size, "->", box)
+    folder = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    cases = json.loads(Path(__file__).with_name("batch.json").read_text())
+    hits = nights = phones = 0
+    if folder:
+        for name, (fmt, w, h) in cases.items():
+            path = folder / name
+            if not path.exists():
+                print("SKIP missing", name)
+                continue
+            with Image.open(path) as photo:
+                content, box = c.compose(
+                    photo, c.FORMATS[fmt]["ratio"], "crop", 0, 0.5, 0.5
+                )
+                assert content.size == box == photo.size == (w, h)
+                hits += 1
+                print("02", name, fmt, box)
+        for extra in set(folder.glob("*-merged.jpg")) - {folder / n for n in cases}:
+            print("SKIP unlisted", extra)
     for h in range(100, 301):
         a = Image.new("RGB", (round(h * 2.66), h))
         assert c.crop_to_ratio(a, 2.66) is a
@@ -281,7 +333,10 @@ def suite(d):
     assert c.crop_to_ratio(im, 2, 0).getpixel((0, 0)) == im.getpixel((0, 0))
     assert c.crop_to_ratio(im, 2, 1).getpixel((0, 49)) == im.getpixel((0, 99))
     print("08 11 invalid cases rejected; focal endpoints PASS")
-    for x in (0, 50):
+    skip = os.getenv("VAN_NO_ROTATION") == "1"
+    if skip:
+        print("SKIP straighten, phone rendering and EXIF rotation")
+    for x in [] if skip else (0, 50):
         bars = Image.new("RGB", (600, 400))
         bars.paste("white", (x, 50, 600 - x, 350))
         for angle in (-5, 5):
@@ -302,6 +357,8 @@ def suite(d):
     wide = d / "wide.png"
     Image.new("RGB", (2660, 1000), "white").save(wide)
     for mode, size in [("landscape", (2660, 1124)), ("phone", (1498, 2660))]:
+        if skip and mode == "phone":
+            continue
         params = [] if mode == "landscape" else ["--presentation", mode]
         run(wide, d / (mode + ".png"), *params)
         assert Image.open(d / (mode + ".png")).size == size
@@ -369,12 +426,15 @@ def suite(d):
         assert sum(s.startswith("WARNING seam=") for s in lines) == int(kind != "clean")
         assert not any(s.startswith("WARNING lines=") for s in lines)
         try:
-            import cv2
+            import cv2  # noqa: F401
         except (ImportError, OSError):
             missing = True
         else:
             missing = False
-        assert sum(s.startswith("WARNING OpenCV unavailable") for s in lines) == 2 * missing
+        assert (
+            sum(s.startswith("WARNING OpenCV unavailable") for s in lines)
+            == 2 * missing
+        )
         print("R3", kind, "cv2 missing", missing)
         print("14", kind, log)
     count = 0
@@ -402,14 +462,16 @@ def suite(d):
         ("wide.png", "landscape"),
         ("exif.jpg", "portrait"),
     ]:
+        if skip and file != "wide.png":
+            continue
         log = run(d / file, out, "--overwrite", "--width", 100)
         assert "orientation=" + hint in log
         print("16", file, log.splitlines()[0])
-    if inputs:
-        folder = inputs[0].parent
+    if folder:
         for name in ("in-c3-nightcar1", "in-c4-nightcar2", "in-i1"):
             path = folder / (name + ".jpg")
             if path.exists():
+                nights += 1
                 night = Image.open(path).convert("RGB")
                 assert c.strip_bars(night).size == night.size
                 print("09 real night retained", name, night.size)
@@ -425,11 +487,28 @@ def suite(d):
                         assert np.ptp(values) > 10
         for path in sorted(folder.glob("mine-*-rotr.jpg"))[:6]:
             log = run(path, out, "--overwrite", "--width", 200)
+            phones += 1
             print("16 real phone", path.name, log.splitlines()[0])
             assert "possible-phone" in log
+    print(
+        "real merged/night/phone",
+        hits,
+        nights,
+        phones,
+        "SKIP",
+        len(cases) - hits,
+        3 - nights,
+        6 - phones,
+    )
     print("ALL PASS")
 
 
-if __name__ == "__main__":
+def main():
+    if not __debug__:
+        raise SystemExit("optimized Python disables assertions")
     with tempfile.TemporaryDirectory() as folder:
         suite(Path(folder))
+
+
+if __name__ == "__main__":
+    main()

@@ -4,7 +4,7 @@
 
 ## 一、扩图（outpaint）中文模板
 
-把这张照片向[左/右/左右]扩展成[2.66:1超宽银幕/2:1]画幅，只生成蒙版白色区域，黑色区域一个像素都不许改。
+把这张照片向[左/右/左右]扩展成{width}x{height} 像素（左 {left_px}，右 {right_px}，起点 {paste_x},0），只生成蒙版白色区域，黑色区域一个像素都不许改。
 
 原图内容：[场景、主体位置、光线方向与时间、天气、地平线高度]。
 扩展区域只能延续原有环境：[天空与云层/山体走向/路面与路肩/海面/草地/建筑立面]，透视、地平线、消失点、光线方向、色温、景深、清晰度与原图完全连续，像同一台相机同一瞬间拍下的更宽画面。
@@ -13,7 +13,7 @@
 
 ## 二、扩图英文模板（模型英文更稳时）
 
-Outpaint this photo to a [2.66:1 ultra-wide cinematic / 2:1 Univisium] frame. Generate ONLY the white mask area; do not alter a single pixel of the black area.
+Outpaint this photo to {width}x{height} pixels (left {left_px}, right {right_px}, paste at {paste_x},0). Generate ONLY the white mask area; do not alter a single pixel of the black area.
 Scene: [subject, position, light direction, time of day, weather, horizon height].
 The extension must continue the existing environment only: [sky and clouds / mountain ridge / road and shoulder / sea / grassland / building facade], with identical perspective, horizon, vanishing point, light direction, color temperature, depth of field and sharpness, as if shot wider in the same instant on the same camera.
 Match the original color and noise. Do not add grading, grain, vignette or borders.
@@ -21,7 +21,7 @@ Forbidden: new people, vehicles, animals, text, signs, landmarks, duplicated con
 
 ## 三、合成与收尾
 
-1. 默认不裁高度，向左右补环境。使用 PNG 画布，记录正向原图 W、H 与画布宽 C。左上角为 ((C−W)//2, 0)，右侧多一像素时不可重新居中。
+1. 默认不裁高度，向左右补环境。使用 PNG 画布，记录正向原图 W、H 与画布宽 C。左上角只读本轮 meta 的 paste_x、paste_y，禁止重新居中。使用脚本注入本轮尺寸的 _prompt.txt。
 2. 合成前确认返回尺寸、尺度与位置。以固定背景线和主体边缘叠图核准；错位、缩放、变形时重新生成，禁止扭曲主体去迁就背景。
 3. 优先整块恢复原图，蒙版边界放在背景，羽化仅限新增背景。玩偶耳尖、绒毛、耳间空隙与邻近背景整体保护。生成区若出现第二道耳缘，清退该次结果，重新限定背景；禁止沿耳朵描边贴回。
 4. 调色前逐像素比对原图区（差值应全零），再以100%和200%交替查看原图与合成图，沿两侧接缝、耳廓、发丝、手指、文字及反射检查。原区零差仍需排除扩区重复轮廓。任何残影、重影、漂移都要返工。
@@ -29,7 +29,7 @@ Forbidden: new people, vehicles, animals, text, signs, landmarks, duplicated con
 
 ## 四、扩图量决策
 
-- 需扩宽度 ≤ 原图宽的60%：先查两侧是否适合延展。
+- 先排除不可扩侧，双侧不可扩就换画幅或 pad。需扩宽度 ≤ 原图宽的60%：先查两侧是否适合延展。
 - 60%–120%：可扩，背景须简单连续（天空、海、山、路、草地）；扩后重点查接缝与透视。
-- >120%（常见于竖图扩2.66:1）：优先保全高改2:1，只有不伤主体才可裁切；用户坚持时分两步扩（先扩到中间比例、检查、再扩到目标），每步都保原图区不动。 可先用 univisium 画布，再对合成图用 xpan。若最终目标就是 2:1，优先另制中间宽度的蒙版。
+- >120%（常见于竖图扩2.66:1）：优先保全高改2:1，只有不伤主体才可裁切；仅在背景可延展时自动分步扩（先扩到中间比例、检查、再扩到目标），每步都保原图区不动。 可先用 univisium 画布，再对合成图用 xpan。若最终目标就是 2:1，优先另制中间宽度的蒙版。
 - 扩图区含人脸/手/文字/复杂建筑：不扩该侧，换画幅或保全主体加边。

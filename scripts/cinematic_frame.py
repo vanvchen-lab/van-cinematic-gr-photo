@@ -8,12 +8,23 @@ Outpaint mode writes a canvas + mask (white = generate) + prompt file.
 Requires Pillow + numpy.
 """
 
-import tempfile, hashlib, io
-from contextlib import contextmanager
-import argparse, json, math, os, sys
+import argparse
+import io
+import json
+import math
+import os
+import sys
 from pathlib import Path
+
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps, ImageCms
+from PIL import Image, ImageFilter, ImageOps
+
+from safeguards import budget, digest, prompt, staged, validate
+
+try:
+    from PIL import ImageCms
+except ImportError:
+    ImageCms = None
 
 FORMATS = {
     # content_ratio, bar fraction of canvas height (landscape view), matte
@@ -198,20 +209,48 @@ def strip_bars(im, thresh=22):
     return im.crop((x, y, r, b))
 
 
-SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
-SRGB_BYTES = SRGB.tobytes()
+try:
+    SRGB = (
+        ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")) if ImageCms else None
+    )
+except (ImportError, OSError):
+    # Pillow may defer a native import failure until the first profile call.
+    SRGB = None
+SRGB_BYTES = SRGB.tobytes() if SRGB else None
 
 
 def working_rgb(raw, parser):
+    budget(raw.size)
+    if not SRGB:
+        parser.error("LittleCMS required for sRGB")
+    if raw.mode.startswith("I") or raw.mode == "F":
+        parser.error(
+            "high depth grey requires explicit full-range conversion to 8-bit sRGB"
+        )
+    if raw.mode != "LAB" and (
+        "A" in raw.getbands()
+        or "a" in raw.getbands()
+        or "transparency" in raw.info
+        or raw.mode == "P"
+    ):
+        if raw.convert("RGBA").getchannel("A").getextrema() != (255, 255):
+            parser.error("transparent pixels are unsupported")
     photo = ImageOps.exif_transpose(raw)
+    budget(photo.size)
     profile = raw.info.get("icc_profile")
+    if profile is None and "icc_profile" not in raw.info:
+        rgb = photo.convert("RGB")
+        rgb.info.clear()
+        return rgb
     if not profile:
-        return photo.convert("RGB")
+        parser.error("invalid empty ICC profile")
     try:
         src = ImageCms.ImageCmsProfile(io.BytesIO(profile))
         if photo.mode in ("P", "RGBA", "RGBX"):
             photo = photo.convert("RGB")
-        return ImageCms.profileToProfile(photo, src, SRGB, outputMode="RGB")
+        rgb = ImageCms.profileToProfile(photo, src, SRGB, outputMode="RGB")
+        rgb.info.clear()
+        return rgb
     except (ImageCms.PyCMSError, OSError, ValueError) as exc:
         parser.error(f"cannot convert embedded ICC to sRGB: {exc}")
 
@@ -237,35 +276,53 @@ def check_alignment(ref, patch, parser):
     h, w = ref.shape
     band = min(32, w)
     # Sample edges in each region separately so blank sky cannot dilute a shift.
-    regions = [("global", 0, w), ("left", 0, band), ("right", w-band, w)]
+    regions = [("global", 0, w), ("left", 0, band), ("right", w - band, w)]
+    if error:
+        print(
+            "manual review: check scale, repeating texture and shifts beyond ±16",
+            file=sys.stderr,
+        )
+        if w >= 96:
+            regions.extend(
+                (f"block-{i}", i * w // 4, (i + 1) * w // 4) for i in range(4)
+            )
     if error and w > 32:
-        regions.extend([("left-inner", 0, 8), ("right-inner", w-8, w)])
+        regions.extend([("left-inner", 0, 8), ("right-inner", w - 8, w)])
     for label, lo, hi in regions:
-        ry, rx = min(16, h//5), min(16, w//5)
-        left, right = max(lo, 1), min(hi, w-1)
+        ry, rx = min(16, h // 5), min(16, w // 5)
+        left, right = max(lo, 1), min(hi, w - 1)
         top = 1
-        if right <= left or h <= 2*top:
+        if right <= left or h <= 2 * top:
             print(f"alignment={label} manual review: small region", file=sys.stderr)
             continue
-        step = max(1, (right-left)//1024)
+        step = max(1, (right - left) // 1024)
         col = slice(left, right, step)
-        edge = abs(ref[top+1:h-top+1, col] - ref[top-1:h-top-1, col])
-        horizontal = abs(ref[top:-top, left+1:right+1:step] - ref[top:-top, left-1:right-1:step])
+        edge = abs(ref[top + 1 : h - top + 1, col] - ref[top - 1 : h - top - 1, col])
+        horizontal = abs(
+            ref[top:-top, left + 1 : right + 1 : step]
+            - ref[top:-top, left - 1 : right - 1 : step]
+        )
         # Motion along a uniform line cannot be inferred from that line.
-        if not (horizontal >= 12).any():
+        horizontal_step = abs(
+            ref[top:-top, col] - ref[top:-top, left - 1 : right - 1 : step]
+        )
+        vertical_step = abs(ref[top:-top, col] - ref[top - 1 : h - top - 1, col])
+        if not (horizontal >= 12).any() and not (horizontal_step >= 12).any():
             rx = 0
-        if not (edge >= 12).any():
+        if not (edge >= 12).any() and not (vertical_step >= 12).any():
             ry = 0
         edge += horizontal
+        edge = np.maximum(edge, vertical_step)
+        edge = np.maximum(edge, horizontal_step)
         y, x = np.nonzero(edge >= 12)
         if len(y) < 16:
             print(f"alignment={label} manual review: low texture", file=sys.stderr)
             continue
         if not error:
             continue
-        idx = np.linspace(0, len(y)-1, min(2048, len(y)), dtype=int)
-        y, x = y[idx]+top, x[idx]*step+left
-        centre = ref[y,x]
+        idx = np.linspace(0, len(y) - 1, min(2048, len(y)), dtype=int)
+        y, x = y[idx] + top, x[idx] * step + left
+        centre = ref[y, x]
 
         original_error = abs(centre - patch[y, x])
         baseline = original_error.mean()
@@ -285,28 +342,40 @@ def check_alignment(ref, patch, parser):
         best = (baseline, 0, 0)
         for stride in (4, 2, 1):
             _, cy, cx = best
-            radius = 16 if stride == 4 else 2*stride
-            for dy in range(max(-ry,cy-radius), min(ry,cy+radius)+1, stride):
-                for dx in range(max(-rx,cx-radius), min(rx,cx+radius)+1, stride):
-                    value = score(dy,dx)
-                    if (value, abs(dy)+abs(dx)) < (best[0], abs(best[1])+abs(best[2])):
-                        best = value, dy, dx
-        if best[0] > baseline * .5:
-            # A thin line may lie entirely between coarse samples.
-            for dy in range(-ry, ry+1):
-                for dx in range(-rx, rx+1):
+            radius = 16 if stride == 4 else 2 * stride
+            for dy in range(max(-ry, cy - radius), min(ry, cy + radius) + 1, stride):
+                for dx in range(
+                    max(-rx, cx - radius), min(rx, cx + radius) + 1, stride
+                ):
                     value = score(dy, dx)
-                    if (value, abs(dy)+abs(dx)) < (best[0], abs(best[1])+abs(best[2])):
+                    if (value, abs(dy) + abs(dx)) < (
+                        best[0],
+                        abs(best[1]) + abs(best[2]),
+                    ):
+                        best = value, dy, dx
+        if best[0] > baseline * 0.5:
+            # A thin line may lie entirely between coarse samples.
+            for dy in range(-ry, ry + 1):
+                for dx in range(-rx, rx + 1):
+                    value = score(dy, dx)
+                    if (value, abs(dy) + abs(dx)) < (
+                        best[0],
+                        abs(best[1]) + abs(best[2]),
+                    ):
                         best = value, dy, dx
         value, dy, dx = best
         if score(dy, 0) == value:
             dx = 0
         if score(0, dx) == value:
             dy = 0
-        if value + 1 < baseline * .7:
-            parser.error(f"shifted {label} dy={dy} dx={dx} edge_mae={baseline:.2f}->{value:.2f}")
+        if value + 1 < baseline * 0.7:
+            parser.error(
+                f"shifted {label} dy={dy} dx={dx} edge_mae={baseline:.2f}->{value:.2f}"
+            )
         if baseline > 12:
-            print(f"alignment={label} manual review: uncertain structure", file=sys.stderr)
+            print(
+                f"alignment={label} manual review: uncertain structure", file=sys.stderr
+            )
 
 
 def seam_run(a, b):
@@ -315,14 +384,14 @@ def seam_run(a, b):
     if n < 2:
         return 0
     jump = abs(a[:, -1] - b[:, 0]).mean(1)
-    local = np.concatenate([abs(np.diff(z,axis=1)).mean(2) for z in (a,b)],axis=1)
-    unusual = jump > np.maximum(36, 4*np.median(local,axis=1))
+    local = np.concatenate([abs(np.diff(z, axis=1)).mean(2) for z in (a, b)], axis=1)
+    unusual = jump > np.maximum(36, 4 * np.median(local, axis=1))
     returns = np.zeros(len(a), dtype=bool)
-    for i in range(1,min(n,4)):
-        for outer, inner in ((a[:, -1-i], b[:, 0]), (b[:, i], a[:, -1])):
-            returns |= abs(outer-inner).mean(1) < jump*.35
+    for i in range(1, min(n, 4)):
+        for outer, inner in ((a[:, -1 - i], b[:, 0]), (b[:, i], a[:, -1])):
+            returns |= abs(outer - inner).mean(1) < jump * 0.35
     edges = np.flatnonzero(np.diff(np.r_[False, unusual & returns, False]))
-    return int(np.max(edges[1::2]-edges[::2], initial=0))
+    return int(np.max(edges[1::2] - edges[::2], initial=0))
 
 
 def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
@@ -343,6 +412,9 @@ def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
     return im.crop((0, y, w, y + nh))
 
 
+EFFECT_ROWS = 256
+
+
 def grade(
     im,
     recipe,
@@ -354,18 +426,30 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
+    masks=None,
 ):
     r = RECIPES[recipe]
     w, h = im.size
     src = np.asarray(im)
-    light = np.asarray(im.convert("L"))
+    cache = {} if masks is None else masks
+
+    def shared(key, make):
+        if key not in cache:
+            cache[key] = np.asarray(make())
+            cache[key].setflags(write=False)
+        return cache[key]
+
     if spatial:
-        # Blur only the highlight mask, never the detail layer.
-        glow = Image.fromarray(np.maximum(light, 180) - 180)
-        halo = np.asarray(glow.filter(ImageFilter.GaussianBlur(max(2, w / 180))))
-        # Halation: strong highlights bleed a red-orange fringe (film base reflection).
-        hot = Image.fromarray(np.maximum(light, 205) - 205)
-        halation = np.asarray(hot.filter(ImageFilter.GaussianBlur(max(3, w / 110))))
+        light = shared("light", lambda: im.convert("L"))
+
+        def blur(threshold, radius):
+            return Image.fromarray(np.maximum(light, threshold) - threshold).filter(
+                ImageFilter.GaussianBlur(radius)
+            )
+
+        if recipe not in ("mono", "hardmono"):
+            halo = shared("halo", lambda: blur(180, max(2, w / 180)))
+            halation = shared("halation", lambda: blur(205, max(3, w / 110)))
     dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1) if spatial else 0.0
     rng = np.random.default_rng(seed)
     result = np.empty_like(src)
@@ -374,7 +458,9 @@ def grade(
     unit = lambda z: np.clip(z, 0, 1)
     dusk = recipe in ("bluehour", "golden")
     if spatial and (dusk or recipe == "positive"):
-        guide = np.asarray(im.filter(ImageFilter.GaussianBlur(max(2, w / 160))))
+        guide = shared(
+            "guide", lambda: im.filter(ImageFilter.GaussianBlur(max(2, w / 160)))
+        )
         height = np.linspace(0, 1, h, dtype=np.float32)[:, None]
     for start in range(0, h, 192):
         rows = slice(start, start + 192)
@@ -590,45 +676,56 @@ def grade(
         result[rows] = np.rint(unit(color) * 255).astype(np.uint8)
     out = Image.fromarray(result)
     if spatial and (hdf or drc or clarity):
-        arr = np.asarray(out).astype(np.float32) / 255
-        lum = arr @ np.array([0.213, 0.715, 0.072], dtype=np.float32)
+        # Keep the DRC float values until clarity has used its rounded guide.
         if drc:
-            # Monotonic shoulder/toe curve (per channel): lifts shadows and
-            # rolls highlights without ever reversing grey order.
-            hi = float((light > 242).mean())
-            lo = float((light < 12).mean())
-            k = drc * min(1.0, (hi + lo) * 6 + 0.25)
-            lift = 0.03 * k * (1 - arr) * np.clip((0.35 - arr) / 0.35, 0, 1) ** 2
-            roll = 0.18 * k * arr * (1 - arr) * np.clip((arr - 0.6) / 0.4, 0, 1)
-            arr = np.clip(arr + lift - roll, 0, 1)
-            lum = arr @ np.array([0.213, 0.715, 0.072], dtype=np.float32)
-        if clarity:
-            # Mid-frequency contrast from the current stage; strong edges get
-            # less gain and overshoot is capped, so no new light/dark halo.
-            cur = Image.fromarray(np.rint(np.clip(arr, 0, 1) * 255).astype(np.uint8))
-            grey = cur.convert("L")
-            blur = np.asarray(
-                grey.filter(ImageFilter.GaussianBlur(max(3, w / 90))), dtype=float
-            )
-            low = np.asarray(grey.filter(ImageFilter.MinFilter(3)), dtype=float)
-            high = np.asarray(grey.filter(ImageFilter.MaxFilter(3)), dtype=float)
-            y = np.asarray(grey, dtype=float)
-            gain = clarity * 0.55 * np.clip(1 - (high - low) / 60, 0, 1)
-            delta = np.clip((y - blur) * gain, low - y, high - y)
-            arr = np.clip(arr + np.clip(delta, -5, 5)[..., None] / 255, 0, 1)
-        out = Image.fromarray(np.rint(np.clip(arr, 0, 1) * 255).astype(np.uint8))
-        if hdf:
-            # GR HDF highlight diffusion: white soft glow from highlights.
-            hl = Image.fromarray(np.maximum(np.asarray(out.convert("L")), 150) - 150)
-            glow = (
-                np.asarray(hl.filter(ImageFilter.GaussianBlur(max(4, w / 60)))).astype(
-                    np.float32
+            k = drc * min(1.0, ((light > 242).mean() + (light < 12).mean()) * 6 + 0.25)
+
+        def adjusted(rows):
+            arr = result[rows].astype(np.float32) / 255
+            if drc:
+                lift = 0.03 * k * (1 - arr) * np.clip((0.35 - arr) / 0.35, 0, 1) ** 2
+                roll = 0.18 * k * arr * (1 - arr) * np.clip((arr - 0.6) / 0.4, 0, 1)
+                arr = np.clip(arr + lift - roll, 0, 1)
+            return arr
+
+        def quantize(a):
+            return np.rint(np.clip(a, 0, 1) * 255).astype(np.uint8)
+
+        radius = max(3, w / 90)
+        overlap = math.ceil(radius * 3) + 4 if clarity else 0
+        processed = np.empty_like(result)
+        for start in range(0, h, EFFECT_ROWS):
+            end = min(start + EFFECT_ROWS, h)
+            lo = max(0, start - overlap)
+            core = slice(start - lo, end - lo)
+            arr = adjusted(slice(lo, min(h, end + overlap)))
+            if clarity:
+                grey = Image.fromarray(quantize(arr)).convert("L")
+
+                def channel(filt):
+                    return np.asarray(grey.filter(filt))[core].astype(float)
+
+                blur = channel(ImageFilter.GaussianBlur(radius))
+                low = channel(ImageFilter.MinFilter(3))
+                high = channel(ImageFilter.MaxFilter(3))
+                y = np.asarray(grey)[core].astype(float)
+                gain = clarity * 0.55 * np.clip(1 - (high - low) / 60, 0, 1)
+                delta = np.clip((y - blur) * gain, low - y, high - y)
+                processed[start:end] = quantize(
+                    arr[core] + np.clip(delta, -5, 5)[..., None] / 255
                 )
-                / 105
-            )
-            arr = np.asarray(out).astype(np.float32) / 255
-            arr = 1 - (1 - arr) * (1 - np.clip(glow * hdf * 0.55, 0, 1)[..., None])
-            out = Image.fromarray(np.rint(np.clip(arr, 0, 1) * 255).astype(np.uint8))
+            else:
+                processed[start:end] = quantize(arr)
+        if hdf:
+            light_out = np.asarray(Image.fromarray(processed).convert("L"))
+            hl = Image.fromarray(np.maximum(light_out, 150) - 150)
+            glow = np.asarray(hl.filter(ImageFilter.GaussianBlur(max(4, w / 60))))
+            for start in range(0, h, 192):
+                rows = slice(start, start + 192)
+                arr = processed[rows].astype(np.float32) / 255
+                mix = np.clip(glow[rows].astype(np.float32) / 105 * hdf * 0.55, 0, 1)
+                processed[rows] = quantize(1 - (1 - arr) * (1 - mix[..., None]))
+        out = Image.fromarray(processed)
     if spatial and grain_scale:
         # Apply grain once, in strips, after all optical effects.
         result = np.asarray(out).copy()
@@ -660,12 +757,12 @@ def letterbox(content, fmt, bar_scale=1.0):
         # 2:1 canvas, border ~5.5% each side; content ratio already 2:1
         bw = round(w * 0.055 / 0.89)
         bh = round(h * 0.055 / 0.89)  # border = 5.5% of canvas
-        canvas = Image.new("RGB", (w + 2 * bw, h + 2 * bh), (14, 14, 14))
+        canvas = Image.new("RGB", budget((w + 2 * bw, h + 2 * bh)), (14, 14, 14))
         canvas.paste(content, (bw, bh))
         return canvas
     # bars each 16.6% of canvas height -> bar = 0.166/(1-2*0.166) * content_h
     bar = round(h * f["bar"] / (1 - 2 * f["bar"]) * bar_scale)
-    canvas = Image.new("RGB", (w, h + 2 * bar), (0, 0, 0))
+    canvas = Image.new("RGB", budget((w, h + 2 * bar)), (0, 0, 0))
     canvas.paste(content, (0, bar))
     return canvas
 
@@ -693,23 +790,8 @@ def straighten(im, tilt):
     return rot.crop((x, y, x + cw, y + ch)), tilt
 
 
-def preview_sheet(
-    im,
-    ratio,
-    focal_y,
-    focal_x,
-    strength=1.0,
-    grain=1.0,
-    vignette=1.0,
-    hdf=0.0,
-    drc=0.0,
-    clarity=0.0,
-    fit="crop",
-    width=0,
-    grid="thirds",
-    rect=None,
-):
-    from PIL import ImageDraw, ImageFont
+def preview_font():
+    from PIL import ImageFont
 
     ZH = {
         "positive": "正片",
@@ -728,23 +810,55 @@ def preview_sheet(
         "flash": "闪光直打",
     }
     font = None
-    paths = os.getenv("VAN_CJK_FONT", "").split(os.pathsep) if os.getenv("VAN_CJK_FONT") else [
-        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "C:/Windows/Fonts/msyh.ttc",
-    ]
+    paths = (
+        os.getenv("VAN_CJK_FONT", "").split(os.pathsep)
+        if os.getenv("VAN_CJK_FONT")
+        else [
+            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+            "C:/Windows/Fonts/msyh.ttc",
+        ]
+    )
     for path in paths:
         try:
             candidate = ImageFont.truetype(path, 17)
             missing = bytes(candidate.getmask(chr(0xFFFF)))
-            if all(bytes(candidate.getmask(ch)) != missing for ch in set("".join(ZH.values()))):
+            if all(
+                bytes(candidate.getmask(ch)) != missing
+                for ch in set("".join(ZH.values()))
+            ):
                 font = candidate
                 break
         except (OSError, ValueError):
             continue
     if font is None:
-        print("WARNING font: " + " ".join(f"{k}={v}" for k,v in ZH.items()), file=sys.stderr)
+        print(
+            "WARNING font: " + " ".join(f"{k}={v}" for k, v in ZH.items()),
+            file=sys.stderr,
+        )
+    return font, ZH
+
+
+def preview_sheet(
+    im,
+    ratio,
+    focal_y,
+    focal_x,
+    strength=1.0,
+    grain=1.0,
+    vignette=1.0,
+    hdf=0.0,
+    drc=0.0,
+    clarity=0.0,
+    fit="crop",
+    width=0,
+    grid="thirds",
+    rect=None,
+):
+    from PIL import ImageDraw
+
+    font, ZH = preview_font()
     small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
     thumb_w = 440
     thumb_h = round(thumb_w * box[1] / box[0])
@@ -754,10 +868,12 @@ def preview_sheet(
     rows = (len(names) + 1) // 2
     sheet = Image.new("RGB", (cols * thumb_w, rows * (thumb_h + 26)), (18, 18, 18))
     d = ImageDraw.Draw(sheet)
+    masks = {}
     for i, name in enumerate(names):
         g = grade(
             small,
             name,
+            masks=masks,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -870,10 +986,13 @@ def compose(im, ratio, fit, width, fy, fx, rect=None):
             raise ValueError(f"--width would upscale crop beyond {photo.width}px")
         if width and width != photo.width:
             photo = photo.resize((width, round(width / ratio)), Image.LANCZOS)
-        print(f"source={im.size} content={photo.size} canvas={photo.size}", file=sys.stderr)
+        print(
+            f"source={im.size} content={photo.size} canvas={photo.size}",
+            file=sys.stderr,
+        )
         return photo, photo.size
     w = width or max(im.width, round(im.height * ratio))
-    box = (w, max(1, round(w / ratio)))
+    box = budget((w, max(1, round(w / ratio))))
     scale = min(1, w / im.width, box[1] / im.height)
     size = tuple(max(1, round(n * scale)) for n in im.size)
     print(f"source={im.size} content={size} canvas={box}", file=sys.stderr)
@@ -888,24 +1007,19 @@ def pad(photo, box):
     return canvas
 
 
-@contextmanager
-def staged(targets, overwrite):
-    with tempfile.TemporaryDirectory(dir=targets[0].parent) as folder:
-        paths = [Path(folder) / t.name for t in targets]
-        yield paths[0]
-        for src, dst in zip(paths, targets):
-            if overwrite:
-                os.replace(src, dst)
-            else:
-                os.link(src, dst)
-
-
 def verify(path, im, x):
+    count = maximum = 0
     with Image.open(path) as saved:
-        patch = saved.crop((x, 0, x + im.width, im.height))
-        diff = abs(np.asarray(patch, dtype=int) - np.asarray(im))
-    count = np.any(diff, axis=2).sum()
-    print(f"changed_pixels={count} max_delta={diff.max()}")
+        if saved.mode != "RGB" or "transparency" in saved.info:
+            raise ValueError("expected opaque RGB without tRNS")
+        for y in range(0, im.height, 128):
+            end = min(y + 128, im.height)
+            patch = saved.crop((x, y, x + im.width, end))
+            ref = im.crop((0, y, im.width, end))
+            diff = abs(np.asarray(patch, np.int16) - np.asarray(ref))
+            count += np.any(diff, axis=2).sum()
+            maximum = max(maximum, diff.max())
+    print(f"changed_pixels={count} max_delta={maximum}")
     if count:
         raise ValueError("original region changed")
 
@@ -916,19 +1030,33 @@ def seams(canvas, x, w):
         if not n:
             continue
         import vision
+
         result = vision.lines(canvas, k, min(w, space))
         if result is None:
             print(f"lines={side} skipped", file=sys.stderr)
         else:
             total, gaps = result
             status = "WARNING" if gaps else ("OK" if total else "NO_EVIDENCE")
-            print(f"{status} lines={side} segments={total} unmatched_y={gaps}", file=sys.stderr)
+            print(
+                f"{status} lines={side} segments={total} unmatched_y={gaps}",
+                file=sys.stderr,
+            )
         a, b = np.split(
             np.asarray(canvas.crop((k - n, 0, k + n, canvas.height)), dtype=float),
             2,
             axis=1,
         )
-        colour = abs(a.mean(1) - b.mean(1)).mean()
+        residual = abs(a.mean(1) - b.mean(1)).mean(1)
+        colour = residual.mean()
+        if len(residual) >= 16:
+            windows = np.lib.stride_tricks.sliding_window_view(residual, 16)
+            persistent = np.percentile(windows, 25, axis=1) > 48
+            bounds = np.flatnonzero(np.diff(np.r_[False, persistent, False]))
+            for lo, hi in bounds.reshape(-1, 2):
+                print(
+                    f"WARNING local_band={side} rows=[{lo},{hi + 15}) manual review",
+                    file=sys.stderr,
+                )
 
         def sharp(z):
             return sum(abs(np.diff(z, axis=i)).mean() for i in (0, 1) if z.shape[i] > 1)
@@ -943,7 +1071,30 @@ def seams(canvas, x, w):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        allow_abbrev=False,
+        epilog=(
+            "frame: recipe, presentation, XPan bar-scale. frame/preview: width, fit, "
+            "crop focal or smart-crop, grid and grade controls. outpaint-canvas: "
+            "target-width, left-frac. merge: generated, meta, inherited format. "
+            "All: format, strip-bars, straighten, overwrite. --self-check runs alone."
+        ),
+    )
+    if sys.argv[1:] == ["--self-check"]:
+        from PIL import features
+
+        import vision
+
+        print("CMS", bool(SRGB), "FreeType", features.check("freetype2"))
+        print("CJK", bool(preview_font()[0]))
+        vision.diagnostics()
+        return 0
+    p.add_argument(
+        "--require-protection",
+        action="store_true",
+        help="require working face and hand detectors with smart-crop",
+    )
     p.add_argument("input")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
@@ -966,8 +1117,11 @@ def main():
         default="landscape",
         help="phone = rotate 90 CW into portrait canvas like the references",
     )
-    p.add_argument("--smart-crop", action="store_true",
-                   help="protect detected faces/hands and maximize saliency")
+    p.add_argument(
+        "--smart-crop",
+        action="store_true",
+        help="protect detected faces/hands and maximize saliency",
+    )
     p.add_argument("--focal-x", type=float)
     p.add_argument("--focal-y", type=float)
     p.add_argument("--strength", type=float, default=1.0)
@@ -1018,8 +1172,34 @@ def main():
     p.add_argument("--meta", type=Path)
     p.add_argument("--target-width", type=int, help="intermediate canvas width")
     args = p.parse_args()
-    if args.smart_crop and (args.mode not in ("frame", "preview") or args.fit != "crop"
-                            or args.focal_x is not None or args.focal_y is not None):
+    explicit = {a.split("=")[0] for a in sys.argv[1:] if a.startswith("--")}
+    if args.require_protection and not args.smart_crop:
+        p.error("--require-protection requires --smart-crop")
+    ignored = set()
+    if args.mode != "frame":
+        ignored.update(("recipe", "presentation", "bar-scale"))
+    if args.mode not in ("frame", "preview"):
+        ignored.update(
+            "width fit strength grain vignette hdf drc clarity grid focal-x focal-y".split()
+        )
+    if args.mode != "outpaint-canvas":
+        ignored.add("left-frac")
+    if args.fit == "pad":
+        ignored.update(("focal-x", "focal-y"))
+    if args.format == "univisium":
+        ignored.add("bar-scale")
+    for key in sorted(ignored):
+        if "--" + key in explicit:
+            print(f"WARNING ignored --{key} in this mode", file=sys.stderr)
+    args.explicit = explicit
+    if not 0 <= args.width <= 32768:
+        p.error("reduce width to 0..32768")
+    if args.smart_crop and (
+        args.mode not in ("frame", "preview")
+        or args.fit != "crop"
+        or args.focal_x is not None
+        or args.focal_y is not None
+    ):
         p.error("--smart-crop requires frame/preview, crop and no manual focal")
     if args.focal_x is None:
         args.focal_x = 0.5
@@ -1031,26 +1211,28 @@ def main():
         p.error("merge requires --generated and --meta exclusively")
     if args.target_width is not None and args.mode != "outpaint-canvas":
         p.error("--target-width requires outpaint-canvas")
-    if args.width and round(args.width / FORMATS[args.format]["ratio"]) < 1:
+    if (
+        args.mode in ("frame", "preview")
+        and args.width
+        and round(args.width / FORMATS[args.format]["ratio"]) < 1
+    ):
         p.error("width produces zero height")
     # Validate before touching any file: out-of-range focus used to save an
     # all-black frame and report success.
     for name in ("focal_x", "focal_y", "hdf", "drc", "clarity", "left_frac"):
         v = getattr(args, name)
         if not math.isfinite(v) or not 0 <= v <= 1:
-            p.error(f"--{name.replace('_','-')} must be within [0, 1], got {v}")
+            p.error(f"--{name.replace('_', '-')} must be within [0, 1], got {v}")
     for name in ("strength", "grain", "vignette"):
         v = getattr(args, name)
-        if not math.isfinite(v) or v < 0:
-            p.error(f"--{name} must be a finite number >= 0, got {v}")
+        if not math.isfinite(v) or v < 0 or v > 1e6:
+            p.error(f"--{name} must be a finite number within 0..1000000, got {v}")
     if args.bar_scale is not None and (
-        not math.isfinite(args.bar_scale) or args.bar_scale < 0
+        not math.isfinite(args.bar_scale) or not 0 <= args.bar_scale <= 32768
     ):
-        p.error("--bar-scale must be a finite number >= 0")
+        p.error("--bar-scale must be a finite number within 0..1000000")
     if not math.isfinite(args.straighten) or abs(args.straighten) >= 45:
         p.error("--straighten must be within (-45, 45) degrees")
-    if args.width < 0:
-        p.error("--width must be >= 0")
     # Output guard: never overwrite the input; existing outputs need opt-in.
     out_path = Path(args.output)
     if args.mode in ("merge", "outpaint-canvas") and out_path.suffix.lower() != ".png":
@@ -1075,15 +1257,18 @@ def main():
             p.error(
                 f"unsafe or existing output: {t} (use --overwrite for regular files)"
             )
-    with staged(targets, args.overwrite) as dest:
-        try:
-            return render(args, p, dest)
-        except ValueError as exc:
-            p.error(str(exc))
+    try:
+        with staged(targets, args.overwrite) as dest:
+            message = render(args, p, dest)
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        p.error(str(exc))
+    print(message)
+    return 0
 
 
 def render(args, p, dest):
     with Image.open(args.input) as raw:
+        budget(raw.size)
         exif = raw.getexif().get(274, 1)
         im = working_rgb(raw, p)
     hint = "landscape" if im.width >= im.height else "portrait"
@@ -1110,37 +1295,53 @@ def render(args, p, dest):
     ratio = FORMATS[args.format]["ratio"]
 
     if args.mode == "merge":
-        meta = json.loads(args.meta.read_text())
+        if args.meta.stat().st_size > 65536:
+            p.error("oversized metadata")
+        try:
+            meta = json.loads(args.meta.read_text())
+        except RecursionError:
+            p.error("invalid nested metadata")
         with Image.open(args.generated) as raw:
             generated = working_rgb(raw, p)
-        x = meta["paste_x"]
-        if (
-            list(generated.size) != meta["canvas"]
-            or list(im.size) != meta["original"]
-            or generated.height != im.height
-            or not 0 <= x <= generated.width - im.width
-            or meta["paste_y"] != 0
-            or x != meta["left_px"]
-            or meta["right_px"] != generated.width - im.width - x
-            or meta["sha256"] != hashlib.sha256(im.tobytes()).hexdigest()
-        ):
-            p.error("source or alignment mismatch")
+        x = validate(
+            meta,
+            im,
+            generated,
+            args.format if "--format" in args.explicit else None,
+            FORMATS,
+        )
         # Reject displaced or unrelated centres before restoring original pixels.
         ref = np.asarray(im.convert("L"), dtype=np.int16)
         patch = np.asarray(
             generated.crop((x, 0, x + im.width, im.height)).convert("L"), dtype=np.int16
         )
         check_alignment(ref, patch, p)
+        # Corresponding blocks, including isoluminant colour boundaries.
+        for y in range(0, im.height, 256):
+            for i in range(0, im.width, 256):
+                r, b = min(im.width, i + 256), min(im.height, y + 256)
+                a = im.crop((i, y, r, b))
+                z = generated.crop((i + x, y, r + x, b))
+                if a.tobytes() == z.tobytes():
+                    continue
+                for channel in ("Cb", "Cr"):
+                    u, v = (
+                        np.asarray(pic.convert("YCbCr").getchannel(channel), np.int16)
+                        for pic in (a, z)
+                    )
+                    if np.ptp(u) >= 24 and np.max(abs(u - v)) >= 8:
+                        print(f"chroma={channel} block={i},{y}")
+                        check_alignment(u, v, p)
         generated.paste(im, (x, 0))
         generated.save(dest, icc_profile=SRGB_BYTES)
         verify(dest, im, x)
         seams(generated, x, im.width)
-        print(f"merged={args.output}")
-        return 0
+        return f"merged={args.output}"
     rect = None
     if args.smart_crop:
         import vision
-        regions = vision.detect(im)
+
+        regions = vision.protected(vision.detect(im), args.require_protection)
         try:
             rect = vision.choose(im, ratio, regions)
         except ValueError as exc:
@@ -1168,8 +1369,7 @@ def render(args, p, dest):
             rect=rect,
         )
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
-        print(f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}")
-        return 0
+        return f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}"
     if args.mode == "outpaint-canvas":
         # scale original to content height, center on wider canvas
         target_w = max(im.width, round(im.height * ratio))
@@ -1179,9 +1379,14 @@ def render(args, p, dest):
             if not im.width < args.target_width <= target_w:
                 p.error("intermediate width outside expansion range")
             target_w = args.target_width
+        budget((target_w, im.height))
         canvas = Image.new("RGB", (target_w, im.height), (0, 0, 0))
         mask = Image.new("L", (target_w, im.height), 255)
-        x = round((target_w - im.width) * args.left_frac)
+        x = (
+            round((target_w - im.width) * args.left_frac)
+            if "--left-frac" in args.explicit
+            else (target_w - im.width) // 2
+        )
         canvas.paste(im, (x, 0))
         mask.paste(0, (x, 0, x + im.width, im.height))
         out = dest
@@ -1190,38 +1395,32 @@ def render(args, p, dest):
         mask_path = out.with_name(out.stem + "_mask.png")
         mask.save(mask_path)
         prompt_path = out.with_name(out.stem + "_prompt.txt")
-        prompt_path.write_text(
-            f"Outpaint to {target_w}x{im.height}. Generate ONLY the white mask area; keep the black "
-            f"area pixel-identical. Continue the existing environment with identical "
-            f"perspective, horizon, light direction, color temperature, depth of field "
-            f"and sharpness. Match existing noise and color. Do not apply "
-            f"a grade, vignette or border. No new people, vehicles, text "
-            f"or signs, landmarks or duplicate subject edges. See references/prompt-templates.md for the full template.\n"
-        )
         meta_path = out.with_name(out.stem + "_meta.json")
-        meta_path.write_text(
-            json.dumps(
-                dict(
-                    sha256=hashlib.sha256(im.tobytes()).hexdigest(),
-                    canvas=[target_w, im.height],
-                    original=[im.width, im.height],
-                    paste_x=x,
-                    paste_y=0,
-                    left_px=x,
-                    right_px=target_w - im.width - x,
-                    ratio=ratio,
-                ),
-                indent=2,
-            )
+        meta = dict(
+            version=2,
+            format=args.format,
+            final_width=round(im.height * ratio),
+            sha256=digest(im),
+            canvas_sha256=digest(canvas),
+            canvas=list(canvas.size),
+            original=list(im.size),
+            paste_x=x,
+            paste_y=0,
+            left_px=x,
+            right_px=target_w - im.width - x,
+            ratio=ratio,
         )
-        print(
+        prompt_path.write_text(prompt(meta))
+        meta_path.write_text(json.dumps(meta))
+        return (
             f"canvas={args.output} {canvas.size} mask={mask_path.name} prompt={prompt_path.name} meta={meta_path.name} "
             f"expand_px={target_w - im.width} left={x} right={target_w - im.width - x} "
-            f"({(target_w/im.width-1)*100:.0f}% wider)"
+            f"({(target_w / im.width - 1) * 100:.0f}% wider)"
         )
-        return 0
 
-    content, box = compose(im, ratio, args.fit, args.width, args.focal_y, args.focal_x, rect)
+    content, box = compose(
+        im, ratio, args.fit, args.width, args.focal_y, args.focal_x, rect
+    )
     content = grade(
         content,
         args.recipe,
@@ -1244,11 +1443,10 @@ def render(args, p, dest):
     if args.presentation == "phone":
         out_im = out_im.rotate(-90, expand=True)  # landscape top -> portrait right
     out_im.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
-    print(
+    return (
         f"saved={args.output} size={out_im.size} content_ratio={ratio} "
         f"format={args.format} recipe={args.recipe}"
     )
-    return 0
 
 
 if __name__ == "__main__":

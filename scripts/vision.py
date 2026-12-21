@@ -1,68 +1,160 @@
 """Local crop constraints and seam diagnostics. Optional imports stay lazy."""
+
+import ctypes
 import math
+import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
 
+FILES = {
+    "face": "blaze_face_short_range.tflite",
+    "hand": "hand_landmarker.task",
+    "yunet": "face_detection_yunet_2023mar.onnx",
+}
 
-def detect(im):
-    boxes = []
+
+def models():
+    return Path(os.getenv("VAN_MODEL_DIR", Path(sys.prefix) / "models"))
+
+
+def native():
+    folder = Path(
+        os.getenv("VAN_NATIVE_DIR", Path(sys.prefix) / "usr/lib/x86_64-linux-gnu")
+    )
+    for lib in ("libEGL.so.1", "libGLESv2.so.2"):
+        ctypes.CDLL(str(folder / lib) if (folder / lib).exists() else lib)
+
+
+def diagnostics():
+    for kind, name in FILES.items():
+        print(kind, models() / name, (models() / name).is_file())
     try:
-        import ctypes
-        native = Path(sys.prefix) / "usr/lib/x86_64-linux-gnu"
-        for lib in ("libEGL.so.1", "libGLESv2.so.2"):
-            if (native / lib).exists():
-                ctypes.CDLL(str(native / lib))
-        import mediapipe as mp
-        from mediapipe.tasks.python import vision
-        from mediapipe.tasks.python import BaseOptions
-        image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.asarray(im).copy())
-    except Exception as exc:
-        print(f"WARNING MediaPipe unavailable: {exc}", file=sys.stderr)
-        return boxes
+        native()
+        print("EGL/GLES OK")
+    except OSError as exc:
+        print("EGL/GLES", exc)
+    import importlib
 
-    models = Path(sys.prefix) / "models"
+    for module in ("cv2", "mediapipe"):
+        try:
+            print(module, importlib.import_module(module).__version__)
+        except Exception as exc:
+            print(module, exc)
+
+
+@dataclass
+class Detection:
+    status: str
+    boxes: list
+    reason: str = ""
+
+
+def infer(im, kind):
+    path = models() / FILES[kind]
+    if not path.is_file():
+        raise FileNotFoundError(path)
     w, h = im.size
+    if kind == "yunet":
+        import cv2
 
-    def keep(kind, l, t, r, b):
-        dx, dy = (r-l)*0.15, (b-t)*0.15
-        box = (max(0, math.floor(l-dx)), max(0, math.floor(t-dy)),
-               min(w, math.ceil(r+dx)), min(h, math.ceil(b+dy)))
-        boxes.append(box)
-        print(f"{kind}={box}", file=sys.stderr)
-
+        thumb = im.copy()
+        thumb.thumbnail((1600, 1600))
+        detector = cv2.FaceDetectorYN.create(str(path), "", thumb.size, 0.8)
+        faces = detector.detect(cv2.cvtColor(np.asarray(thumb), cv2.COLOR_RGB2BGR))[1]
+        if faces is not None:
+            for x, y, a, b in faces[:, :4].tolist():
+                yield (
+                    x * w / thumb.width,
+                    y * h / thumb.height,
+                    (x + a) * w / thumb.width,
+                    (y + b) * h / thumb.height,
+                )
+        return
     try:
-        opts = vision.FaceDetectorOptions(base_options=BaseOptions(
-            model_asset_path=str(models / "blaze_face_short_range.tflite")))
+        native()
+    except OSError:
+        pass  # MediaPipe may supply its own libraries.
+    import mediapipe as mp
+    from mediapipe.tasks.python import BaseOptions, vision
+
+    image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.asarray(im).copy())
+    base = BaseOptions(model_asset_path=str(path))
+    if kind == "face":
+        opts = vision.FaceDetectorOptions(base_options=base)
         with vision.FaceDetector.create_from_options(opts) as detector:
             for face in detector.detect(image).detections:
                 a = face.bounding_box
-                keep("face", a.origin_x, a.origin_y, a.origin_x+a.width, a.origin_y+a.height)
-    except Exception as exc:
-        print(f"WARNING face detector unavailable: {exc}", file=sys.stderr)
-    try:
-        opts = vision.HandLandmarkerOptions(num_hands=8, base_options=BaseOptions(
-            model_asset_path=str(models / "hand_landmarker.task")))
+                yield (
+                    a.origin_x,
+                    a.origin_y,
+                    a.origin_x + a.width,
+                    a.origin_y + a.height,
+                )
+    else:
+        opts = vision.HandLandmarkerOptions(num_hands=8, base_options=base)
         with vision.HandLandmarker.create_from_options(opts) as detector:
             for hand in detector.detect(image).hand_landmarks:
-                xs, ys = zip(*((p.x*w, p.y*h) for p in hand))
-                keep("hand", min(xs), min(ys), max(xs), max(ys))
-    except Exception as exc:
-        print(f"WARNING hand detector unavailable: {exc}", file=sys.stderr)
-    return boxes
+                xs, ys = zip(*((p.x * w, p.y * h) for p in hand))
+                yield min(xs), min(ys), max(xs), max(ys)
+
+
+def detect(im):
+    results = {}
+    w, h = im.size
+    for kind in FILES:
+        if kind == "yunet" and (
+            results["face"].status == "ok" or os.getenv("VAN_YUNET") != "1"
+        ):
+            continue
+        boxes = []
+        try:
+            for l, t, r, b in infer(im, kind):
+                if not (max(0, l) < min(w, r) and max(0, t) < min(h, b)):
+                    raise ValueError("invalid detector bounds")
+                dx, dy = (r - l) * 0.15, (b - t) * 0.15
+                box = (
+                    max(0, math.floor(l - dx)),
+                    max(0, math.floor(t - dy)),
+                    min(w, math.ceil(r + dx)),
+                    min(h, math.ceil(b + dy)),
+                )
+                boxes.append(box)
+                print(f"{kind}={box}", file=sys.stderr)
+            results[kind] = Detection("ok", boxes)
+            print(f"detector {kind} ok count={len(boxes)}", file=sys.stderr)
+        except Exception as exc:
+            status = (
+                "unavailable"
+                if isinstance(exc, (ImportError, FileNotFoundError))
+                else "failed"
+            )
+            results[kind] = Detection(status, boxes, str(exc))
+            print(f"WARNING {kind} detector {status}: {exc}", file=sys.stderr)
+    return results
+
+
+def protected(results, strict):
+    if strict and (
+        results["hand"].status != "ok"
+        or not any(results[k].status == "ok" for k in ("face", "yunet") if k in results)
+    ):
+        raise ValueError("face and hand protection required")
+    return [box for result in results.values() for box in result.boxes]
 
 
 def choose(im, ratio, boxes):
     w, h = im.size
-    if w == round(h*ratio) or h == round(w/ratio):
+    if w == round(h * ratio) or h == round(w / ratio):
         return (0, 0, w, h)
-    axis = 0 if w > h*ratio else 1
+    axis = 0 if w > h * ratio else 1
     length = im.size[axis]
-    span = int(h*ratio) if axis == 0 else max(1, int(w/ratio))
+    span = int(h * ratio) if axis == 0 else max(1, int(w / ratio))
     travel = length - span
-    low = max([0] + [b[axis+2]-span for b in boxes])
+    low = max([0] + [b[axis + 2] - span for b in boxes])
     high = min([travel] + [b[axis] for b in boxes])
     if low > high:
         raise ValueError("protected regions cannot fit; use outpaint-canvas or pad")
@@ -73,14 +165,27 @@ def choose(im, ratio, boxes):
     rgb = np.asarray(thumb, dtype=float)
     detail = abs(rgb - np.asarray(thumb.filter(ImageFilter.GaussianBlur(3))))
     contrast = abs(rgb - rgb.mean((0, 1)))
-    mass = (detail + 0.4*contrast).sum((axis, 2))
-    edges = np.linspace(0, length, len(mass)+1)
+    mass = (detail + 0.4 * contrast).sum((axis, 2))
+    edges = np.linspace(0, length, len(mass) + 1)
     integral = np.r_[0, mass.cumsum()]
-    starts = np.arange(low, high+1)
-    score = np.interp(starts+span, edges, integral) - np.interp(starts, edges, integral)
-    score -= max(1, integral[-1])*0.025*((starts-travel/2)/travel)**2
+    starts = np.arange(low, high + 1)
+    score = np.interp(starts + span, edges, integral) - np.interp(
+        starts, edges, integral
+    )
+    # Soft edge penalty and thirds rewards only within feasible starts.
+    for a, b, weight in (
+        (0, 0.08, -0.22),
+        (0.92, 1, -0.22),
+        (0.26, 0.41, 0.08),
+        (0.59, 0.74, 0.08),
+    ):
+        score += weight * (
+            np.interp(starts + b * span, edges, integral)
+            - np.interp(starts + a * span, edges, integral)
+        )
+    score -= max(1, integral[-1]) * 0.025 * ((starts - travel / 2) / travel) ** 2
     start = int(starts[score.argmax()])
-    return (start, 0, start+span, h) if axis == 0 else (0, start, w, start+span)
+    return (start, 0, start + span, h) if axis == 0 else (0, start, w, start + span)
 
 
 def lines(canvas, k, n):
@@ -90,27 +195,32 @@ def lines(canvas, k, n):
         return None
     try:
         import cv2
+
         detector = cv2.createLineSegmentDetector()
 
         def segments(x):
-            strip = np.asarray(canvas.crop((x, 0, x+n, canvas.height)).convert("L"))
+            strip = np.asarray(canvas.crop((x, 0, x + n, canvas.height)).convert("L"))
             found = detector.detect(strip)[0]
             result = []
             if found is not None:
                 for a, b, c, d in found.reshape(-1, 4).tolist():
-                    if abs(c-a) < 16 or min(abs(x+a-k), abs(x+c-k)) > 6:
+                    if abs(c - a) < 16 or min(abs(x + a - k), abs(x + c - k)) > 6:
                         continue
-                    slope = (d-b)/(c-a)
-                    result.append((b+slope*(k-x-a), math.degrees(math.atan(slope))))
+                    slope = (d - b) / (c - a)
+                    result.append(
+                        (b + slope * (k - x - a), math.degrees(math.atan(slope)))
+                    )
             return result
 
-        left, right = segments(k-n), segments(k)
+        left, right = segments(k - n), segments(k)
         missing = []
         for src, dst in ((left, right), (right, left)):
             for y, angle in src:
-                if not any(abs(y-z) <= 4 and abs(angle-other) <= 8 for z, other in dst):
+                if not any(
+                    abs(y - z) <= 4 and abs(angle - other) <= 8 for z, other in dst
+                ):
                     missing.append(round(y))
-        return len(left)+len(right), missing
+        return len(left) + len(right), missing
     except Exception as exc:
         print(f"WARNING OpenCV unavailable: {exc}", file=sys.stderr)
         return None
