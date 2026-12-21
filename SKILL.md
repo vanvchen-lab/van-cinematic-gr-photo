@@ -167,13 +167,13 @@ python3 scripts/cinematic_frame.py merged.png --format xpan -o final.jpg
 
 常用参数：`--fit crop|pad`（裁切填满或加边不裁，pad 的照片比例可能不同于目标画布）、`--focal-y 0.4`（纵向可移动量的 40%）、`--strength 1.0`（调色强度）、`--grain 1.0`（独立颗粒倍率）、`--vignette 1.0`（暗角倍率，随调色强度生效）、`--strip-bars`（先剥已有黑边）。
 
-实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。没有时先装，或用等效工具实现同一组参数，不要跳过调色直接交图。
+实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。fresh clone 先在仓库根目录跑 `./setup.sh`（Windows `setup.ps1`）：建 `.venv`、装锁定依赖、下载模型与 CJK 字体、补齐 Linux EGL/GLES，并以 `--self-check` 加冒烟出图验收；`--core` 只装 Pillow+NumPy。解释器优先用仓库 `.venv/bin/python`，其次本机固定 venv，最后才用有 Pillow、NumPy 的 python3。没有环境时先装，不要跳过调色直接交图。
 
 - XPan 默认横版，薄边各 5.5%。明确要旧版旋转横置才用 `--presentation phone`，脚本一次生成各 16.6% 厚边并右转 90°。Univisium 保持四边炭黑框。不要手动再转。
 
 ## 智能裁框与接缝实检
 
-独立环境为 `~/.venvs/van-cinematic-gr-photo/`（Python 3.12）。在 skill 目录运行下列命令。优先在预览和正式裁切都加 `--smart-crop`，人工指定焦点时去掉它。原命令默认行为不变。
+独立环境：fresh clone 用 `./setup.sh` 建的仓库 `.venv/`；本机固定环境为 `~/.venvs/van-cinematic-gr-photo/`（Python 3.12），两者等价，下文 `PY` 指按上序选出的解释器。在 skill 目录运行下列命令。优先在预览和正式裁切都加 `--smart-crop`，人工指定焦点时去掉它。原命令默认行为不变。
 
 ```bash
 PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
@@ -189,7 +189,7 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - review 为真时按 reasons 对照原图。saliency 表示保留不足 55%，layer 表示任一层覆盖不足 10%，cut 表示任一切线风险超过 1.6，focal 表示软框未保全。核查山顶、前景、四肢和文字，重要内容丢失就移除智能裁切，改用 `--fit pad` 或扩图。提示本身不会改变输出模式。
 - 参考 [Smartcrop](https://github.com/jwagner/smartcrop.js) 的窗口评分、[U²-Net](https://github.com/xuebinqin/U-2-Net) 的多尺度显著性思路。沿用 Pillow 与 NumPy，无新增模型。自动配方始终按实际裁后、调色前画面排名。用 `python3 scripts/test_composition.py` 检查层次和自动配方一致性。
 - OpenCV contrib 4.11.0.86 在 merge 贴回后自动独立检查每条接缝两侧各最多 160 列。LSD 线段水平跨度至少 16 px、端点距缝不超过 6 px，外推交点差超过 4 px 或角度差超过 8° 且无其他匹配时输出 WARNING 和 unmatched_y。单独的线段告警记录后放行，交付前复查。窄区 skipped、无候选 NO_EVIDENCE 均不能判定连续，曲线、短线及近竖直线需放大检查。
-- 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite` 和 `hand_landmarker.task`。本机缺的 EGL/GLES 库仅解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地推理，不下载模型。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
+- 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite`、`hand_landmarker.task` 与 `face_detection_yunet_2023mar.onnx`，由 setup 按官方源下载并核对 SHA-256；YOLOX 模型随仓库在 `models/`。CJK 预览字体在 venv 的 `fonts/`（系统已有 Noto/苹方/微软雅黑时不下载）。Linux 缺 EGL/GLES 时 setup 把 libglvnd 库解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地推理，不下载模型。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
 - 基础复测用 `python3 scripts/test_vision.py`。完整复测用 `"$PY" scripts/test_vision.py 样图目录`，目录放来自 `https://storage.googleapis.com/mediapipe-assets/` 的 portrait.jpg、right_hands.jpg、woman_hands.jpg。另跑文末三项回归，重烘可在临时副本进行。
 
 ## 借鉴优化（2026-12-20，darktable 等高星项目）

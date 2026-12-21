@@ -1,0 +1,5 @@
+# Core grading / framing / preview / LUT baking.
+# Tested with Python 3.12.3. Pillow must include LittleCMS and FreeType
+# (the official wheels do); check with: python scripts/cinematic_frame.py --self-check
+Pillow==10.2.0
+numpy==1.26.4

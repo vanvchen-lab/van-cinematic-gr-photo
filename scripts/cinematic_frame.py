@@ -1061,6 +1061,8 @@ def preview_font():
         os.getenv("VAN_CJK_FONT", "").split(os.pathsep)
         if os.getenv("VAN_CJK_FONT")
         else [
+            str(Path(sys.prefix) / "fonts" / "NotoSansSC.ttf"),
+            str(Path(sys.prefix) / "fonts" / "NotoSansCJK-Regular.ttc"),
             "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
             "/System/Library/Fonts/PingFang.ttc",

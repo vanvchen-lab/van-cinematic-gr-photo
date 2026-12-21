@@ -1,0 +1,6 @@
+# Offline acceptance suites (scripts/accept_colour.py, run_tests.py colour suite).
+# Not needed to grade photos.
+-r requirements-full.txt
+colour-science==0.4.6
+opencolorio==2.6.0
+scikit-image==0.26.0
