@@ -29,6 +29,8 @@ description: "把用户照片后期成 van 偏好的电影画质 + 理光 GR 风
 | `xpan` 超宽银幕（第一批10张） | **2.66:1**（约8:3，比2.39更宽） | 默认横版，指定手机时竖屏 9:16，内容旋转90°横置 | 默认各 5.5%，手机模式上下（横看）各占画布高 **16.6%**，各约为内容高的24.9% | 人物、城市、骑行近景；冲击力最强 |
 | `univisium` 2:1（第二批10张） | **1.99:1 ≈ 2:1** | 2:1 画布，四周均匀黑框；手机呈现为1:2竖画布旋转横置 | 四边各约 **5.3–5.5%** 深炭黑框 | 山野、风光、大场景；呼吸感强 |
 
+表中比例指加外框前的画布。crop 时影像铺满，pad 时保留照片自身比例，左右或上下补同色边。
+
 选择规则：
 - 原图是横图、主体在中景、上下有可裁空间 → `xpan`。
 - 原图信息上下都重要、风光纵深大、或扩图量受限 → `univisium`。
@@ -112,7 +114,7 @@ python3 scripts/cinematic_frame.py input.jpg --mode merge --generated generated.
 python3 scripts/cinematic_frame.py merged.png --format xpan -o final.jpg
 ```
 
-常用参数：`--fit crop|pad`（裁切填满或加边不裁）、`--focal-y 0.4`（纵向可移动量的 40%）、`--strength 1.0`（调色强度）、`--grain 1.0`（独立颗粒倍率）、`--vignette 1.0`（暗角倍率，随调色强度生效）、`--strip-bars`（先剥已有黑边）。
+常用参数：`--fit crop|pad`（裁切填满或加边不裁，pad 的照片比例可能不同于目标画布）、`--focal-y 0.4`（纵向可移动量的 40%）、`--strength 1.0`（调色强度）、`--grain 1.0`（独立颗粒倍率）、`--vignette 1.0`（暗角倍率，随调色强度生效）、`--strip-bars`（先剥已有黑边）。
 
 实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。没有时先装，或用等效工具实现同一组参数，不要跳过调色直接交图。
 
@@ -175,6 +177,8 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 
 ## 扩图后检查（2026-12-20 van 定）
 
+复用旧背景、局部重扩或手工拼接也必须按最终裁框重建无损基准和 meta。仅在新增区匹配色温、纹理尺度和清晰度，避开车窗等不同材质。不得在原区内羽化。所有路径都要走 merge、回读核对和接缝检查，调色后再按输出坐标复查。
+
 扩图完成后必须检查有没有不和谐的地方：接缝（羽化残影、边缘错位）、透视/地平线断裂、光线方向与色温不一致、清晰度/颗粒不一致、建筑结构变形、重复元素、发明的新人物车辆文字招牌地标。发现问题先修复或重扩再交付；汇报时说明检查结果和优化建议（怎么改更好），不只报完成。
 
 ## 构图审美（2026-12-20 van 定）
@@ -220,3 +224,11 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - LUT 输入输出为全幅 sRGB 编码值 0–1，节点输入和输出量化到 8 位；不含暗片自适应、空间蒙版、辉光、颗粒、暗角、HDF、DRC、clarity。BT.709 限幅信号先还原全幅、逆传递到线性再编码 sRGB，套表后按目标反向转换。离线验收 `"$PY" scripts/accept_colour.py` 使用 colour-science 0.4.6、opencolorio 2.6.0、scikit-image 0.26.0。单独运行 `python3 scripts/test_revision.py`。测试须关闭 -O；设置 VAN_NO_ROTATION=1 可跳过涉及旋转的旧用例。
 
 统一复测入口为 `python3 scripts/run_tests.py --batch 批次目录 --venv-python "$PY" --fixtures 样图目录`。省略可选参数时明确列出跳过的套件。使用 VAN_NO_ROTATION=1 时仍检查已有手机样本的方向提示。
+
+
+### 第五轮修复与复测
+
+- `photo_ratio`、`canvas_ratio` 分别为照片和加框前画布的实测宽高比。XPan 补 RGB 0，Univisium 补 RGB 14。横版默认按手机档厚度乘 0.25。bar-scale 数值合法仍须满足最终画布预算。
+- `margins_ltrb` 按交付方向给出左、上、右、下总边宽，`photo_rect` 是交付图的照片半开矩形。已确认旧框可用 `--photo-rect 328 54 1648 933` 精确还原旧 Z1 的照片区，坐标相对 EXIF 转正后、校平前。不能与 --strip-bars 同用。未知夜景保守判断，未剥离时提示人工确认。去边不能还原调色前像素。
+- 对齐检查逐通道遇到完全相同的数组直接返回，亮度一致仍需检查色度。接缝另按 32 行窗口、16 行步长，在两侧跳过 12 或 30 列，各取 20 或 40 列并与同侧外带比较色度和纵向梯度。空间不足时跳过该尺度。wide_band 记录内容区半开行段。线段、色带、细条或清晰度任一报警，该侧最终均报 WARNING。自然纹理也可触发，未报警仍须看图。
+- 新回归 `python3 scripts/test_fifth.py` 已接入 run_tests.py。指定 --batch 后汇总 ran、missing，缺样为 PARTIAL，追加 --strict-batch 后缺样退出非零。实片按清单合成图、三张指定夜景和最多六张匹配手机样本计数。

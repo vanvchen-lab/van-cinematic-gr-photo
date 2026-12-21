@@ -91,7 +91,9 @@ def round_two(d):
                 grey(b).save(gen)
                 log = run(src, out, *merge)
                 line = next(s for s in log.splitlines() if f" seam={side}" in s)
-                assert line.startswith("WARNING") == (width < 66), line
+                assert line.startswith("WARNING"), line
+                if width == 66:
+                    assert f"WARNING local_band={side}" in log
                 if width == 66:
                     assert "stripe_rows=0" in line
                 print("R2", value, width, line)
@@ -208,7 +210,14 @@ def suite(d):
     run(src, out, "--overwrite", "--recipe", "mono")
     assert inode != out.stat().st_ino and digest() == before
     print("01 aliases, derived collision, atomic replace PASS sha256", before)
-    folder = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", nargs="?", type=Path)
+    parser.add_argument("--strict-batch", action="store_true")
+    args = parser.parse_args()
+    folder = args.folder
+    if args.strict_batch and not folder:
+        parser.error("--strict-batch requires a directory")
     cases = json.loads(Path(__file__).with_name("batch.json").read_text())
     hits = nights = phones = 0
     if folder:
@@ -500,7 +509,19 @@ def suite(d):
         3 - nights,
         6 - phones,
     )
-    print("ALL PASS")
+    if folder:
+        status = batch_status(hits+nights+phones, len(cases)+9, args.strict_batch)
+        print("REAL_BATCH", *status)
+        if status[0] == "FAIL":
+            raise SystemExit(1)
+    else:
+        print("synthetic PASS, real batch SKIP")
+
+
+def batch_status(ran, expected, strict=False):
+    missing = expected - ran
+    state = ("FAIL" if strict else "PARTIAL") if missing else "PASS"
+    return state, f"ran={ran}", f"missing={missing}"
 
 
 def main():

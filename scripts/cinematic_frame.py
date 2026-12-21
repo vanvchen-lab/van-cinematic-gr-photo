@@ -26,6 +26,7 @@ try:
 except ImportError:
     ImageCms = None
 
+MAX_BAR_SCALE = 32768
 FORMATS = {
     # content_ratio, bar fraction of canvas height (landscape view), matte
     "xpan": dict(ratio=2.66, bar=0.166, matte=False),
@@ -183,7 +184,12 @@ RECIPES = {
 }
 
 
-def strip_bars(im, thresh=22):
+def strip_bars(im, thresh=22, rect=None):
+    if rect is not None:
+        x, y, r, b = rect
+        if not (0 <= x < r <= im.width and 0 <= y < b <= im.height):
+            raise ValueError("invalid --photo-rect for oriented input")
+        return im.crop(tuple(rect))
     a = np.asarray(im).max(axis=2)
 
     # Require flat, paired margins with a visible transition on both sides.
@@ -206,6 +212,9 @@ def strip_bars(im, thresh=22):
 
     y, b = margins(a)
     x, r = margins(a[y:b].T)
+    if (x, y, r, b) == (0, 0, im.width, im.height):
+        print("WARNING no paired bars detected; confirm --photo-rect manually", file=sys.stderr)
+        return im
     return im.crop((x, y, r, b))
 
 
@@ -268,25 +277,68 @@ def focus_offset(distance, fraction):
     return math.floor(math.nextafter(value, math.inf))
 
 
+def edge_samples(ref, left, right, step):
+    # Count by row, then map uniformly spaced ranks to columns in selected rows.
+    h = len(ref)
+    col = slice(left, right, step)
+    prev = slice(left-1, right-1, step)
+    def edges(y, end):
+        mid = ref[y:end, col]
+        dx = abs(ref[y:end, left+1:right+1:step] - ref[y:end, prev])
+        dy = abs(ref[y+1:end+1, col] - ref[y-1:end-1, col])
+        sx = abs(mid - ref[y:end, prev])
+        sy = abs(mid - ref[y-1:end-1, col])
+        return ((dx+dy >= 12) | (sx >= 12) | (sy >= 12),
+                max(dx.max(), sx.max()) >= 12, max(dy.max(), sy.max()) >= 12)
+
+    counts = np.zeros(h, dtype=np.int64)
+    rx = ry = False
+    for y in range(1, h-1, 128):
+        end = min(y+128, h-1)
+        mask, horizontal, vertical = edges(y, end)
+        counts[y:end] = np.count_nonzero(mask, axis=1)
+        rx |= horizontal
+        ry |= vertical
+    stops = counts.cumsum()
+    total = stops[-1]
+    if total < 16:
+        return None, rx, ry
+    ranks = np.linspace(0, total-1, min(2048, total), dtype=int)
+    rows = stops.searchsorted(ranks, side="right")
+    cols = np.empty_like(rows)
+    for y in range(1, h-1, 128):
+        end = min(y+128, h-1)
+        lo, hi = rows.searchsorted([y, end])
+        if hi > lo:
+            mask = edges(y, end)[0]
+            indices = np.flatnonzero(mask)[ranks[lo:hi] - stops[y-1]]
+            cols[lo:hi] = left + (indices % mask.shape[1]) * step
+    return (rows, cols), rx, ry
+
+
 def check_alignment(ref, patch, parser):
+    if np.array_equal(ref, patch):
+        print("alignment_mae=0.000 identical channel")
+        if np.ptp(ref) < 12:
+            print("manual review: low texture", file=sys.stderr)
+        return
     error = np.abs(ref - patch).mean()
     print(f"alignment_mae={error:.3f}")
     if error > 18:
-        parser.error("generated centre differs too much; align before merge")
+        parser.error("generated centre differs too much; manual review: align before merge")
     h, w = ref.shape
     band = min(32, w)
     # Sample edges in each region separately so blank sky cannot dilute a shift.
     regions = [("global", 0, w), ("left", 0, band), ("right", w - band, w)]
-    if error:
-        print(
-            "manual review: check scale, repeating texture and shifts beyond ±16",
-            file=sys.stderr,
+    print(
+        "manual review: check scale, repeating texture and shifts beyond ±16",
+        file=sys.stderr,
+    )
+    if w >= 96:
+        regions.extend(
+            (f"block-{i}", i * w // 4, (i + 1) * w // 4) for i in range(4)
         )
-        if w >= 96:
-            regions.extend(
-                (f"block-{i}", i * w // 4, (i + 1) * w // 4) for i in range(4)
-            )
-    if error and w > 32:
+    if w > 32:
         regions.extend([("left-inner", 0, 8), ("right-inner", w - 8, w)])
     for label, lo, hi in regions:
         ry, rx = min(16, h // 5), min(16, w // 5)
@@ -296,32 +348,15 @@ def check_alignment(ref, patch, parser):
             print(f"alignment={label} manual review: small region", file=sys.stderr)
             continue
         step = max(1, (right - left) // 1024)
-        col = slice(left, right, step)
-        edge = abs(ref[top + 1 : h - top + 1, col] - ref[top - 1 : h - top - 1, col])
-        horizontal = abs(
-            ref[top:-top, left + 1 : right + 1 : step]
-            - ref[top:-top, left - 1 : right - 1 : step]
-        )
-        # Motion along a uniform line cannot be inferred from that line.
-        horizontal_step = abs(
-            ref[top:-top, col] - ref[top:-top, left - 1 : right - 1 : step]
-        )
-        vertical_step = abs(ref[top:-top, col] - ref[top - 1 : h - top - 1, col])
-        if not (horizontal >= 12).any() and not (horizontal_step >= 12).any():
+        samples, rx_ok, ry_ok = edge_samples(ref, left, right, step)
+        if not rx_ok:
             rx = 0
-        if not (edge >= 12).any() and not (vertical_step >= 12).any():
+        if not ry_ok:
             ry = 0
-        edge += horizontal
-        edge = np.maximum(edge, vertical_step)
-        edge = np.maximum(edge, horizontal_step)
-        y, x = np.nonzero(edge >= 12)
-        if len(y) < 16:
+        if samples is None:
             print(f"alignment={label} manual review: low texture", file=sys.stderr)
             continue
-        if not error:
-            continue
-        idx = np.linspace(0, len(y) - 1, min(2048, len(y)), dtype=int)
-        y, x = y[idx] + top, x[idx] * step + left
+        y, x = samples
         centre = ref[y, x]
 
         original_error = abs(centre - patch[y, x])
@@ -760,7 +795,7 @@ def letterbox(content, fmt, bar_scale=1.0):
         canvas = Image.new("RGB", budget((w + 2 * bw, h + 2 * bh)), (14, 14, 14))
         canvas.paste(content, (bw, bh))
         return canvas
-    # bars each 16.6% of canvas height -> bar = 0.166/(1-2*0.166) * content_h
+    # Phone uses 16.6% per bar. Landscape defaults to 0.25 of that thickness (~5.55%).
     bar = round(h * f["bar"] / (1 - 2 * f["bar"]) * bar_scale)
     canvas = Image.new("RGB", budget((w, h + 2 * bar)), (0, 0, 0))
     canvas.paste(content, (0, bar))
@@ -888,7 +923,7 @@ def preview_sheet(
             - abs(y8.mean() - 90) * 0.25
             - abs(y8.std() - 52) * 0.2
         )
-        g = pad(g, box).resize((thumb_w, thumb_h), Image.LANCZOS)
+        g = pad(g, box, 14 if ratio == 2 else 0).resize((thumb_w, thumb_h), Image.LANCZOS)
         # Contrast-weighted centroid distance to thirds intersections.
         active_w, active_h = (
             max(1, round(n * scale))
@@ -999,10 +1034,10 @@ def compose(im, ratio, fit, width, fy, fx, rect=None):
     return im.resize(size, Image.LANCZOS), box
 
 
-def pad(photo, box):
+def pad(photo, box, shade=0):
     if photo.size == box:
         return photo
-    canvas = Image.new("RGB", box)
+    canvas = Image.new("RGB", box, (shade,) * 3)
     canvas.paste(photo, ((box[0] - photo.width) // 2, (box[1] - photo.height) // 2))
     return canvas
 
@@ -1024,6 +1059,37 @@ def verify(path, im, x):
         raise ValueError("original region changed")
 
 
+def wide_bands(canvas, k, space):
+    # Adjacent same-side strips estimate the local trend away from feathering.
+    for gap, width in ((12, 20), (30, 40)):
+        span = gap + 2*width
+        if space < span or canvas.height < 32:
+            continue
+        strips = [np.asarray(canvas.crop((k+x, 0, k+x+width, canvas.height)), np.float32)
+                  for x in (-span, -gap-width, gap, gap+width)]
+        colors = np.stack([a.mean(1) for a in strips], axis=1)
+        gradients = np.stack([abs(np.diff(a, axis=0)).mean((1,2)) for a in strips], axis=1)
+        start = stop = None
+        for y in sorted(set(range(0, canvas.height-31, 16)) | {canvas.height-32}):
+            outer, left, right, far = colors[y:y+32].mean(0)
+            jump = left-right
+            jump -= jump.mean()
+            slopes = np.stack([outer-left, right-far])
+            slopes -= slopes.mean(1, keepdims=True)
+            trend = abs(slopes).max(0) * (2*gap+width) / width
+            a,b,c,d = gradients[y:y+31].mean(0)
+            if (np.any(abs(jump) > 9 + 1.25*trend)
+                    or abs(b-c) > max(2.5, .36*max(b,c), 1.6*max(abs(a-b), abs(c-d)))):
+                if start is not None and y > stop:
+                    yield gap, start, stop
+                    start = None
+                if start is None:
+                    start = y
+                stop = y+32
+        if start is not None:
+            yield gap, start, stop
+
+
 def seams(canvas, x, w):
     for side, k, space in (("left", x, x), ("right", x + w, canvas.width - x - w)):
         n = min(16, w, space)
@@ -1041,6 +1107,10 @@ def seams(canvas, x, w):
                 f"{status} lines={side} segments={total} unmatched_y={gaps}",
                 file=sys.stderr,
             )
+        warn = result is not None and bool(gaps)
+        for gap, lo, hi in wide_bands(canvas, k, min(w, space)):
+            warn = True
+            print(f"WARNING wide_band={side} gap={gap} rows=[{lo},{hi}) manual review", file=sys.stderr)
         a, b = np.split(
             np.asarray(canvas.crop((k - n, 0, k + n, canvas.height)), dtype=float),
             2,
@@ -1053,6 +1123,7 @@ def seams(canvas, x, w):
             persistent = np.percentile(windows, 25, axis=1) > 48
             bounds = np.flatnonzero(np.diff(np.r_[False, persistent, False]))
             for lo, hi in bounds.reshape(-1, 2):
+                warn = True
                 print(
                     f"WARNING local_band={side} rows=[{lo},{hi + 15}) manual review",
                     file=sys.stderr,
@@ -1063,7 +1134,7 @@ def seams(canvas, x, w):
 
         detail = abs(sharp(a) - sharp(b))
         run = seam_run(a, b)
-        warn = colour > 24 or detail > 12 or run >= 8
+        warn = warn or colour > 24 or detail > 12 or run >= 8
         print(
             f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f} stripe_rows={run}",
             file=sys.stderr,
@@ -1147,7 +1218,10 @@ def main():
         default=None,
         help="letterbox bar scale; default xpan landscape=0.25 (van-calibrated ~5.5%% bars), phone=1.0 (full-screen reference)",
     )
-    p.add_argument("--strip-bars", action="store_true")
+    bars = p.add_mutually_exclusive_group()
+    bars.add_argument("--strip-bars", action="store_true")
+    bars.add_argument("--photo-rect", nargs=4, type=int, metavar=("X","Y","R","B"),
+                      help="confirmed photo rectangle after EXIF, exclusive right/bottom")
     p.add_argument(
         "--grid",
         choices=["none", "thirds", "golden", "diagonal", "fibonacci"],
@@ -1228,9 +1302,9 @@ def main():
         if not math.isfinite(v) or v < 0 or v > 1e6:
             p.error(f"--{name} must be a finite number within 0..1000000, got {v}")
     if args.bar_scale is not None and (
-        not math.isfinite(args.bar_scale) or not 0 <= args.bar_scale <= 32768
+        not math.isfinite(args.bar_scale) or not 0 <= args.bar_scale <= MAX_BAR_SCALE
     ):
-        p.error("--bar-scale must be a finite number within 0..1000000")
+        p.error(f"--bar-scale must be a finite number within 0..{MAX_BAR_SCALE}")
     if not math.isfinite(args.straighten) or abs(args.straighten) >= 45:
         p.error("--straighten must be within (-45, 45) degrees")
     # Output guard: never overwrite the input; existing outputs need opt-in.
@@ -1287,8 +1361,8 @@ def render(args, p, dest):
         print(
             "Check sideways content before cropping or rotating again.", file=sys.stderr
         )
-    if args.strip_bars:
-        im = strip_bars(im)
+    if args.strip_bars or args.photo_rect:
+        im = strip_bars(im, rect=args.photo_rect)
     if args.straighten:
         im, tilt = straighten(im, args.straighten)
         print(f"straighten tilt={tilt:.2f}deg size={im.size}")
@@ -1431,7 +1505,8 @@ def render(args, p, dest):
         drc=args.drc,
         clarity=args.clarity,
     )
-    content = pad(content, box)
+    pw, ph = content.size
+    content = pad(content, box, 14 if FORMATS[args.format]["matte"] else 0)
     if args.grid and args.grid != "none":
         content = composition_grid(content, args.grid)
     bar_scale = (
@@ -1440,11 +1515,16 @@ def render(args, p, dest):
         else (1.0 if args.presentation == "phone" else 0.25)
     )
     out_im = letterbox(content, args.format, bar_scale)
+    l = (out_im.width - pw) // 2
+    t = (out_im.height - ph) // 2
+    r, b = out_im.width - pw - l, out_im.height - ph - t
     if args.presentation == "phone":
+        l, t, r, b = b, l, t, r
         out_im = out_im.rotate(-90, expand=True)  # landscape top -> portrait right
     out_im.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
     return (
-        f"saved={args.output} size={out_im.size} content_ratio={ratio} "
+        f"saved={args.output} size={out_im.size} photo_ratio={pw/ph:.6f} canvas_ratio={box[0]/box[1]:.6f} "
+        f"margins_ltrb={(l,t,r,b)} photo_rect={(l,t,out_im.width-r,out_im.height-b)} "
         f"format={args.format} recipe={args.recipe}"
     )
 

@@ -13,15 +13,21 @@ def main():
     parser.add_argument("--batch", type=Path)
     parser.add_argument("--fixtures", type=Path)
     parser.add_argument("--venv-python", type=Path)
+    parser.add_argument("--strict-batch", action="store_true")
     options = parser.parse_args()
     if options.fixtures and not options.venv_python:
         parser.error("fixtures require --venv-python")
     extra = [options.batch] if options.batch else []
+    if options.strict_batch:
+        if not extra:
+            parser.error("--strict-batch requires --batch")
+        extra.append("--strict-batch")
     base = sys.executable
     venv = options.venv_python
     suites = [
         ("base", base, "test_cinematic_frame", []),
         ("revision", base, "test_revision", []),
+        ("fifth", base, "test_fifth", []),
         ("audit", base, "test_audit", extra),
         ("fallback", base, "test_vision", []),
         (
@@ -32,17 +38,24 @@ def main():
         ),
         ("colour+registration", venv, "accept_colour", []),
     ]
-    summary = {"real batch": "requested" if extra else "SKIP"}
+    summary = {"real batch": "INCOMPLETE" if extra else "SKIP"}
     for name, python, script, args in suites:
         if not python:
             summary[name] = "SKIP"
             continue
         status = subprocess.run(
-            [python, "-B", Path(__file__).with_name(script + ".py"), *args]
+            [python, "-B", Path(__file__).with_name(script + ".py"), *args],
+            stdout=subprocess.PIPE if name == "audit" and extra else None, text=True
         )
         summary[name] = "FAIL" if status.returncode else "PASS"
+        if status.stdout is not None:
+            print(status.stdout, end="")
+            for line in status.stdout.splitlines():
+                if line.startswith("REAL_BATCH "):
+                    summary["real batch"] = line.removeprefix("REAL_BATCH ")
+                    summary[name] = "FAIL" if status.returncode else line.split()[1]
     print(summary)
-    return int("FAIL" in summary.values())
+    return int("FAIL" in summary.values() or "INCOMPLETE" in summary.values())
 
 
 if __name__ == "__main__":
