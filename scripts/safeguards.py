@@ -36,9 +36,9 @@ def digest(im):
 
 def target(size, ratio):
     w, h = size
-    if ratio < 1 and (w == round(h*ratio) or h == round(w/ratio)):
+    if w == round(h*ratio) or h == round(w/ratio):
         return size
-    if ratio < 1 and w > h*ratio:
+    if w > h*ratio:
         return w, round(w/ratio)
     return round(h*ratio), h
 
@@ -62,7 +62,7 @@ def validate(meta, im, generated, fmt, formats):
     ratio = formats[name]["ratio"]
     ratio = screen_ratio(meta.get("screen_size"), ratio)
     width, height = target(im.size, ratio)
-    portrait = ratio < 1
+    portrait = ratio < 1 or height > im.height
     if portrait:
         for key in ("top_px", "bottom_px", "final_height"):
             if type(meta.get(key)) is not int or meta[key] < 0:

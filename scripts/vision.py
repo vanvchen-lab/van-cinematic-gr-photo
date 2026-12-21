@@ -199,6 +199,10 @@ def _attention(thumb, length):
     return mass, crossing, _bands(rgb, length)
 
 
+class CropConflict(ValueError):
+    """Required regions cannot share a single crop."""
+
+
 def choose(im, ratio, boxes, focal=None, *, report=None):
     w, h = im.size
     if focal is not None:
@@ -217,7 +221,7 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
     low = max([0] + [b[axis + 2] - span for b in boxes])
     high = min([travel] + [b[axis] for b in boxes])
     if low > high:
-        raise ValueError("protected regions cannot fit; use outpaint-canvas or pad")
+        raise CropConflict("protected regions cannot fit; start outpaint-canvas")
 
     # Keep the travel axis vertical before Pillow rounds each resize pass.
     thumb = im.copy() if axis == 1 else im.transpose(Image.Transpose.TRANSPOSE)

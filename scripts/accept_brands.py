@@ -11,7 +11,7 @@ from PIL import Image
 from test_audit import run
 
 
-def main(root):
+def main(root, enhanced=False):
     import cv2
     cv2.setNumThreads(3)
     cases = json.loads(Path(__file__).with_name("brand_cases.json").read_text())
@@ -19,6 +19,8 @@ def main(root):
     with TemporaryDirectory() as folder:
         auto, manual, sheet = [Path(folder)/(k+".png") for k in ("auto","manual","sheet")]
         opts = ["--width",480,"--fit","pad","--overwrite"]
+        if enhanced:
+            opts.extend(["--rich", "--finish"])
         for filename, expected in cases.items():
             src = root/filename
             log = run(src,auto,*opts,"--recipe","auto")
@@ -32,9 +34,11 @@ def main(root):
             hits += scene in expected
             print(filename, expected, scene, light, name, scene in expected)
     print(f"scene={hits}/{len(cases)} pixel parity PASS")
+    if hits != len(cases):
+        raise SystemExit("scene regression")
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("optimized Python disables assertions")
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), "--enhanced" in sys.argv[2:])

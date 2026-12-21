@@ -24,7 +24,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-negative.cube": {
@@ -49,7 +51,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-bleach.cube": {
@@ -74,7 +78,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-golden.cube": {
@@ -99,7 +105,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-bluehour.cube": {
@@ -124,7 +132,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-neon.cube": {
@@ -149,7 +159,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-portrait.cube": {
@@ -174,7 +186,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-alpine.cube": {
@@ -199,7 +213,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-window.cube": {
@@ -224,7 +240,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-mono.cube": {
@@ -249,7 +267,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-hardmono.cube": {
@@ -274,7 +294,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-cross.cube": {
@@ -299,7 +321,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-retro.cube": {
@@ -324,7 +348,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-flash.cube": {
@@ -349,7 +375,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-standard.cube": {
@@ -374,7 +402,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-vivid.cube": {
@@ -399,7 +429,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-softmono.cube": {
@@ -424,7 +456,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-hicontrast.cube": {
@@ -449,7 +483,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-hdrtone.cube": {
@@ -474,7 +510,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-cinema_yellow.cube": {
@@ -499,7 +537,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-cinema_green.cube": {
@@ -524,7 +564,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-gr_snap.cube": {
@@ -549,7 +591,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-gr_mist.cube": {
@@ -574,7 +618,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-gr_night.cube": {
@@ -599,7 +645,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-sony_fl.cube": {
@@ -624,7 +672,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-sony_in.cube": {
@@ -649,7 +699,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-sony_sh.cube": {
@@ -674,7 +726,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-sony_vv2.cube": {
@@ -699,7 +753,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-canon_portrait.cube": {
@@ -724,7 +780,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-canon_detail.cube": {
@@ -749,7 +807,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-canon_land.cube": {
@@ -774,7 +834,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-fuji_chrome.cube": {
@@ -799,7 +861,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-fuji_velvia.cube": {
@@ -824,7 +888,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-fuji_eterna.cube": {
@@ -849,7 +915,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-fuji_reala.cube": {
@@ -874,7 +942,9 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     },
     "van-print400.cube": {
@@ -899,11 +969,13 @@
         "clarity",
         "HDR local contrast",
         "fine detail",
-        "shadow chroma NR"
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus"
       ]
     }
   },
-  "generation": ".generation-0ald5e9u",
+  "generation": ".generation-b1uk4epa",
   "files": {
     "van-positive.cube": "6eca302bb0d4adf51e682011262ad7e1d62d422757a136e508d16d47e1d7ec9f",
     "van-negative.cube": "9b0764fed1bf3d37166c7d7c6dda30a289c9447edaa1a00c8f88f8f4d9996feb",

@@ -586,6 +586,33 @@ RICH = {
 }
 
 
+# Spatial finish only. Keep static LUT nodes and default renders unchanged.
+# Shadow retention, highlight compression, texture, grain cluster, blur / short edge.
+FINISH = {
+    "gr":    (.68, .32, .12, .44, .005),
+    "fuji":  (.60, .46, .06, .51, .010),
+    "canon": (.54, .52, .09, .27, .016),
+    "sony":  (.72, .40, .15, .24, .012),
+}
+
+
+def defocus(photo, mask, radius):
+    """Normalized background convolution avoids bleeding faces into scenery."""
+    if mask.size != photo.size or mask.mode != "L":
+        raise ValueError("focus mask must be L and match content dimensions")
+    kernel = ImageFilter.GaussianBlur(radius)
+    bg = ImageOps.invert(mask)
+    support = np.asarray(bg.filter(kernel))
+    # Avoid amplifying rounding noise where the kernel sees almost no background.
+    mix = np.minimum(np.asarray(bg), np.clip((support.astype(int)-48)*3,0,255))
+    blurred = []
+    for band in photo.split():
+        weighted = Image.fromarray(np.rint(np.asarray(band,dtype=np.float32)*np.asarray(bg)/255).astype('uint8'))
+        mean = np.asarray(weighted.filter(kernel),dtype=np.float32)*255/np.maximum(support,1)
+        blurred.append(Image.fromarray(np.rint(np.minimum(mean,255)).astype('uint8')))
+    return Image.composite(Image.merge("RGB",blurred),photo,Image.fromarray(mix.astype('uint8')))
+
+
 def grade(
     im,
     recipe,
@@ -597,10 +624,16 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
-    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False,
+    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False, finish=False, focus_mask=None,
 ):
     if rich and (legacy or original_gamut):
         raise ValueError("rich requires current gamut and recipes")
+    if (finish or focus_mask is not None) and (not spatial or legacy or original_gamut):
+        raise ValueError("finish and focus mask require current spatial rendering")
+    family = recipe.split("_")[0]
+    lift_ratio, shoulder, texture, cluster, blur_ratio = FINISH.get(family, FINISH["gr"])
+    protect = finish and recipe not in ("standard", "hicontrast")
+    finish = finish and recipe in BRANDS
     r = LEGACY.get(recipe, RECIPES[recipe]) if legacy else RECIPES[recipe]
     if _lut and spatial:
         raise ValueError("LUT sampling requires spatial=False")
@@ -622,7 +655,7 @@ def grade(
                 ImageFilter.GaussianBlur(radius)
             )
 
-        if recipe == "canon_detail":
+        if finish or recipe == "canon_detail":
             fine = shared("fine", lambda: im.convert("L").filter(ImageFilter.GaussianBlur(.85)))
         if recipe == "gr_night":
             smooth_rgb = shared("night_rgb", lambda: im.filter(ImageFilter.GaussianBlur(1)))
@@ -801,10 +834,26 @@ def grade(
                 tone = unit(tone + .22*residual*gate*(1-.9*skin)/255)
             if recipe in ("sony_in", "gr_mist", "fuji_eterna"):
                 tone = .035 + .93*tone
+            if finish:
+                # Preserve the black point and avoid piling contrast on skin.
+                if recipe in ("gr_mist","fuji_eterna","sony_in"):
+                    # Reopen midtones without lowering the raised black point.
+                    tone += .05*(tone-.48)*4*tone*(1-tone)*(1-.7*skin)
+                residual = light[rows].astype(np.float32)-fine[rows]
+                band = unit((np.abs(residual)-3)/4)*unit((29-np.abs(residual))/15)
+                if recipe not in ("canon_detail","gr_mist","gr_night","fuji_eterna","sony_in"):
+                    tone = unit(tone + texture*band*residual*(1-skin)/255)
             if recipe == "canon_portrait":
                 tone = unit(tone + .15*skin*l*(1-l))
             if recipe in ("canon_detail", "fuji_reala", "canon_land"):
                 tone = unit(tone / (1-.10*olive-.05*cool))
+        if protect:
+            floor = l * lift_ratio * unit((.33-l)/.16)
+            tone += np.maximum(floor-tone, 0)
+            bright = np.maximum(tone-.72,0)
+            tone -= shoulder * bright**2
+            # Reintroduce source slope into already clipped shoulders.
+            tone += unit((bright-.16)/.12) * .12 * (l-tone)
         if recipe == "softmono":
             tone = .06 + .88*l
         elif recipe == "hicontrast":
@@ -934,6 +983,14 @@ def grade(
                 * edge
                 * (1 - 0.75 * protection)
             )[..., None]
+        if protect:
+            # A second floor after optical falloff only affects very deep shadows.
+            # Fade by source intensity, with no pedestal on true black.
+            guide_y = light[rows].astype(np.float32)/255
+            target = guide_y * (1.12-.28*unit(guide_y/.08))
+            current = color @ np.array([.299,.587,.114],dtype=np.float32)
+            correction = np.maximum(0,target-current)*unit((.14-guide_y)/.08)
+            color += correction[...,None]
         base = (
             np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
         )
@@ -993,6 +1050,8 @@ def grade(
                 mix = np.clip(glow[rows].astype(np.float32) / 105 * hdf * 0.55, 0, 1)
                 processed[rows] = quantize(1 - (1 - arr) * (1 - mix[..., None]))
         out = Image.fromarray(processed)
+    if focus_mask is not None:
+        out = defocus(out,focus_mask,max(.75,min(w,h)*blur_ratio))
     if spatial and grain_scale:
         # Apply grain once, in strips, after all optical effects.
         result = np.asarray(out).copy()
@@ -1006,7 +1065,10 @@ def grade(
                 * grain_scale
                 * (0.30 + 2.1 * lum * (1 - lum) + 0.55 * (1 - lum) ** 2)
             )
-            arr += (grain_field(w, start, start+len(arr), seed, r["cluster"]) * amp)[..., None]
+            if protect:
+                # Grain should not overwhelm the first few recorded shadow levels.
+                amp *= .12 + .88*unit((lum-.018)/.085)
+            arr += (grain_field(w, start, start+len(arr), seed, cluster if finish else r["cluster"]) * amp)[..., None]
             if recipe not in MONO:
                 arr += (
                     rng.standard_normal(arr.shape).astype(np.float32)
@@ -1149,7 +1211,7 @@ def preview_sheet(
     fit="crop",
     width=0,
     grid="thirds",
-    rect=None, legacy=False, original_gamut=False, rich=False,
+    rect=None, legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None,
 ):
     from PIL import ImageDraw
 
@@ -1169,7 +1231,7 @@ def preview_sheet(
         g = grade(
             small,
             name,
-            masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
+            finish=finish, focus_mask=focus_mask, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -1226,6 +1288,8 @@ def preview_sheet(
                  + f" fit {score:.1f} tone {tone_score:.0f} comp {comp:.0f}")
         if rich and name not in MONO and name != "standard":
             label = "R+ " + label
+        if finish and name not in ("standard", "hicontrast"):
+            label = "F+ " + label
         face = font
         while face and face.size > 9 and d.textlength(label, font=face) > 338:
             face = face.font_variant(size=face.size-1)
@@ -1358,17 +1422,18 @@ def wide_bands(canvas, k, space):
 
 def flat_step(a, b):
     """Flag a coherent discontinuity above the local gradient on smooth strips."""
-    if min(a.shape[1], b.shape[1]) < 4 or len(a) < 32:
+    if min(a.shape[1], b.shape[1]) < 4 or len(a) < 16:
         return False
     left, right = a[:, -4:].astype(float), b[:, :4].astype(float)
     slopes = np.concatenate([np.diff(z, axis=1) for z in (left, right)], axis=1)
     step = right[:, 0] - left[:, -1] - np.median(slopes, axis=1)
     quiet = np.abs(slopes).mean((1, 2)) < 1.6
     for sign in (-1, 1):
-        hits = (sign*step >= 6) & quiet[:, None]
-        counts = np.cumsum(np.pad(hits, ((1,0),(0,0))), axis=0)
-        if np.any(counts[32:] - counts[:-32] >= 28):
-            return True
+        for threshold, span, minimum in ((6,32,28),(14,16,16)):
+            hits = (sign*step >= threshold) & quiet[:, None]
+            counts = np.cumsum(np.pad(hits, ((1,0),(0,0))), axis=0)
+            if np.any(counts[span:] - counts[:-span] >= minimum):
+                return True
     return False
 
 
@@ -1484,6 +1549,8 @@ def main():
     p.add_argument("input")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
+    p.add_argument("--finish", action="store_true", help="brand texture and dynamic range (F+)")
+    p.add_argument("--focus-mask", type=Path, help="aligned grayscale PNG, white keeps subject sharp")
     p.add_argument("--rich", action="store_true", help="selective midtone colour (R+)")
     p.add_argument("--original-gamut", action="store_true", help="restore pre-calibration gamut limit")
     p.add_argument("--legacy", action="store_true", help="original positive/negative/bleach grading")
@@ -1511,6 +1578,8 @@ def main():
         action="store_true",
         help="protect detected faces/hands and maximize saliency",
     )
+    p.add_argument("--subject-rect", type=int, nargs=4, action="append", default=[],
+                   metavar=("L","T","R","B"), help="required corrected rectangle, repeatable with --smart-crop")
     p.add_argument("--focal-rect", type=int, nargs=4, metavar=("L","T","R","B"),
                    help="soft rectangle in corrected pixels for --smart-crop")
     p.add_argument("--focal-x", type=float)
@@ -1570,6 +1639,8 @@ def main():
     p.add_argument("--screen-size", help="exact portrait aspect, e.g. 1206x2622")
     p.add_argument("--seam-meta", type=Path, help="recheck full merged frame after grading")
     args = p.parse_args()
+    if (args.finish or args.focus_mask) and (args.legacy or args.original_gamut):
+        p.error("finish and focus mask require current rendering")
     if args.rich and (args.legacy or args.original_gamut):
         p.error("--rich conflicts with --legacy and --original-gamut")
     if args.format.startswith("portrait") and args.presentation == "phone":
@@ -1585,6 +1656,8 @@ def main():
     if args.target_height is not None and args.mode != "outpaint-canvas":
         p.error("--target-height requires outpaint-canvas")
     explicit = {a.split("=")[0] for a in sys.argv[1:] if a.startswith("--")}
+    if args.subject_rect and not args.smart_crop:
+        p.error("--subject-rect requires --smart-crop")
     if args.focal_rect and not args.smart_crop:
         p.error("--focal-rect requires --smart-crop")
     if args.require_protection and not args.smart_crop:
@@ -1594,7 +1667,7 @@ def main():
         ignored.update(("recipe", "presentation", "bar-scale"))
     if args.mode not in ("frame", "preview"):
         ignored.update(
-            "width fit rich strength grain vignette hdf drc clarity grid focal-x focal-y".split()
+            "width fit rich finish focus-mask strength grain vignette hdf drc clarity grid focal-x focal-y".split()
         )
     if args.mode != "outpaint-canvas":
         ignored.update(("left-frac", "top-frac"))
@@ -1647,6 +1720,14 @@ def main():
         p.error(f"--bar-scale must be a finite number within 0..{MAX_BAR_SCALE}")
     if not math.isfinite(args.straighten) or abs(args.straighten) >= 45:
         p.error("--straighten must be within (-45, 45) degrees")
+    return publish(args,p)
+
+
+class StartExpansion(Exception):
+    """Leave the frame transaction before publishing the expansion kit."""
+
+
+def publish(args,p):
     # Output guard: never overwrite the input; existing outputs need opt-in.
     out_path = Path(args.output)
     if args.mode in ("merge", "outpaint-canvas") and out_path.suffix.lower() != ".png":
@@ -1663,6 +1744,8 @@ def main():
     sources = [in_path] + ([args.generated, args.meta] if args.generated else [])
     if args.seam_meta:
         sources.append(args.seam_meta)
+    if args.focus_mask:
+        sources.append(args.focus_mask)
     for t in targets:
         if any(
             t.resolve() == src.resolve() or (t.exists() and t.samefile(src))
@@ -1676,6 +1759,13 @@ def main():
     try:
         with staged(targets, args.overwrite) as dest:
             message = render(args, p, dest)
+    except StartExpansion:
+        original = args.output
+        args.output = str(out_path.with_name(out_path.stem + "_outpaint.png"))
+        args.mode = "outpaint-canvas"
+        args.smart_crop = False
+        print(f"status=outpaint-canvas pending_generation=1 requested={original}", file=sys.stderr)
+        return publish(args,p)
     except (ValueError, OSError, Image.DecompressionBombError) as exc:
         p.error(str(exc))
     print(message)
@@ -1761,14 +1851,49 @@ def render(args, p, dest):
     if args.smart_crop:
         import vision
 
+        for left, top, right, bottom in args.subject_rect:
+            if not (0 <= left < right <= im.width and 0 <= top < bottom <= im.height):
+                p.error("invalid --subject-rect for corrected input")
         regions = vision.protected(vision.detect(im), args.require_protection)
+        from matching import person_area
+        bodies = []
+        try:
+            person_area(im, boxes=bodies)
+        except (ImportError, OSError, RuntimeError) as exc:
+            print(f"WARNING body detector unavailable: {exc}", file=sys.stderr)
+        if bodies:
+            regions.append((min(b[0] for b in bodies),min(b[1] for b in bodies),
+                            max(b[2] for b in bodies),max(b[3] for b in bodies)))
+            print(f"body_union={regions[-1]}", file=sys.stderr)
+        regions.extend(args.subject_rect)
         try:
             composition = {}
             rect = vision.choose(im, ratio, regions, args.focal_rect, report=composition)
             print("composition=" + json.dumps(composition), file=sys.stderr)
+        except vision.CropConflict:
+            # Grow along the missing dimension. Avoid the edge occupied by a
+            # person when the opposite edge is free.
+            axis = int(im.width > im.height * ratio)
+            length = im.size[axis]
+            near = min(b[axis] for b in regions) < .04*length
+            far = max(b[axis+2] for b in regions) > .96*length
+            if near != far:
+                option = "top_frac" if axis else "left_frac"
+                setattr(args,option,float(far))
+                args.explicit.add("--"+option.replace("_","-"))
+            args.expansion_source = digest(im)
+            raise StartExpansion from None
         except ValueError as exc:
             p.error(str(exc))
         print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
+    focus_mask = None
+    if args.focus_mask:
+        with Image.open(args.focus_mask) as mask:
+            if mask.format != "PNG" or mask.mode != "L" or mask.size != im.size:
+                p.error("expected L PNG matching corrected image before crop")
+            focus_mask, _ = compose(mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+            if focus_mask.getextrema() != (0,255):
+                p.error("focus mask must contain black background and white subject")
     if args.mode == "preview":
         print(
             "Preview shows content only, without presentation rotation or matte.",
@@ -1788,13 +1913,20 @@ def render(args, p, dest):
             fit=args.fit,
             width=args.width,
             grid=args.grid or "thirds",
-            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich,
+            rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, focus_mask=focus_mask,
         )
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
         return f"saved={args.output} size={sheet.size} recipes={len(RECIPES)}"
     if args.mode == "outpaint-canvas":
+        automatic = hasattr(args, "expansion_source")
+        if automatic and args.expansion_source != digest(im):
+            p.error("source changed before expansion")
         fw, fh = target(im.size, ratio)
         vertical = fh > im.height
+        # Preserve explicit horizontal-canvas CLI refusal for already wide photos.
+        # Smart framing and an explicit height request can extend them vertically.
+        if vertical and ratio >= 1 and not automatic and args.target_height is None:
+            p.error("already wider than requested; use --target-height for vertical expansion")
         if fw <= im.width and not vertical:
             p.error("already at/above target ratio; use --mode frame")
         if vertical:
@@ -1837,7 +1969,7 @@ def render(args, p, dest):
             right_px=dw-x,
             ratio=ratio,
         )
-        if ratio < 1:
+        if ratio < 1 or vertical:
             meta.update(version=3, top_px=top, bottom_px=dh-top, final_height=fh,
                         screen_size=args.screen_size)
         prompt_path.write_text(prompt(meta))
@@ -1884,6 +2016,8 @@ def render(args, p, dest):
             p.error("invalid seam span")
     if args.recipe == "auto":
         args.recipe = next(iter(rank(content)))
+    if args.seam_meta and focus_mask is not None:
+        require_seams(content, start, end-start, vertical)
     graded = grade(
         content,
         args.recipe,
@@ -1892,7 +2026,7 @@ def render(args, p, dest):
         vignette=args.vignette,
         hdf=args.hdf,
         drc=args.drc,
-        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich,
+        clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, focus_mask=focus_mask,
     )
     tone_review(content, graded, args.recipe)
     content = graded

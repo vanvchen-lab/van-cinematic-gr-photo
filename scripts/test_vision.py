@@ -66,7 +66,6 @@ def main():
                     "--smart-crop",
                     "--format",
                     "univisium",
-                    fail=True,
                 )
                 assert blocked.count("hand=") == 2 and "outpaint-canvas" in blocked
                 wider = Image.new("RGB", (920, 382), "gray")
@@ -88,13 +87,19 @@ def main():
                     "--format",
                     "univisium",
                 )
+                if "pending_generation=1" in log:
+                    assert "pending_generation=1" in preview
+                    assert (Path(tmp)/"result_outpaint_meta.json").exists()
+                    assert (Path(tmp)/"preview_outpaint_meta.json").exists()
+                    print("preview/frame expansion match PASS")
+                    continue
                 crop = next(
                     line for line in log.splitlines() if line.startswith("smart_crop=")
                 )
                 assert crop in preview
                 print("preview/frame match PASS", crop)
         src = root / "woman_hands.jpg"
-        log = run(src, Path(tmp) / "blocked.png", "--smart-crop", fail=True)
+        log = run(src, Path(tmp) / "blocked.png", "--smart-crop")
         print(log)
         assert "face=" in log and log.count("hand=") == 2
         assert "outpaint" in log and not (Path(tmp) / "blocked.png").exists()

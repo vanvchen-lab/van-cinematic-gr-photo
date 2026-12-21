@@ -59,7 +59,7 @@ def _person_net(model, load):
     return _net_state.net
 
 
-def person_area(im):
+def person_area(im, *, boxes=None):
     """Largest confident COCO person, relative to unpadded image area."""
     from pathlib import Path
     import cv2
@@ -86,18 +86,31 @@ def person_area(im):
         layer = result[start:end]
         indices = np.flatnonzero(layer[:,4]*layer[:,5] > .5)
         if len(indices):
-            largest = max(largest, _visible_area(layer[indices], indices, stride, size))
+            lo, hi = _bounds(layer[indices], indices, stride, size)
+            areas = (hi-lo).prod(axis=1) / (size[0]*size[1])
+            largest = max(largest, float(areas.max()))
+            if boxes is not None:
+                # Use the union for framing. Duplicate YOLOX proposals can only
+                # enlarge protection, never shrink a detected person.
+                scale_xy = np.asarray(im.size)/size
+                for a,b in zip(lo[areas>=.01],hi[areas>=.01]):
+                    boxes.append(tuple(map(int, (*np.floor(a*scale_xy), *np.ceil(b*scale_xy)))))
         start = end
     return largest
 
 
-def _visible_area(people, indices, stride, size):
+def _bounds(people, indices, stride, size):
     """Decode YOLOX grid coordinates and exclude letterbox padding."""
     grid = 640 // stride
     cells = np.column_stack((indices % grid, indices // grid))
     centers = (people[:, :2] + cells) * stride
     half = np.exp(np.clip(people[:, 2:4], -16, 16)) * (stride / 2)
-    extent = np.clip(centers+half, 0, size) - np.clip(centers-half, 0, size)
+    return np.clip(centers-half, 0, size), np.clip(centers+half, 0, size)
+
+
+def _visible_area(people, indices, stride, size):
+    lo,hi = _bounds(people,indices,stride,size)
+    extent = hi-lo
     return float(extent.prod(axis=1).max() / (size[0]*size[1]))
 
 
@@ -168,10 +181,27 @@ def rank(im):
     # A large person box may be the photographer's legs or equipment.
     environment |= mean > .55 and grass > .25 and skin.mean() < .10
     subject = person>.22 and mean>.14 and not lamps and not environment
-    skin_hint = (detector=="pixels" and not night and skin[center].mean()>.19
-                 and skin.mean()<.15)
+    # Warm walls and sand can dominate the colour of a cooler central figure.
+    def prominence(field):
+        middle = field[18:72]
+        return middle[:,40:80].mean() - .5*(middle[:,:30].mean()+middle[:,-30:].mean())
+
+    relief = prominence(np.abs(np.diff(y)))
+    warm_gap = prominence(skin)
+    isolated = warm_gap < -.34 and prominence(spread) < -.045 and std > .16
+    skin_hint = detector == "pixels" and not night and (
+        (skin[center].mean()>.19 and skin.mean()<.15 and sat>.075)
+        or (warm_gap>.09 and relief>.009 and std>.23 and grass>.12)
+        or (sky>.40 and relief>.02 and skin.mean()>.025 and mean<.42))
+    # Mixed skylines can hide a continuous warm band behind towers or swings.
+    cool_top = rows[:12].mean() < -.035
+    if cool_top and not night and smooth < .035 and horizon>.155 and amber>.06:
+        if sky>.35:
+            dawn = True
+        elif grass<.10 and warmth>.08:
+            sunset = True
     diffuse = delta<-.105 and std>.205 and skin.mean()>.32 and (y>.8).mean()<.02
-    if (face and mean>.14) or ((subject or skin_hint) and not (sunset or dawn)):
+    if (face and mean>.14) or (isolated and not night) or ((subject or skin_hint) and not (sunset or dawn)):
         scene = "portrait"
     elif sunset:
         scene = "sunset" if mean>.39 or amber>.22 or (horizon>.20 and std>.24) else "dusk"
