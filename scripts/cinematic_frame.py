@@ -352,10 +352,10 @@ def working_rgb(raw, parser):
 
 
 def recipe_table():
-    keys = "ev sat s teal warm grain mid halation tk lo hi hue wb_a wb_m".split()
+    keys = "ev sat s teal warm grain mid halation tk lo hi hue wb_a wb_m cluster tail".split()
     rows = [["recipe", *keys], ["---"] * (1 + len(keys))]
     for name, params in RECIPES.items():
-        rows.append([name, *(f"{params.get(k, 0):.2f}" for k in keys)])
+        rows.append([name, *(f"{params.get(k, 0):.3f}" for k in keys)])
     return "\n".join("| " + " | ".join(row) + " |" for row in rows)
 
 

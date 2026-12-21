@@ -68,3 +68,13 @@ with TemporaryDirectory() as tmp:
     run(src, manual, "--recipe", name)
     np.testing.assert_array_equal(Image.open(auto), Image.open(manual))
 print("brands PASS")
+
+# Default soft gamut is a separate contract from original35.sha256.
+with TemporaryDirectory() as tmp, patch.object(bake_luts, "OUT", Path(tmp)):
+    bake_luts.bake()
+    fresh = json.loads((Path(tmp)/"manifest.json").read_text())
+    assert fresh.pop("generation")
+    assert fresh == {k:v for k,v in manifest.items() if k != "generation"}
+    for name in manifest["profiles"]:
+        assert (Path(tmp)/name).read_bytes() == (luts/name).read_bytes(), name
+print("default LUTs + manifest PASS")

@@ -146,20 +146,57 @@ def protected(results, strict):
     return [box for result in results.values() for box in result.boxes]
 
 
-def _bands(profile, length):
-    """Strong, separated changes in mean strip colour along the crop axis."""
-    n = len(profile)
+def _bands(strips, length):
+    """Require a change across several lanes, stronger than nearby slopes."""
+    n, width, _ = strips.shape
+    lanes = np.stack([part.mean(1) for part in
+                      np.array_split(strips, min(width, 8), axis=1)], axis=1)
     radius = max(1, n // 24)
-    prefix = np.vstack([np.zeros(3), profile.cumsum(0)])
+    prefix = np.concatenate([np.zeros_like(lanes[:1]), lanes.cumsum(0)])
     i = np.arange(radius, n - radius + 1)
-    delta = abs(prefix[i+radius] - 2*prefix[i] + prefix[i-radius]).mean(1) / radius
+    delta = abs(prefix[i+radius] - 2*prefix[i] + prefix[i-radius]).mean(2) / radius
+    strength = np.median(delta, axis=1)
+    # A gradual sky gradient has nearly constant slope on both sides.
+    nearby = np.pad(strength, radius, mode="edge")
+    peak = strength - .5*(nearby[:-2*radius] + nearby[2*radius:])
     cuts = [0, n]
-    for k in np.argsort(-delta, kind="stable"):
-        if delta[k] < 22 or len(cuts) == 5:
+    for k in np.argsort(-peak, kind="stable"):
+        if peak[k] < 9 or len(cuts) == 5:
             break
-        if min(abs(i[k]-c) for c in cuts) >= .14*n:
+        if strength[k] >= 14 and min(abs(i[k]-c) for c in cuts) >= .14*n:
             cuts.append(int(i[k]))
     return np.array(sorted(cuts)) * length / n
+
+
+def _attention(thumb, length):
+    """Return strip mass and saliency continuing across each possible cut."""
+    rgb = np.asarray(thumb, dtype=np.float32)
+    scale = max(thumb.size) / 512
+    def blur(radius):
+        return np.asarray(thumb.filter(ImageFilter.GaussianBlur(max(.6, radius*scale))),
+                          dtype=np.float32)
+    fine, broad = blur(3), blur(12)
+    # Suppress fine grain and give coherent interiors weight alongside contours.
+    local = np.maximum(abs(rgb-fine)-2, 0) + .65*abs(fine-broad)
+    global_diff = abs(fine-rgb.mean((0,1), dtype=np.float64))
+    energy = (local + .08*global_diff).mean(2)
+    mass = energy.sum(1, dtype=float)
+    # Measure overlap on opposite sides, excluding the original outer edges.
+    n = len(mass)
+    d = max(1, round(n*.012))
+    crossing = np.zeros(n+1)
+    crossing[d:n-d+1] = np.minimum(energy[:n-2*d+1], energy[2*d-1:]).sum(1)
+    # Fine texture running through the cut (hair, branches, lettering) can
+    # disappear from the overlap term when the two samples are out of phase.
+    if rgb.shape[1] > 1:
+        texture = abs(np.diff(rgb, axis=1)).mean((1,2))
+        smoothed = np.convolve(np.pad(texture, d, mode="edge"),
+                               np.ones(2*d)/(2*d), mode="valid")
+        crossing += .75 * np.minimum(smoothed / max(3., texture.mean()), 3) * mass.mean()
+    crossing[1:d] = crossing[d]
+    crossing[n-d+1:n] = crossing[n-d]
+    crossing[0] = crossing[-1] = 0
+    return mass, crossing, _bands(rgb, length)
 
 
 def choose(im, ratio, boxes, focal=None, *, report=None):
@@ -171,7 +208,7 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
     if w == round(h * ratio) or h == round(w / ratio):
         if report is not None:
             report.clear()
-            report.update(axis=None, bands=[], retained=1., review=False, suggest="keep")
+            report.update(axis=None, bands=[], cut_risk=[0., 0.], reasons=[], retained=1., review=False, suggest="keep")
         return (0, 0, w, h)
     axis = 0 if w > h * ratio else 1
     length = im.size[axis]
@@ -182,15 +219,10 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
     if low > high:
         raise ValueError("protected regions cannot fit; use outpaint-canvas or pad")
 
-    # Collapse the saliency map along the dimension preserved in full.
-    thumb = im.copy()
+    # Keep the travel axis vertical before Pillow rounds each resize pass.
+    thumb = im.copy() if axis == 1 else im.transpose(Image.Transpose.TRANSPOSE)
     thumb.thumbnail((512, 512), Image.Resampling.BILINEAR)
-    rgb = np.asarray(thumb, dtype=float)
-    detail = abs(rgb - np.asarray(thumb.filter(ImageFilter.GaussianBlur(3))))
-    contrast = abs(rgb - rgb.mean((0, 1)))
-    broad = abs(rgb - np.asarray(thumb.filter(ImageFilter.GaussianBlur(12))))
-    mass = (detail + .45 * broad + .12 * contrast).sum((axis, 2))
-    cuts = _bands(rgb.mean(axis), length)
+    mass, crossing, cuts = _attention(thumb, length)
     edges = np.linspace(0, length, len(mass) + 1)
     integral = np.r_[0, mass.cumsum()]
     starts = np.arange(low, high + 1)
@@ -198,6 +230,14 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
         starts, edges, integral
     )
     retained = score / integral[-1] if integral[-1] else np.ones_like(score)
+    # Compare crossing energy with a typical retained strip, cap outliers.
+    reference = max(1., integral[-1] / len(mass))
+    risks = [np.interp(pos, edges, crossing) / reference
+             for pos in (starts, starts+span)]
+    # An unavoidable texture floor should not reward snapping to an outer edge.
+    # Keep absolute risks for review, even when every candidate is risky.
+    floor = crossing[1:-1].min() / reference if len(mass) > 1 else 0.
+    score -= .025 * integral[-1] * sum(np.clip(r - floor, 0, 4) for r in risks)
     # Saturate each band's reward once it has meaningful space in the crop.
     coverage = []
     if len(cuts) > 2:
@@ -206,7 +246,7 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
             fraction = visible / min(right-left, span)
             coverage.append(fraction)
             score += .075 * integral[-1] * np.minimum(1, fraction / .24)
-        score += .16 * integral[-1] * np.minimum(1, np.minimum.reduce(coverage) / .15)
+        score += .22 * integral[-1] * np.minimum(1, np.minimum.reduce(coverage) / .15)
     # Soft edge penalty and thirds rewards only within feasible starts.
     for a, b, weight in (
         (0, 0.08, -0.22),
@@ -229,9 +269,19 @@ def choose(im, ratio, boxes, focal=None, *, report=None):
     best = score.argmax()
     start = int(starts[best])
     if report is not None:
-        review = bool(retained[best] < .55 or any(f[best] < .10 for f in coverage))
+        reasons = []
+        if retained[best] < .55:
+            reasons.append("saliency")
+        if any(f[best] < .10 for f in coverage):
+            reasons.append("layer")
+        if any(r[best] > 1.6 for r in risks):
+            reasons.append("cut")
+        if focal is not None and overlap[best] < focal[axis+2]-focal[axis]:
+            reasons.append("focal")
+        review = bool(reasons)
         report.clear()
-        report.update(axis="xy"[axis], bands=[
+        report.update(axis="xy"[axis], reasons=reasons,
+            cut_risk=[round(float(r[best]), 3) for r in risks], bands=[
             [round(l), round(r), max(0, min(start+span, round(r))-max(start, round(l)))]
             for l, r in zip(cuts, cuts[1:])],
             retained=round(float(retained[best]), 4), review=review,

@@ -102,7 +102,7 @@ python3 scripts/cinematic_frame.py merged.png --format portrait195 --seam-meta c
 
 ### 四品牌新增 14 款与自动选配
 
-使用同一解释器、裁框和宽度。保留默认 positive 与手动覆盖。需要自动出图时显式指定 auto。先看预览时直接读 recommended，复现时也可固定该名字。
+使用同一解释器、裁框和宽度。保留默认 positive 与手动覆盖。需要自动出图时显式指定 auto。先看预览时直接读 recommended，复现时也可固定该名字。在 120×90 分析图上，取上方 60 行的逐行平均红蓝差，再找五行滑窗中位数的峰值。顶部 12 行红蓝差中位数低于 −0.10 时，暖带阈值从 0.175 降至 0.15，兼顾冷天光下的窄暖霞。单行橙色标牌无法独自满足该条件。YOLOX 人物占比仅计算落在照片内的部分。场景不明确时对照 top3，特别留意大面积单色暖墙仍可能被判为日落。
 
 ```bash
 PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
@@ -182,8 +182,10 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 ```
 
 - MediaPipe 1.5.0 在转正、去边、校平后定位脸和手（最多 8 手）。人脸框与每只手的关键点外框各向四边留 15% 余量，截到图内后作为硬约束。日志 `face`、`hand`、`smart_crop` 为左上右下像素坐标，右下不含。交集无解退出 2，不发布新图，改比例、扩图或用 `--fit pad`。过宽图转真竖屏可上下扩，其余按情况 pad。小脸、遮挡、发型、全身、文字与地标仍要人工复核。手动焦点与 pad 不启用智能裁框。
-- 智能裁框先在长边最多 512 px 的缩图上沿可裁轴比较相邻条带均色，选至多三处明显且分散的变化，形成 1–4 个色带。用半径 3、12 的高斯模糊差和全图均色差估计显著性，权重分别为 1、0.45、0.12。在保护框允许范围逐像素评分，兼顾显著量、两端各 8% 的切边风险、三分位置和居中。多色带时奖励各带覆盖和最少保留的一带，覆盖分别达到 24% 和 15% 后停止加分，分母取带宽与裁框跨度的较小值。
-- 预览和成片共用 `--smart-crop`。查看 stderr 的 `composition=` JSON。axis 为 y 时从上到下、x 时从左到右，bands 每项是 [起点, 终点, 保留像素数]，单位为校正后原图像素，终点不含。原比例无需裁切时 axis 为空。retained 是显著量保留比例。低于 55% 或任一带覆盖不足 10% 时 review 为真，先对照全图看天空、主体和前景，重要层次丢失就去掉智能裁切改用 `--fit pad` 或扩图。脚本只提示，仍按请求输出。色带不代表语义或景深，低反差远山可能合并，墙面或条纹也可能误分。
+- 智能裁框先把可裁轴转到纵向，再生成长边最多 512 px 的缩图，避免横竖两次缩放的舍入差改变裁框。返回坐标仍沿用校正后原图方向。沿可裁轴比较两侧色彩，横跨画面分成最多 8 区，取各区变化量中位数，再剔除平滑渐变。保留最多三个相距至少轴长 14% 的分界。色带仅表示视觉分层，无法识别景深与地标。
+- 评分先限制在人脸、手等硬框允许的位置。按缩图大小调整两级模糊半径，压低微弱噪点，合并细节、区域反差与全局色差。奖励三分位置、居中和各层覆盖，尤其照顾保留最少的一层。覆盖分母取带宽与裁框跨度较小值。两端 8% 内的显著量、跨越切线的显著区域和密集纹理都会扣分。原图外边缘不算新增切线。选框时扣除所有内部切线共有的纹理风险，避免均匀纹理把裁框吸到原图边缘。复核仍看未扣除的风险。
+- 预览和成片共用 `--smart-crop`，读取 stderr 的 `composition=` JSON。axis 为 y 时按上、下读，x 时按左、右读，无裁切时为空。bands 各项为 [起点, 终点, 保留像素数]，单位为校正后原图像素，终点不含。retained 表示显著量保留比例。cut_risk 两项是相对全图的切线风险，可大于 1。
+- review 为真时按 reasons 对照原图。saliency 表示保留不足 55%，layer 表示任一层覆盖不足 10%，cut 表示任一切线风险超过 1.6，focal 表示软框未保全。核查山顶、前景、四肢和文字，重要内容丢失就移除智能裁切，改用 `--fit pad` 或扩图。提示本身不会改变输出模式。
 - 参考 [Smartcrop](https://github.com/jwagner/smartcrop.js) 的窗口评分、[U²-Net](https://github.com/xuebinqin/U-2-Net) 的多尺度显著性思路。沿用 Pillow 与 NumPy，无新增模型。自动配方始终按实际裁后、调色前画面排名。用 `python3 scripts/test_composition.py` 检查层次和自动配方一致性。
 - OpenCV contrib 4.11.0.86 在 merge 贴回后自动独立检查每条接缝两侧各最多 160 列。LSD 线段水平跨度至少 16 px、端点距缝不超过 6 px，外推交点差超过 4 px 或角度差超过 8° 且无其他匹配时输出 WARNING 和 unmatched_y。单独的线段告警记录后放行，交付前复查。窄区 skipped、无候选 NO_EVIDENCE 均不能判定连续，曲线、短线及近竖直线需放大检查。
 - 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite` 和 `hand_landmarker.task`。本机缺的 EGL/GLES 库仅解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地推理，不下载模型。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
@@ -278,7 +280,9 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - `--smart-crop --require-protection` 要求人脸与手检测器都运行成功，零检出仍须人工复核。VAN_YUNET=1 仅在 MediaPipe 人脸失败时试用 YuNet，不能保手或全身。权重来自 [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)，文件 face_detection_yunet_2023mar.onnx，SHA-256 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4，MIT 许可随 venv 模型存放。无需在线推理。
 - LUT 输入输出为全幅 sRGB 编码值 0–1，节点输入和输出量化到 8 位；不含暗片自适应、空间蒙版、辉光、颗粒、暗角、HDF、DRC、clarity。BT.709 限幅信号先还原全幅、逆传递到线性再编码 sRGB，套表后按目标反向转换。离线验收 `"$PY" scripts/accept_colour.py` 使用 colour-science 0.4.6、opencolorio 2.6.0、scikit-image 0.26.0。单独运行 `python3 scripts/test_revision.py`。测试须关闭 -O；设置 VAN_NO_ROTATION=1 可跳过涉及旋转的旧用例。
 
-统一复测入口为 `python3 scripts/run_tests.py --batch 批次目录 --venv-python "$PY" --fixtures 样图目录`。省略可选参数时明确列出跳过的套件。使用 VAN_NO_ROTATION=1 时仍检查已有手机样本的方向提示。
+实片复测用 `python3 scripts/accept_composition.py 批次目录`，对所有 in-*.jpg 比较 2:1 裁框与转置后的 1:2 裁框及诊断，排除检测器差异。用 `"$PY" scripts/accept_brands.py 批次目录` 检查 480 px 输出的场景标签、自动与手选像素一致性及四张联系表首选。场景命中率只衡量标签一致性。
+
+快速回归运行 `python3 scripts/test_rules.py` 和 `python3 scripts/test_composition.py`。品牌测试在临时目录分别重烘原色域和默认色域，验证历史哈希、当前 LUT 字节与清单内容，忽略随机生成的 generation 名称。统一复测入口为 `python3 scripts/run_tests.py --batch 批次目录 --venv-python "$PY" --fixtures 样图目录`。省略可选参数时明确列出跳过的套件。使用 VAN_NO_ROTATION=1 时仍检查已有手机样本的方向提示。
 
 
 ### 第五轮修复与复测
@@ -309,4 +313,4 @@ merge 在写入前检查。最终 frame 加 `--seam-meta 本轮画布_meta.json`
 
 ## 色彩兼容
 
-35 款顺序和匹配规则保留。预览、成片和 33³ LUT 共用新版色域压缩。用 `--original-gamut` 在预览和成片复现本次修改前的色彩。`--legacy` 仍复现更早的三款参数并使用旧色域限制。参数、依据和复测见 references/scene-grading.md 末节。
+35 款顺序和适配分权重保留。预览、成片和 33³ LUT 共用新版色域压缩。用 `--original-gamut` 在预览和成片复现本次修改前的色彩。`--legacy` 仍复现更早的三款参数并使用旧色域限制。参数、依据和复测见 references/scene-grading.md 末节。

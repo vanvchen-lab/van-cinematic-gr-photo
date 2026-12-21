@@ -66,12 +66,21 @@ def person_area(im):
     for stride in (8,16,32):
         end = start + (640//stride)**2
         layer = result[start:end]
-        people = layer[layer[:,4]*layer[:,5]>.5]
-        if len(people):
-            areas = np.exp(people[:,2:4]).prod(axis=1)*stride**2
-            largest = max(largest, float(areas.max())/(size[0]*size[1]))
+        indices = np.flatnonzero(layer[:,4]*layer[:,5] > .5)
+        if len(indices):
+            largest = max(largest, _visible_area(layer[indices], indices, stride, size))
         start = end
-    return min(largest, 1.)
+    return largest
+
+
+def _visible_area(people, indices, stride, size):
+    """Decode YOLOX grid coordinates and exclude letterbox padding."""
+    grid = 640 // stride
+    cells = np.column_stack((indices % grid, indices // grid))
+    centers = (people[:, :2] + cells) * stride
+    half = np.exp(np.clip(people[:, 2:4], -16, 16)) * (stride / 2)
+    extent = np.clip(centers+half, 0, size) - np.clip(centers-half, 0, size)
+    return float(extent.prod(axis=1).max() / (size[0]*size[1]))
 
 
 def rank(im):
@@ -116,9 +125,13 @@ def rank(im):
     # Contiguous warm horizon rather than scattered incandescent highlights.
     upper = y[:45]
     smooth = np.abs(np.diff(upper)).mean()
-    horizon = (r-b)[:60].mean(1).max()
+    # Require sustained warmth so a thin sign or railing cannot trigger dusk.
+    rows = (r-b)[:60].mean(1)
+    horizon = np.median(np.lib.stride_tricks.sliding_window_view(rows, 5), axis=1).max()
+    # A cool upper sky gives a muted warm horizon stronger relative contrast.
+    threshold = .15 if np.median(rows[:12]) < -.10 else .175
     sunset = (not night and sky<.34 and smooth<.043 and upper.std(1).min()<.065
-              and (horizon>.175 or (amber>.105 and warmth>.105)))
+              and (horizon>threshold or (amber>.105 and warmth>.105)))
     # A person box alone can cover a silhouette against open sky or
     # furnishings under tungsten light. Keep confirmed faces independent.
     environment = (sky>.38 and skin.mean()<.035) or (
