@@ -210,16 +210,16 @@ BRANDS = {
     # display, Chinese, EV, saturation, contrast, teal, warm, grain, toe, shoulder, amber, magenta
     "gr_snap": ("GR Snap", "日街快拍", -.34, 1.08, .63, .24, .26, .24, .10, -.08, .008, .00),
     "gr_mist": ("GR Mist", "柔光负片", .10, .78, .16, .12, .34, .18, -.16, -.18, .018, .01),
-    "gr_night": ("GR Night", "夜街正片", -.08, 1.06, .38, .46, .32, .31, -.14, -.19, -.01, .01),
-    "sony_fl": ("Sony FL", "晴空胶片", -.23, .87, .69, .28, .09, .08, .09, -.03, -.014, -.014),
+    "gr_night": ("GR Night", "夜街正片", -.08, 1.06, .38, .46, .32, .24, -.14, -.19, -.01, .01),
+    "sony_fl": ("Sony FL", "晴空胶片", -.23, .83, .69, .28, .09, .08, .09, -.03, -.014, -.014),
     "sony_in": ("Sony IN", "哑光", .04, .71, .11, .16, .12, .06, -.20, -.12, -.008, .01),
     "sony_sh": ("Sony SH", "柔亮高调", .48, .84, .09, .06, .07, .02, -.12, -.20, .006, .014),
     "sony_vv2": ("Sony VV2", "澄澈鲜彩", .14, 1.21, .25, .11, .08, 0, -.05, -.09, -.008, .008),
-    "canon_portrait": ("EOS Portrait", "暖肤", .16, .98, .23, .03, .22, .02, -.09, -.13, .016, .01),
+    "canon_portrait": ("EOS Portrait", "暖肤", .16, .98, .23, .03, .16, .02, -.09, -.13, .016, .01),
     "canon_detail": ("EOS Detail", "精细纹理", -.04, .96, .46, .02, .03, 0, .07, .04, 0, 0),
     "canon_land": ("EOS Landscape", "蓝绿风光", -.13, 1.12, .57, .16, .07, 0, .06, -.08, -.009, -.008),
     "fuji_chrome": ("Classic Chrome", "经典纪实", -.28, .73, .56, .31, .23, .21, .14, -.13, .006, -.006),
-    "fuji_velvia": ("Velvia", "浓彩山野", -.19, 1.27, .67, .15, .20, .08, .11, -.06, .004, .014),
+    "fuji_velvia": ("Velvia", "浓彩山野", -.19, 1.20, .67, .15, .20, .08, .11, -.06, .004, .014),
     "fuji_eterna": ("Eterna", "电影柔影", -.12, .64, .18, .31, .24, .17, -.18, -.17, -.006, -.006),
     "fuji_reala": ("Reala Ace", "自然硬调", -.07, 1.01, .61, .05, .06, .06, .08, -.03, .002, .003),
 }
@@ -575,6 +575,10 @@ def grade(
                 ImageFilter.GaussianBlur(radius)
             )
 
+        if recipe == "canon_detail":
+            fine = shared("fine", lambda: im.convert("L").filter(ImageFilter.GaussianBlur(.85)))
+        if recipe == "gr_night":
+            smooth_rgb = shared("night_rgb", lambda: im.filter(ImageFilter.GaussianBlur(1)))
         if recipe == "hdrtone":
             local = shared("local", lambda: im.convert("L").filter(
                 ImageFilter.GaussianBlur(max(3, min(w, h)/45))))
@@ -737,7 +741,17 @@ def grade(
         if recipe in BRANDS:
             nature = np.maximum(olive, cool)
             if recipe in ("sony_fl", "canon_land", "fuji_velvia"):
-                sat += (.25 if recipe == "sony_fl" else .12) * nature * (1-skin)
+                boost = .29 if recipe == "sony_fl" else .12
+                sat += boost * nature * (1-skin)
+            if recipe in ("fuji_velvia", "fuji_chrome"):
+                # Optional in-camera Color Chrome FX Blue inspired density.
+                blue_depth = cool * unit((blue-green-.04)*6) * (1-skin)
+                tone *= 1 - (.075 if recipe == "fuji_velvia" else .045)*blue_depth
+            if spatial and recipe == "canon_detail":
+                residual = light[rows].astype(np.float32) - fine[rows]
+                # Reject weak noise and strong edges prone to halos.
+                gate = unit((np.abs(residual)-2)/4)*unit((32-np.abs(residual))/18)
+                tone = unit(tone + .22*residual*gate*(1-.9*skin)/255)
             if recipe in ("sony_in", "gr_mist", "fuji_eterna"):
                 tone = .035 + .93*tone
             if recipe == "canon_portrait":
@@ -754,6 +768,13 @@ def grade(
                 detail = (light[rows].astype(np.float32)-local[rows])/255
                 tone = unit(tone + .085*np.tanh(detail*9)*(1-.75*skin))
         chroma = (a - l[..., None]) * sat[..., None]
+
+        if spatial and recipe == "gr_night":
+            diff = smooth_rgb[rows].astype(np.float32)/255 - a
+            dy = diff @ np.array([.213,.715,.072], dtype=np.float32)
+            weight = .46*unit((.40-l)/.24)*unit(1-np.abs(dy)*14)
+            weight *= unit(1-np.max(np.abs(diff),axis=2)*6)*(1-skin)
+            chroma += (diff-dy[...,None])*weight[...,None]
 
         def tint(mask, rgb):
             return mask[..., None] * np.asarray(rgb, dtype=np.float32)

@@ -41,7 +41,7 @@ def bake():
                 recipe=name, strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
                 node_bits=8, excluded=["adaptive exposure", "sky mask", "halo",
                                        "halation", "bloom tail", "grain", "vignette",
-                                       "HDF", "DRC", "clarity", "HDR local contrast"])
+                                       "HDF", "DRC", "clarity", "HDR local contrast", "fine detail", "shadow chroma NR"])
             for name in RECIPES
         }
         (tmp / "manifest.json").write_text(json.dumps(

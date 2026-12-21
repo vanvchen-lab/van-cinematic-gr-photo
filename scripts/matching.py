@@ -119,13 +119,17 @@ def rank(im):
     horizon = (r-b)[:60].mean(1).max()
     sunset = (not night and sky<.34 and smooth<.043 and upper.std(1).min()<.065
               and (horizon>.175 or (amber>.105 and warmth>.105)))
-    subject = person>.22 and mean>.14 and not lamps
+    # A person box alone can cover a silhouette against open sky or
+    # furnishings under tungsten light. Keep confirmed faces independent.
+    environment = (sky>.38 and skin.mean()<.035) or (
+        skin.mean()>.32 and .5*skin.mean()<skin[center].mean()<1.15*skin.mean() and std>.16)
+    subject = person>.22 and mean>.14 and not lamps and not environment
     skin_hint = (detector=="pixels" and not night and skin[center].mean()>.19
                  and skin.mean()<.15)
     if (face and mean>.14) or (subject and not sunset) or (skin_hint and not sunset):
         scene = "portrait"
     elif sunset:
-        scene = "sunset" if mean>.39 or amber>.22 else "dusk"
+        scene = "sunset" if mean>.39 or amber>.22 or (horizon>.20 and std>.24) else "dusk"
     elif twilight:
         scene = "dusk"
     elif window:

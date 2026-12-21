@@ -19,7 +19,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-negative.cube": {
@@ -39,7 +41,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-bleach.cube": {
@@ -59,7 +63,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-golden.cube": {
@@ -79,7 +85,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-bluehour.cube": {
@@ -99,7 +107,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-neon.cube": {
@@ -119,7 +129,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-portrait.cube": {
@@ -139,7 +151,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-alpine.cube": {
@@ -159,7 +173,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-window.cube": {
@@ -179,7 +195,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-mono.cube": {
@@ -199,7 +217,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-hardmono.cube": {
@@ -219,7 +239,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-cross.cube": {
@@ -239,7 +261,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-retro.cube": {
@@ -259,7 +283,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-flash.cube": {
@@ -279,7 +305,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-standard.cube": {
@@ -299,7 +327,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-vivid.cube": {
@@ -319,7 +349,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-softmono.cube": {
@@ -339,7 +371,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-hicontrast.cube": {
@@ -359,7 +393,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-hdrtone.cube": {
@@ -379,7 +415,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-cinema_yellow.cube": {
@@ -399,7 +437,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-cinema_green.cube": {
@@ -419,7 +459,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-gr_snap.cube": {
@@ -439,7 +481,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-gr_mist.cube": {
@@ -459,7 +503,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-gr_night.cube": {
@@ -479,7 +525,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-sony_fl.cube": {
@@ -499,7 +547,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-sony_in.cube": {
@@ -519,7 +569,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-sony_sh.cube": {
@@ -539,7 +591,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-sony_vv2.cube": {
@@ -559,7 +613,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-canon_portrait.cube": {
@@ -579,7 +635,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-canon_detail.cube": {
@@ -599,7 +657,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-canon_land.cube": {
@@ -619,7 +679,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-fuji_chrome.cube": {
@@ -639,7 +701,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-fuji_velvia.cube": {
@@ -659,7 +723,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-fuji_eterna.cube": {
@@ -679,7 +745,9 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     },
     "van-fuji_reala.cube": {
@@ -699,11 +767,13 @@
         "HDF",
         "DRC",
         "clarity",
-        "HDR local contrast"
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR"
       ]
     }
   },
-  "generation": ".generation-xmqm5tnp",
+  "generation": ".generation-k0cororq",
   "files": {
     "van-positive.cube": "842dbbf8a1ee47c9e7e82e51579a4318bfd323711f375e77ddb5bcccc21b2ac4",
     "van-negative.cube": "b069352e6d1b86a653c03630a62ff8fddb02cd03585e97de2ebd4f9762cdb7bd",
@@ -729,15 +799,15 @@
     "van-gr_snap.cube": "9f6350f4b527ca2422bf62e28658f2e2b2487be13167ffdcc46049f155a97dd6",
     "van-gr_mist.cube": "91e011a6ac20e35105447487c1af2433c59c94c2a0ef6de7e5e679ab4588f40b",
     "van-gr_night.cube": "9761600a1a4488d05e16ef3247fb7d1f79d89814595ff0be6a39b9a0b86a1cf8",
-    "van-sony_fl.cube": "079f496003e00aaf62349a21bf3367b17979a6ed0ec1ba1ea87e67b8031dd156",
+    "van-sony_fl.cube": "d18e7845d6cf6e3f33e37b7d823eacfd1a28a16f291ce22b7eaeca49e94e0a7c",
     "van-sony_in.cube": "7437f5d4893749f5601f657478e2f70c10a09fe2ebcad2b73baa262c58188857",
     "van-sony_sh.cube": "1626e194754ff71f9795a7a72777c8fd62156981aa5c49bb577e12021f4a4880",
     "van-sony_vv2.cube": "f5f8fea93f4ba34dd15b2eb12954b2afbfe137273c6dfbdc7ad422aa400769be",
-    "van-canon_portrait.cube": "a9fa1803429921040c35cf7ea5dc8624fd0afa6cfc1762b01cd0a324999cf846",
+    "van-canon_portrait.cube": "23d4a3f25887bd1ac240a89f59af2a4c598aaa7205326125e303f490be845f6d",
     "van-canon_detail.cube": "303fd7109cf2c2a857684563eb1073fc27dbdaa1e10e8c92f2d219e8834aed18",
     "van-canon_land.cube": "c3e21d0fe4cff35e8bab30420a293dc829d5a3fb5661ee02f28fe98052c88138",
-    "van-fuji_chrome.cube": "699d0c5c9d79c56fcd8ba29700c19495abec6e10cab8b1072391281022ac6da4",
-    "van-fuji_velvia.cube": "aaa6e6f9964acdc5a68e67ef407c29c71ca81975a067aa1525499d654a4f4987",
+    "van-fuji_chrome.cube": "cbe6ce44271bba8223ecdae53295279ec33f4b36e0fd125f44b260fc86c80322",
+    "van-fuji_velvia.cube": "51903ec4c705fce43801cd6f888ebdce8bf826773ac1288ee0bccc45c6ad27d5",
     "van-fuji_eterna.cube": "2821a9ab852343d896e8d2749d6c89100d52cee23bd22a83ec4526839a5aef85",
     "van-fuji_reala.cube": "53e839ee47097105adac9298baefa88b84aa220a8f736998f6e225453c3de814"
   }

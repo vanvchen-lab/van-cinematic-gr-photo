@@ -114,10 +114,10 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 |---|---|---|
 | [GR IV](https://www.ricoh-imaging.co.jp/english/support/qa/gr-4/index.html) | gr_snap 强光街拍，gr_mist 逆光柔负片，gr_night 暗街保暗阶。三款是自定义组合。 | 28mm 等效近拍，白天 f/5.6–8 预对焦兼顾前后层次，入夜 f/2.8 优先快门。柔光另试 --hdf 0.2。 |
 | [Sony α1 II](https://helpguide.sony.net/ilc/2440/v1/en/contents/0411B_creative_look.html) | sony_fl 压整体彩度保蓝绿，sony_in 哑光抬黑，sony_sh 高调柔人像，sony_vv2 鲜彩轻反差。 | 运动抓拍拍到眼睛清晰为先，长焦 f/2.8 拉开人物与看台，白衣检查高光。 |
-| [Canon EOS R1](https://cam.start.canon/fa/C018/manual/html/UG-03_Shooting-1_0110.html) | canon_portrait 暖肤提中调，canon_detail 中性分离纹理，canon_land 蓝绿风光。 | 85mm f/2–2.8 单人，合影收至 f/4–5.6 并尽量站在同一焦平面。细节款靠曲线，未模拟机内锐化。 |
+| [Canon EOS R1](https://cam.start.canon/fa/C018/manual/html/UG-03_Shooting-1_0110.html) | canon_portrait 暖肤提中调，canon_detail 中性分离纹理，canon_land 蓝绿风光。 | 85mm f/2–2.8 单人，合影收至 f/4–5.6 并尽量站在同一焦平面。细节款用阈值微锐化，LUT 只含颜色与曲线。 |
 | [Fujifilm GFX100 II](https://app.fujifilm-dsc.com/en-int/manual/gfx100ii/gfx100ii_manual_en_s_f.pdf#page=158) | fuji_chrome 克制纪实，fuji_velvia 浓彩山野，fuji_eterna 低反差暮色，fuji_reala 自然硬调。 | 同构图下中画幅注意浅景深，环境人像从 f/4 起，山景 f/8 检查近景。 |
 
-以上是自调 sRGB 近似，未使用厂家 LUT 或同景 RAW 标定。光圈为拍摄建议，脚本保留原景深。调色细节、模型依赖与评分见 references/scene-grading.md。
+以上是自调 sRGB 近似，未使用厂家 LUT 或同景 RAW 标定。光圈为拍摄建议，脚本保留原景深。GR Night 暗部降色噪与 Detail 微锐化仅在预览及成片中生效。调色细节、模型依赖与评分见 references/scene-grading.md。
 
 ## 工作流程
 
