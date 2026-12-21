@@ -146,13 +146,32 @@ def protected(results, strict):
     return [box for result in results.values() for box in result.boxes]
 
 
-def choose(im, ratio, boxes, focal=None):
+def _bands(profile, length):
+    """Strong, separated changes in mean strip colour along the crop axis."""
+    n = len(profile)
+    radius = max(1, n // 24)
+    prefix = np.vstack([np.zeros(3), profile.cumsum(0)])
+    i = np.arange(radius, n - radius + 1)
+    delta = abs(prefix[i+radius] - 2*prefix[i] + prefix[i-radius]).mean(1) / radius
+    cuts = [0, n]
+    for k in np.argsort(-delta, kind="stable"):
+        if delta[k] < 22 or len(cuts) == 5:
+            break
+        if min(abs(i[k]-c) for c in cuts) >= .14*n:
+            cuts.append(int(i[k]))
+    return np.array(sorted(cuts)) * length / n
+
+
+def choose(im, ratio, boxes, focal=None, *, report=None):
     w, h = im.size
     if focal is not None:
         l, t, r, b = focal
         if not (0 <= l < r <= w and 0 <= t < b <= h):
             raise ValueError("invalid --focal-rect for corrected input")
     if w == round(h * ratio) or h == round(w / ratio):
+        if report is not None:
+            report.clear()
+            report.update(axis=None, bands=[], retained=1., review=False, suggest="keep")
         return (0, 0, w, h)
     axis = 0 if w > h * ratio else 1
     length = im.size[axis]
@@ -169,13 +188,25 @@ def choose(im, ratio, boxes, focal=None):
     rgb = np.asarray(thumb, dtype=float)
     detail = abs(rgb - np.asarray(thumb.filter(ImageFilter.GaussianBlur(3))))
     contrast = abs(rgb - rgb.mean((0, 1)))
-    mass = (detail + 0.4 * contrast).sum((axis, 2))
+    broad = abs(rgb - np.asarray(thumb.filter(ImageFilter.GaussianBlur(12))))
+    mass = (detail + .45 * broad + .12 * contrast).sum((axis, 2))
+    cuts = _bands(rgb.mean(axis), length)
     edges = np.linspace(0, length, len(mass) + 1)
     integral = np.r_[0, mass.cumsum()]
     starts = np.arange(low, high + 1)
     score = np.interp(starts + span, edges, integral) - np.interp(
         starts, edges, integral
     )
+    retained = score / integral[-1] if integral[-1] else np.ones_like(score)
+    # Saturate each band's reward once it has meaningful space in the crop.
+    coverage = []
+    if len(cuts) > 2:
+        for left, right in zip(cuts, cuts[1:]):
+            visible = np.maximum(0, np.minimum(starts+span, right) - np.maximum(starts, left))
+            fraction = visible / min(right-left, span)
+            coverage.append(fraction)
+            score += .075 * integral[-1] * np.minimum(1, fraction / .24)
+        score += .16 * integral[-1] * np.minimum(1, np.minimum.reduce(coverage) / .15)
     # Soft edge penalty and thirds rewards only within feasible starts.
     for a, b, weight in (
         (0, 0.08, -0.22),
@@ -195,7 +226,16 @@ def choose(im, ratio, boxes, focal=None):
                              - np.maximum(starts, focal[axis]))
         score[overlap < overlap[eligible].max()] = -np.inf
         score[~eligible] = -np.inf
-    start = int(starts[score.argmax()])
+    best = score.argmax()
+    start = int(starts[best])
+    if report is not None:
+        review = bool(retained[best] < .55 or any(f[best] < .10 for f in coverage))
+        report.clear()
+        report.update(axis="xy"[axis], bands=[
+            [round(l), round(r), max(0, min(start+span, round(r))-max(start, round(l)))]
+            for l, r in zip(cuts, cuts[1:])],
+            retained=round(float(retained[best]), 4), review=review,
+            suggest="pad/outpaint" if review else "crop")
     return (start, 0, start + span, h) if axis == 0 else (0, start, w, start + span)
 
 

@@ -182,7 +182,9 @@ PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 ```
 
 - MediaPipe 1.5.0 在转正、去边、校平后定位脸和手（最多 8 手）。人脸框与每只手的关键点外框各向四边留 15% 余量，截到图内后作为硬约束。日志 `face`、`hand`、`smart_crop` 为左上右下像素坐标，右下不含。交集无解退出 2，不发布新图，改比例、扩图或用 `--fit pad`。过宽图转真竖屏可上下扩，其余按情况 pad。小脸、遮挡、发型、全身、文字与地标仍要人工复核。手动焦点与 pad 不启用智能裁框。
-- 显著性用 Python 等效实现，复用 Pillow 10.2.0 与 NumPy 1.26.4，无需 Node 或 smartcrop.js 运行时。最长边 512 的缩图上计算局部细节与全局 RGB 反差，用累积和在可行区内逐像素比较窗口，借鉴 smartcrop.js 给两端各 8% 减权、三分附近加权，轻微偏好居中。评分与 smartcrop.js 不逐项等同。
+- 智能裁框先在长边最多 512 px 的缩图上沿可裁轴比较相邻条带均色，选至多三处明显且分散的变化，形成 1–4 个色带。用半径 3、12 的高斯模糊差和全图均色差估计显著性，权重分别为 1、0.45、0.12。在保护框允许范围逐像素评分，兼顾显著量、两端各 8% 的切边风险、三分位置和居中。多色带时奖励各带覆盖和最少保留的一带，覆盖分别达到 24% 和 15% 后停止加分，分母取带宽与裁框跨度的较小值。
+- 预览和成片共用 `--smart-crop`。查看 stderr 的 `composition=` JSON。axis 为 y 时从上到下、x 时从左到右，bands 每项是 [起点, 终点, 保留像素数]，单位为校正后原图像素，终点不含。原比例无需裁切时 axis 为空。retained 是显著量保留比例。低于 55% 或任一带覆盖不足 10% 时 review 为真，先对照全图看天空、主体和前景，重要层次丢失就去掉智能裁切改用 `--fit pad` 或扩图。脚本只提示，仍按请求输出。色带不代表语义或景深，低反差远山可能合并，墙面或条纹也可能误分。
+- 参考 [Smartcrop](https://github.com/jwagner/smartcrop.js) 的窗口评分、[U²-Net](https://github.com/xuebinqin/U-2-Net) 的多尺度显著性思路。沿用 Pillow 与 NumPy，无新增模型。自动配方始终按实际裁后、调色前画面排名。用 `python3 scripts/test_composition.py` 检查层次和自动配方一致性。
 - OpenCV contrib 4.11.0.86 在 merge 贴回后自动独立检查每条接缝两侧各最多 160 列。LSD 线段水平跨度至少 16 px、端点距缝不超过 6 px，外推交点差超过 4 px 或角度差超过 8° 且无其他匹配时输出 WARNING 和 unmatched_y。单独的线段告警记录后放行，交付前复查。窄区 skipped、无候选 NO_EVIDENCE 均不能判定连续，曲线、短线及近竖直线需放大检查。
 - 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite` 和 `hand_landmarker.task`。本机缺的 EGL/GLES 库仅解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地推理，不下载模型。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
 - 基础复测用 `python3 scripts/test_vision.py`。完整复测用 `"$PY" scripts/test_vision.py 样图目录`，目录放来自 `https://storage.googleapis.com/mediapipe-assets/` 的 portrait.jpg、right_hands.jpg、woman_hands.jpg。另跑文末三项回归，重烘可在临时副本进行。

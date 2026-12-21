@@ -1653,7 +1653,9 @@ def render(args, p, dest):
 
         regions = vision.protected(vision.detect(im), args.require_protection)
         try:
-            rect = vision.choose(im, ratio, regions, args.focal_rect)
+            composition = {}
+            rect = vision.choose(im, ratio, regions, args.focal_rect, report=composition)
+            print("composition=" + json.dumps(composition), file=sys.stderr)
         except ValueError as exc:
             p.error(str(exc))
         print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
