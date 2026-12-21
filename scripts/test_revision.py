@@ -285,7 +285,7 @@ class Revision(unittest.TestCase):
 
     def test14_domain(self):
         self.assertIn("全幅 sRGB", (ROOT.parent / "SKILL.md").read_text())
-        self.assertEqual(len(c.RECIPES), 21)
+        self.assertEqual(len(c.RECIPES), 35)
         for recipe in c.RECIPES:
             self.assertTrue((ROOT.parent / f"luts/van-{recipe}.cube").exists())
 

@@ -1,0 +1,177 @@
+"""Score the composed, ungraded image. No filenames, network or EXIF needed."""
+import numpy as np
+from PIL import Image
+
+# Primary scene, preferred key light, brightness, contrast and RGB spread.
+PROFILES = {
+    "positive": ("street", "hard", .52,.25,.19),
+    "negative": ("street", "soft", .46,.16,.10),
+    "bleach": ("street", "hard", .40,.23,.08),
+    "golden": ("sunset", "warm", .52,.22,.23),
+    "bluehour": ("dusk", "cool", .31,.17,.14),
+    "neon": ("night", "color", .23,.22,.18),
+    "portrait": ("portrait", "side", .43,.24,.15),
+    "alpine": ("land", "hard", .48,.24,.22),
+    "window": ("backlit", "back", .34,.31,.10),
+    "mono": ("gray", "soft", .43,.19,.03),
+    "hardmono": ("gray", "hard", .46,.27,.03),
+    "cross": ("street", "color", .37,.21,.32),
+    "retro": ("street", "warm", .48,.19,.19),
+    "flash": ("portrait", "spot", .26,.28,.13),
+    "standard": ("street", "soft", .56,.17,.20),
+    "vivid": ("land", "soft", .46,.14,.11),
+    "softmono": ("gray", "soft", .65,.14,.02),
+    "hicontrast": ("gray", "hard", .32,.22,.02),
+    "hdrtone": ("backlit", "hard", .52,.34,.11),
+    "cinema_yellow": ("night", "warm", .24,.21,.13),
+    "cinema_green": ("night", "cool", .22,.18,.12),
+    "gr_snap": ("street", "hard", .51,.24,.13),
+    "gr_mist": ("backlit", "back", .56,.26,.16),
+    "gr_night": ("night", "spot", .15,.17,.06),
+    "sony_fl": ("land", "cool", .48,.20,.26),
+    "sony_in": ("street", "soft", .62,.12,.09),
+    "sony_sh": ("portrait", "soft", .69,.16,.14),
+    "sony_vv2": ("street", "soft", .50,.17,.32),
+    "canon_portrait": ("portrait", "soft", .49,.18,.14),
+    "canon_detail": ("street", "side", .52,.21,.10),
+    "canon_land": ("land", "soft", .54,.17,.19),
+    "fuji_chrome": ("street", "side", .41,.22,.15),
+    "fuji_velvia": ("land", "hard", .50,.23,.34),
+    "fuji_eterna": ("dusk", "warm", .36,.18,.15),
+    "fuji_reala": ("street", "hard", .57,.26,.10),
+}
+
+
+def person_area(im):
+    """Largest confident COCO person, relative to unpadded image area."""
+    from pathlib import Path
+    import cv2
+    model = Path(__file__).resolve().parents[1]/"models/object_detection_yolox_2022nov.onnx"
+    if not model.is_file():
+        raise FileNotFoundError(model)
+    try:
+        net = cv2.dnn.readNetFromONNX(str(model))
+    except cv2.error as exc:
+        raise RuntimeError("YOLOX unavailable") from exc
+    scale = 640/max(im.size)
+    size = tuple(max(1, round(v*scale)) for v in im.size)
+    canvas = np.full((640,640,3), 114, np.uint8)
+    canvas[:size[1],:size[0]] = np.asarray(im.resize(size))
+    try:
+        net.setInput(cv2.dnn.blobFromImage(canvas))
+        result = net.forward()[0]
+    except cv2.error as exc:
+        raise RuntimeError("YOLOX inference failed") from exc
+    start, largest = 0, 0.
+    for stride in (8,16,32):
+        end = start + (640//stride)**2
+        layer = result[start:end]
+        people = layer[layer[:,4]*layer[:,5]>.5]
+        if len(people):
+            areas = np.exp(people[:,2:4]).prod(axis=1)*stride**2
+            largest = max(largest, float(areas.max())/(size[0]*size[1]))
+        start = end
+    return min(largest, 1.)
+
+
+def rank(im):
+    import vision
+    thumb = im.copy() if max(im.size) <= 640 else im.resize(
+        tuple(max(1, round(v*640/max(im.size))) for v in im.size), Image.Resampling.LANCZOS)
+    try:
+        faces = list(vision.infer(thumb, "yunet"))
+        face = any((r-l)*(b-t) > .002*thumb.width*thumb.height for l,t,r,b in faces)
+        detector = "yunet"
+    except Exception:
+        face, detector = False, "pixels"
+    try:
+        person = person_area(thumb)
+        detector = "yolox+yunet" if face or detector == "yunet" else "yolox"
+    except (ImportError, OSError, RuntimeError):
+        person = 0.
+    rgb = np.asarray(thumb.resize((120,90)), dtype=float)/255
+    r,g,b = rgb.transpose(2,0,1)
+    y = .213*r+.715*g+.072*b
+    spread = np.ptp(rgb, axis=2)
+    mean, std, sat = y.mean(), y.std(), spread.mean()
+    center = np.s_[18:72,30:90]
+    key = y >= np.percentile(y, 75)
+    warmth = (r-b)[key].mean()
+    skin = (r>g+.035)&(r<g+.31)&(g>b+.015)&(y>.23)&(y<.91)
+    sky = ((b>r+.09)&(b>g+.025)&(y>.27))[:45].mean()
+    grass = ((g>b+.045)&(g>r-.018)&(y>.13))[30:].mean()
+    amber = ((r>b+.16)&(r>g+.05)&(y>.31))[:55].mean()
+    side = abs(y[:,:40].mean()-y[:,80:].mean())
+    delta = y[center].mean()-mean
+    dark = (y<.24).mean()
+    colored = ((spread>.34)&(y>.14)).mean()
+    magenta = ((b>g+.09)&(r>g+.05)).mean()
+    edge = np.abs(np.diff(y)).mean()
+    # Smooth pink/blue skies can have the same hue mix as LED lighting.
+    twilight = sky>.24 and edge<.021 and mean<.42 and (magenta>.04 or dark>.38)
+    lamps = mean<.39 and dark>.28 and (magenta>.028 or (colored>.055 and
+            (spread>.52).mean()>.017 and edge>.032))
+    night = mean < .27 or (dark>.59 and mean<.34) or lamps
+    window = dark>.45 and sky>.08 and y.reshape(3,30,4,30).mean((1,3)).max()>.56
+    # Contiguous warm horizon rather than scattered incandescent highlights.
+    upper = y[:45]
+    smooth = np.abs(np.diff(upper)).mean()
+    horizon = (r-b)[:60].mean(1).max()
+    sunset = (not night and sky<.34 and smooth<.043 and upper.std(1).min()<.065
+              and (horizon>.175 or (amber>.105 and warmth>.105)))
+    subject = person>.22 and mean>.14 and not lamps
+    skin_hint = (detector=="pixels" and not night and skin[center].mean()>.19
+                 and skin.mean()<.15)
+    if (face and mean>.14) or (subject and not sunset) or (skin_hint and not sunset):
+        scene = "portrait"
+    elif sunset:
+        scene = "sunset" if mean>.39 or amber>.22 else "dusk"
+    elif twilight:
+        scene = "dusk"
+    elif window:
+        scene = "backlit"
+    elif night:
+        scene = "night"
+    elif sat<.052 and side>.125 and delta<-.07:
+        scene = "backlit"
+    elif sat<.052:
+        scene = "gray"
+    elif delta<-.105 and std>.205:
+        scene = "backlit"
+    elif grass>.115 or sky>.22 or (mean>.55 and edge<.025 and (b>r+.035)[45:].mean()>.26):
+        scene = "land"
+    elif mean<.41 and warmth<-.065 and edge<.04:
+        scene = "dusk"
+    else:
+        scene = "street"
+    if scene=="night" and (lamps or colored>.04):
+        light = "color"
+    elif (scene=="night" and abs(warmth)<.065) or (scene=="portrait" and night):
+        light = "spot"
+    elif scene=="backlit" and (window or std<.31):
+        light = "back"
+    elif scene=="portrait":
+        light = "side" if side>.11 or std>.23 else "soft"
+    elif twilight:
+        light = "cool"
+    elif warmth>.105:
+        light = "warm"
+    elif warmth<-.09 and (scene!="land" or std<.21):
+        light = "cool"
+    elif side>.125:
+        light = "side"
+    elif std>.205:
+        light = "hard"
+    elif colored>.29:
+        light = "color"
+    else:
+        light = "soft"
+    scores = {}
+    for name,(subject,key_light,m,c,s) in PROFILES.items():
+        penalty = 45*(subject!=scene)+12*(key_light!=light)
+        scores[name] = max(0.,100-penalty-32*abs(mean-m)-55*abs(std-c)-42*abs(sat-s))
+    ordered = dict(sorted(scores.items(), key=lambda item:-item[1]))
+    print(f"scene={scene} light={light} detector={detector} face={int(face)} person={person:.3f} "
+          f"mean={mean:.3f} contrast={std:.3f} chroma={sat:.3f} "
+          "top3="+",".join(f"{k}:{ordered[k]:.2f}" for k in list(ordered)[:3]))
+    return ordered

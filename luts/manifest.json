@@ -421,9 +421,289 @@
         "clarity",
         "HDR local contrast"
       ]
+    },
+    "van-gr_snap.cube": {
+      "recipe": "gr_snap",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-gr_mist.cube": {
+      "recipe": "gr_mist",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-gr_night.cube": {
+      "recipe": "gr_night",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-sony_fl.cube": {
+      "recipe": "sony_fl",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-sony_in.cube": {
+      "recipe": "sony_in",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-sony_sh.cube": {
+      "recipe": "sony_sh",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-sony_vv2.cube": {
+      "recipe": "sony_vv2",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-canon_portrait.cube": {
+      "recipe": "canon_portrait",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-canon_detail.cube": {
+      "recipe": "canon_detail",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-canon_land.cube": {
+      "recipe": "canon_land",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-fuji_chrome.cube": {
+      "recipe": "fuji_chrome",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-fuji_velvia.cube": {
+      "recipe": "fuji_velvia",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-fuji_eterna.cube": {
+      "recipe": "fuji_eterna",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
+    },
+    "van-fuji_reala.cube": {
+      "recipe": "fuji_reala",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 8,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast"
+      ]
     }
   },
-  "generation": ".generation-fyhdjw3g",
+  "generation": ".generation-xmqm5tnp",
   "files": {
     "van-positive.cube": "842dbbf8a1ee47c9e7e82e51579a4318bfd323711f375e77ddb5bcccc21b2ac4",
     "van-negative.cube": "b069352e6d1b86a653c03630a62ff8fddb02cd03585e97de2ebd4f9762cdb7bd",
@@ -445,6 +725,20 @@
     "van-hicontrast.cube": "3d40631e512e44a4b13e3ac913577c42a64ce6df5783bbb121105f0f82f9dbe4",
     "van-hdrtone.cube": "2212baa65dd1ffd4f06ddddb9d1dded9e224d26ec049d31e1d44be9eeb4d152c",
     "van-cinema_yellow.cube": "a85fbdbc1404696aff0cf2b819c47540c057d38bd9558ea0c4c2a19d4590fafc",
-    "van-cinema_green.cube": "3be830a1d986349c0de831eacbb9d03e5beefee3d074cb21db31595c85f04eef"
+    "van-cinema_green.cube": "3be830a1d986349c0de831eacbb9d03e5beefee3d074cb21db31595c85f04eef",
+    "van-gr_snap.cube": "9f6350f4b527ca2422bf62e28658f2e2b2487be13167ffdcc46049f155a97dd6",
+    "van-gr_mist.cube": "91e011a6ac20e35105447487c1af2433c59c94c2a0ef6de7e5e679ab4588f40b",
+    "van-gr_night.cube": "9761600a1a4488d05e16ef3247fb7d1f79d89814595ff0be6a39b9a0b86a1cf8",
+    "van-sony_fl.cube": "079f496003e00aaf62349a21bf3367b17979a6ed0ec1ba1ea87e67b8031dd156",
+    "van-sony_in.cube": "7437f5d4893749f5601f657478e2f70c10a09fe2ebcad2b73baa262c58188857",
+    "van-sony_sh.cube": "1626e194754ff71f9795a7a72777c8fd62156981aa5c49bb577e12021f4a4880",
+    "van-sony_vv2.cube": "f5f8fea93f4ba34dd15b2eb12954b2afbfe137273c6dfbdc7ad422aa400769be",
+    "van-canon_portrait.cube": "a9fa1803429921040c35cf7ea5dc8624fd0afa6cfc1762b01cd0a324999cf846",
+    "van-canon_detail.cube": "303fd7109cf2c2a857684563eb1073fc27dbdaa1e10e8c92f2d219e8834aed18",
+    "van-canon_land.cube": "c3e21d0fe4cff35e8bab30420a293dc829d5a3fb5661ee02f28fe98052c88138",
+    "van-fuji_chrome.cube": "699d0c5c9d79c56fcd8ba29700c19495abec6e10cab8b1072391281022ac6da4",
+    "van-fuji_velvia.cube": "aaa6e6f9964acdc5a68e67ef407c29c71ca81975a067aa1525499d654a4f4987",
+    "van-fuji_eterna.cube": "2821a9ab852343d896e8d2749d6c89100d52cee23bd22a83ec4526839a5aef85",
+    "van-fuji_reala.cube": "53e839ee47097105adac9298baefa88b84aa220a8f736998f6e225453c3de814"
   }
 }

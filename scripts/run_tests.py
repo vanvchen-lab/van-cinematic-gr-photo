@@ -25,6 +25,7 @@ def main():
     base = sys.executable
     venv = options.venv_python
     suites = [
+        ("brands", base, "test_brands", []),
         ("ricoh", base, "test_ricoh", []),
         ("gh2", base, "test_gh2", []),
         ("base", base, "test_cinematic_frame", []),

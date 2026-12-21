@@ -1,4 +1,4 @@
 interface:
   display_name: "van 电影画质 · 理光 GR"
-  short_description: "21 款配方，横幅黑边或无框真竖屏，支持四向扩图"
+  short_description: "35 款配方，按场景自动选色，横幅黑边或无框真竖屏，支持四向扩图"
   default_prompt: "Use $van-cinematic-gr-photo to turn this photo into van's cinematic Ricoh GR look with the requested framing (portrait195 for upright full-screen, xpan for default landscape), low-key warm-highlight/teal-shadow grade, fine grain, and strict subject fidelity."

@@ -1,4 +1,4 @@
-"""Bake 21 per-pixel transforms and verify every 8-bit sampled node."""
+"""Bake all per-pixel transforms and verify every 8-bit sampled node."""
 import json
 
 from pathlib import Path

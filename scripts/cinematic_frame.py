@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
+from matching import rank
 from safeguards import budget, digest, prompt, staged, validate, target, screen_ratio
 
 try:
@@ -203,6 +204,28 @@ RECIPES.update(
     cinema_green=dict(ev=-.42, sat=.87, s=.5, teal=.48, warm=.08,
                       grain=.22, wb_a=-.022, wb_m=-.037),
 )
+
+# Original sRGB interpretations. Keep the first 21 recipes in their original order.
+BRANDS = {
+    # display, Chinese, EV, saturation, contrast, teal, warm, grain, toe, shoulder, amber, magenta
+    "gr_snap": ("GR Snap", "日街快拍", -.34, 1.08, .63, .24, .26, .24, .10, -.08, .008, .00),
+    "gr_mist": ("GR Mist", "柔光负片", .10, .78, .16, .12, .34, .18, -.16, -.18, .018, .01),
+    "gr_night": ("GR Night", "夜街正片", -.08, 1.06, .38, .46, .32, .31, -.14, -.19, -.01, .01),
+    "sony_fl": ("Sony FL", "晴空胶片", -.23, .87, .69, .28, .09, .08, .09, -.03, -.014, -.014),
+    "sony_in": ("Sony IN", "哑光", .04, .71, .11, .16, .12, .06, -.20, -.12, -.008, .01),
+    "sony_sh": ("Sony SH", "柔亮高调", .48, .84, .09, .06, .07, .02, -.12, -.20, .006, .014),
+    "sony_vv2": ("Sony VV2", "澄澈鲜彩", .14, 1.21, .25, .11, .08, 0, -.05, -.09, -.008, .008),
+    "canon_portrait": ("EOS Portrait", "暖肤", .16, .98, .23, .03, .22, .02, -.09, -.13, .016, .01),
+    "canon_detail": ("EOS Detail", "精细纹理", -.04, .96, .46, .02, .03, 0, .07, .04, 0, 0),
+    "canon_land": ("EOS Landscape", "蓝绿风光", -.13, 1.12, .57, .16, .07, 0, .06, -.08, -.009, -.008),
+    "fuji_chrome": ("Classic Chrome", "经典纪实", -.28, .73, .56, .31, .23, .21, .14, -.13, .006, -.006),
+    "fuji_velvia": ("Velvia", "浓彩山野", -.19, 1.27, .67, .15, .20, .08, .11, -.06, .004, .014),
+    "fuji_eterna": ("Eterna", "电影柔影", -.12, .64, .18, .31, .24, .17, -.18, -.17, -.006, -.006),
+    "fuji_reala": ("Reala Ace", "自然硬调", -.07, 1.01, .61, .05, .06, .06, .08, -.03, .002, .003),
+}
+for _key, (_label, _zh, *_params) in BRANDS.items():
+    LABELS[_key] = _label
+    RECIPES[_key] = dict(zip("ev sat s teal warm grain lo hi wb_a wb_m".split(), _params, strict=True))
 
 for _name, _recipe in RECIPES.items():
     _recipe["cluster"] = .30 if _name == "portrait" else .36
@@ -711,6 +734,16 @@ def grade(
             tone = unit(tone + zone * (u - .25) * (16*u*(.5-u)) * (1-.8*skin))
         if recipe in LABELS and recipe not in MONO:
             sat = r["sat"] + (1-r["sat"]) * skin * .85
+        if recipe in BRANDS:
+            nature = np.maximum(olive, cool)
+            if recipe in ("sony_fl", "canon_land", "fuji_velvia"):
+                sat += (.25 if recipe == "sony_fl" else .12) * nature * (1-skin)
+            if recipe in ("sony_in", "gr_mist", "fuji_eterna"):
+                tone = .035 + .93*tone
+            if recipe == "canon_portrait":
+                tone = unit(tone + .15*skin*l*(1-l))
+            if recipe in ("canon_detail", "fuji_reala", "canon_land"):
+                tone = unit(tone / (1-.10*olive-.05*cool))
         if recipe == "softmono":
             tone = .06 + .88*l
         elif recipe == "hicontrast":
@@ -948,6 +981,7 @@ def preview_font():
         "retro": "复古",
         "flash": "闪光直打",
     }
+    ZH.update({k: v[1] for k,v in BRANDS.items()})
     font = None
     paths = (
         os.getenv("VAN_CJK_FONT", "").split(os.pathsep)
@@ -1006,6 +1040,7 @@ def preview_sheet(
     small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
     thumb_w = 440
     thumb_h = round(thumb_w * box[1] / box[0])
+    scores = rank(small)
     ranked = []
     names = list(RECIPES)
     cols = 7 if ratio < 1 else 2
@@ -1026,7 +1061,7 @@ def preview_sheet(
             clarity=clarity,
         )
         y8 = np.asarray(g.convert("L"))
-        score = (
+        tone_score = (
             100
             - 70 * ((y8 < 5) | (y8 > 250)).mean()
             - abs(y8.mean() - 90) * 0.25
@@ -1059,6 +1094,7 @@ def preview_sheet(
                 ),
             )
         )
+        score = scores[name]
         ranked.append((score, i))
         if grid != "none":
             g = Image.blend(g, composition_grid(g, grid), 0.45)
@@ -1068,7 +1104,7 @@ def preview_sheet(
         y = (i // cols) * (thumb_h + 26)
         sheet.paste(g, (x, y + 26))
         label = (LABELS.get(name, name) + " " + (ZH[name] if font else "")
-                 + f"  tone {score:.1f}  comp {comp:.0f}")
+                 + f" fit {score:.1f} tone {tone_score:.0f} comp {comp:.0f}")
         face = font
         while face and face.size > 9 and d.textlength(label, font=face) > 338:
             face = face.font_variant(size=face.size-1)
@@ -1285,7 +1321,7 @@ def main():
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--format", choices=FORMATS, default="xpan")
     p.add_argument("--legacy", action="store_true", help="original positive/negative/bleach grading")
-    p.add_argument("--recipe", choices=RECIPES, default="positive")
+    p.add_argument("--recipe", choices=[*RECIPES, "auto"], default="positive")
     p.add_argument(
         "--mode",
         choices=["frame", "outpaint-canvas", "preview", "merge"],
@@ -1645,6 +1681,8 @@ def render(args, p, dest):
     content, box = compose(
         im, ratio, args.fit, args.width, args.focal_y, args.focal_x, rect
     )
+    if args.recipe == "auto":
+        args.recipe = next(iter(rank(content)))
     content = grade(
         content,
         args.recipe,
