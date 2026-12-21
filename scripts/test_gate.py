@@ -12,6 +12,53 @@ import cinematic_frame as c
 
 
 class Gate(unittest.TestCase):
+    def test_equal_mean_colour_shift(self):
+        rng = np.random.default_rng(27)
+        rg = rng.integers(100,150,256,dtype=np.uint8)
+        rows = np.stack((rg,255-rg,np.full_like(rg,100)),axis=1)
+        data = np.repeat(rows[:,None],32,axis=1)
+        self.assertEqual(c.seams(Image.fromarray(data),0,16),"ok")
+        data[:,16:] = np.roll(data[:,16:],4,axis=0)
+        self.assertEqual(c.seams(Image.fromarray(data),0,16),"rework")
+
+    def test_moderate_detail(self):
+        for step, expected in ((13,"minor"),(15,"rework")):
+            rgb = np.full((100,32,3),128,np.uint8)
+            rgb[::2,16:] += step
+            self.assertEqual(c.seams(Image.fromarray(rgb),0,16),expected)
+
+    def test_tone_review(self):
+        src = Image.new("RGB", (100,100), "gray")
+        dst = src.copy()
+        dst.paste("black", (0,0,5,100))
+        dst.paste("white", (95,0,100,100))
+        self.assertEqual(c.tone_review(src, src, "test"), False)
+        self.assertTrue(c.tone_review(src, dst, "test"))
+        self.assertFalse(c.tone_review(dst, dst, "test"))
+
+    def test_final_canvas_identity(self):
+        with TemporaryDirectory() as folder:
+            src, canvas, gen, out, meta = [Path(folder)/name for name in
+                ("src.png","canvas.png","gen.png","out.png","canvas_meta.json")]
+            Image.new("RGB",(264,100),"gray").save(src)
+            run(src,canvas,"--mode","outpaint-canvas")
+            photo = Image.new("RGB",(266,100),"gray")
+            photo.save(gen)
+            opts = ("--recipe","standard","--seam-meta",meta)
+            data = json.loads(meta.read_text())
+            for invalid in (dict(version=99), dict(left_px=0), dict(format="wrong"),
+                            dict(sha256="wrong"), dict(paste_y=1,original=[264,99])):
+                meta.write_text(json.dumps(dict(data,**invalid)))
+                run(gen,out,*opts,fail=True)
+                self.assertFalse(out.exists())
+            meta.write_text(json.dumps(data))
+            run(gen,out,*opts,"--width",80,fail=True)
+            photo.putpixel((80,10),(123,124,125))
+            photo.save(gen)
+            run(gen,out,*opts,fail=True)
+            meta.write_text("["*1500+"]"*1500)
+            run(gen,out,*opts,fail=True)
+
     def test_publication(self):
         with TemporaryDirectory() as folder:
             src, canvas, gen, out, meta = [Path(folder)/name for name in

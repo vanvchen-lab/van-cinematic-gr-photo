@@ -10,7 +10,7 @@ import tempfile
 import numpy as np
 from PIL import Image, ImageFilter
 
-from cinematic_frame import seams
+from cinematic_frame import seams, working_rgb
 
 
 def cases(ref):
@@ -73,7 +73,8 @@ if __name__ == "__main__":
     parser.add_argument("y", type=int)
     parser.add_argument("--tool", default="ssimulacra2")
     args = parser.parse_args()
-    with Image.open(args.image) as im:
+    with Image.open(args.image) as raw:
+        im = working_rgb(raw, parser)
         if not (160 <= args.x <= im.width-160 and 160 <= args.y <= im.height-160):
             parser.error("need 160 px on each side of center")
-        check(im.convert("RGB").crop((args.x-160,args.y-160,args.x+160,args.y+160)), args.tool)
+        check(im.crop((args.x-160,args.y-160,args.x+160,args.y+160)), args.tool)

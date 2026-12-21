@@ -1,4 +1,5 @@
 """Replay the local batch without writing to it. Use the colour/OCIO venv."""
+import argparse
 import contextlib
 import io
 import json
@@ -11,45 +12,53 @@ from PIL import Image
 import cinematic_frame as c
 
 
-def check(im, x, width):
+def check(im, x, width, vertical=False):
     with contextlib.redirect_stderr(io.StringIO()):
-        return c.seams(im, x, width)
+        return c.seams(im, x, width, vertical)
 
 
 def main(folder):
     import colour
     import cv2
     cv2.setNumThreads(2)
-    samples, rows = [], []
-    counts = dict(control=0, stripe=0, step=0, shift=0)
+    samples = []
+    parser = argparse.ArgumentParser()
+    axes = {axis: ([], dict(control=0, stripe=0, step=0, shift=0)) for axis in "xy"}
     for path in sorted(folder.glob("in-*.jpg")):
         with Image.open(path) as src:
-            im = src.convert("RGB")
-        samples.append(np.asarray(im.resize((32, 32), Image.Resampling.BOX)))
-        for i in (1, 2, 3):
-            x = im.width*i//4
-            band = im.crop((x-160, 0, x+160, im.height))
-            a, b = np.split(np.asarray(band, float)[:,144:176], 2, axis=1)
-            def sharp(z):
-                return sum(abs(np.diff(z, axis=j)).mean() for j in (0, 1))
-            rows.append([abs(a.mean(1)-b.mean(1)).mean(), abs(sharp(a)-sharp(b)),
-                         c.seam_run(a,b), np.median(abs(a[:,-1]-b[:,0]).mean(1))])
-            counts["control"] += check(band,0,160) == "rework"
-            right = np.asarray(band)[:,160:].astype(int)
-            for name, patch in (("shift", right[np.maximum(0,np.arange(im.height)-4)]),
-                                ("step", np.minimum(right+48,255))):
-                band.paste(Image.fromarray(patch.astype("uint8")), (160,0))
-                counts[name] += check(band,0,160) == "rework"
-            band.paste(Image.fromarray(right.astype("uint8")), (160,0))
-            band.paste("white",(160,0,162,im.height))
-            counts["stripe"] += check(band,0,160) == "rework"
-    print("natural p95/p99/max",len(rows), np.percentile(rows,[95,99,100],axis=0),counts)
+            original = c.working_rgb(src, parser)
+        samples.append(np.asarray(original.resize((32, 32), Image.Resampling.BOX)))
+        for axis, (rows, counts) in axes.items():
+            im = original if axis == "x" else original.transpose(Image.Transpose.TRANSPOSE)
+            for i in (1, 2, 3):
+                x = im.width*i//4
+                if min(x, im.width-x) < 16:
+                    raise ValueError(f"{path.name}: need 16 px on each side of {axis}={x}")
+                band = np.asarray(im.crop((x-16, 0, x+16, im.height)), float)
+                a, b = np.split(band, 2, axis=1)
+                _, band_delta, detail, run, jump, _, _, _, severe = c.seam_metrics(a,b)
+                rows.append([band_delta, detail, run, jump])
+                if severe:
+                    counts["control"] += 1
+                    print("false rejection",path.name,axis,x)
+                stripe = b.copy()
+                stripe[:,:2] = 255
+                for name, patch in (("shift", b[np.maximum(0,np.arange(im.height)-4)]),
+                                    ("step", np.minimum(b+48,255)), ("stripe",stripe)):
+                    counts[name] += int(c.seam_metrics(a,patch)[-1])
+    if not samples:
+        raise SystemExit("no in-*.jpg inputs")
+    for axis, (rows, counts) in axes.items():
+        print(axis, "natural p95/p99/max",len(rows), np.percentile(rows,[95,99,100],axis=0),counts)
     for p in sorted(folder.glob("*canvas*meta.json")):
         meta = json.loads(p.read_text())
         for path in folder.glob(p.name.replace("canvas","merged").replace("_meta.json",".*")):
             with Image.open(path) as im:
-                if list(im.size) == meta["canvas"]:
-                    print(path.name, check(im, meta["paste_x"],meta["original"][0]))
+                photo = c.working_rgb(im, parser)
+                if list(photo.size) == meta["canvas"]:
+                    vertical = photo.height > meta["original"][1]
+                    start = meta["paste_y" if vertical else "paste_x"]
+                    print(path.name, check(photo, start, meta["original"][int(vertical)], vertical))
     photo = Image.fromarray(np.vstack(samples))
     print("recipe endpoint_pixels_before after changed DE00_mean p99 max")
     for name in c.RECIPES:

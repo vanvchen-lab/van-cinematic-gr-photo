@@ -38,4 +38,25 @@ for name, index, expected in [
     ('fuji_chrome',0,[43,86,157]), ('fuji_velvia',0,[14,80,213]),
 ]:
     np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
+
+# Reuse one mutable DNN per thread. A changed model must be loaded afresh.
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from threading import Thread
+from unittest.mock import Mock
+import matching
+with TemporaryDirectory() as folder:
+    model = Path(folder)/'model.onnx'
+    model.write_bytes(b'a')
+    loader = Mock(side_effect=lambda _: object())
+    first = matching._person_net(model, loader)
+    assert matching._person_net(model, loader) is first
+    seen = []
+    worker = Thread(target=lambda: seen.append(matching._person_net(model, loader)))
+    worker.start()
+    worker.join()
+    assert seen[0] is not first
+    model.write_bytes(b'changed')
+    assert matching._person_net(model, loader) is not first
+    assert loader.call_count == 3
 print('rendering PASS')

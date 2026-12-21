@@ -4,16 +4,19 @@ from pathlib import Path
 from statistics import median
 import sys
 
-from PIL import Image, ImageOps
+import argparse
+from PIL import Image
+from cinematic_frame import working_rgb
 import vision
 
 
 def main(root):
+    parser = argparse.ArgumentParser()
     counts = Counter()
     retained = []
     for path in sorted(root.glob("in-*.jpg")):
         with Image.open(path) as src:
-            image = ImageOps.exif_transpose(src).convert("RGB")
+            image = working_rgb(src, parser)
         report, transposed = {}, {}
         left, top, right, bottom = vision.choose(image, 2, [], report=report)
         rotated = image.transpose(Image.Transpose.TRANSPOSE)

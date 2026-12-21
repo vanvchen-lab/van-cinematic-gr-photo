@@ -506,17 +506,31 @@ def check_alignment(ref, patch, parser, vertical=False):
             )
 
 
-def seam_displacement(a, b):
-    # Allow one pixel of natural slope. Exclude ends for equal-length comparisons.
+def seam_displacement(a, b, *, evidence=False):
+    # Keep channel differences before averaging to catch equal-mean colours.
     if len(a) < 64 or a.shape[1] < 3:
-        return 0, 0.0
-    left, right = a[:, -1].mean(1), b[:, 0].mean(1)
-    errors = np.array([
-        np.abs(left[8:-8] - right[8+i:len(a)-8+i]).mean() for i in range(-8, 9)
-    ])
-    best = errors.argmin()
-    gain = float(errors[7:10].min() / max(1, errors[best]))
-    return (int(best - 8) if gain > 1 else 0), gain
+        return (0, 0.0, "none", False) if evidence else (0, 0.0)
+    left, right = a[:, -1], b[:, 0]
+    # No translation can be established against a constant reference.
+    if not np.ptp(left, axis=0).any() or not np.ptp(right, axis=0).any():
+        return (0, 0.0, "flat", False) if evidence else (0, 0.0)
+    errors = []
+    for i in range(-8, 9):
+        delta = left[8:-8] - right[8+i:len(a)-8+i]
+        absolute = abs(delta)
+        errors.append((abs(delta.mean(1)).mean(), absolute.mean(),
+                       np.minimum(absolute, 12).mean()))
+    candidates = []
+    for mode, curve in zip(("mean", "rgb", "capped"), np.asarray(errors).T):
+        best = curve.argmin()
+        gain = float(curve[7:10].min() / max(1, curve[best]))
+        offset = int(best - 8) if gain > 1 else 0
+        # At the search boundary a sloping edge may still be improving.
+        severe = abs(offset) >= 4 and (gain >= 1.3 if mode == "capped"
+                                     else gain >= 1.6 and abs(offset) < 8)
+        candidates.append((severe, gain, offset, mode))
+    severe, gain, offset, mode = max(candidates)
+    return (offset, gain, mode, severe) if evidence else (offset, gain)
 
 
 def seam_run(a, b):
@@ -1064,6 +1078,22 @@ def safe_rect(size):
     return round(.05*w), round(.10*h), w-round(.05*w), h-round(.08*h)
 
 
+def tone_review(source, graded, name):
+    """Report extra near-black or near-white area, excluding all padding."""
+    def counts(image):
+        hist = image.convert("L").histogram()
+        return sum(hist[:5]), sum(hist[251:])
+    before, after = counts(source), counts(graded)
+    total = source.width * source.height
+    review = False
+    for label, old, new in zip(("shadow", "highlight"), before, after):
+        if (new - old) * 20 >= total:
+            review = True
+            print(f"WARNING tone={label} recipe={name} before={old/total:.2%} "
+                  f"after={new/total:.2%} manual review", file=sys.stderr)
+    return review
+
+
 def preview_sheet(
     im,
     ratio,
@@ -1106,6 +1136,8 @@ def preview_sheet(
             drc=drc,
             clarity=clarity,
         )
+        if name == next(iter(scores)):
+            tone_review(small, g, name)
         y8 = np.asarray(g.convert("L"))
         tone_score = (
             100
@@ -1281,6 +1313,24 @@ def wide_bands(canvas, k, space):
             yield gap, start, stop
 
 
+def seam_metrics(a, b):
+    """Measure adjacent RGB bands in floating point for both axes."""
+    residual = abs(a.mean(1) - b.mean(1)).mean(1)
+    colour = residual.mean()
+
+    def sharp(z):
+        return sum(abs(np.diff(z, axis=i)).mean() for i in (0, 1) if z.shape[i] > 1)
+
+    detail = abs(sharp(a) - sharp(b))
+    run = seam_run(a, b)
+    jump = np.median(abs(a[:, -1] - b[:, 0]).mean(1))
+    offset, gain, method, shifted = seam_displacement(a, b, evidence=True)
+    severe = (run >= 40 or (colour > 24 and jump > 24) or detail > 14
+              or (detail > 12 and jump > 12)
+              or shifted)
+    return residual, colour, detail, run, jump, offset, gain, method, severe
+
+
 def seams(canvas, x, w, vertical=False):
     if vertical:
         canvas = canvas.transpose(Image.Transpose.TRANSPOSE)
@@ -1314,8 +1364,7 @@ def seams(canvas, x, w, vertical=False):
             2,
             axis=1,
         )
-        residual = abs(a.mean(1) - b.mean(1)).mean(1)
-        colour = residual.mean()
+        residual, colour, detail, run, jump, offset, gain, method, severe = seam_metrics(a, b)
         if len(residual) >= 16:
             windows = np.lib.stride_tricks.sliding_window_view(residual, 16)
             persistent = np.percentile(windows, 25, axis=1) > 48
@@ -1327,21 +1376,13 @@ def seams(canvas, x, w, vertical=False):
                     file=sys.stderr,
                 )
 
-        def sharp(z):
-            return sum(abs(np.diff(z, axis=i)).mean() for i in (0, 1) if z.shape[i] > 1)
-
-        detail = abs(sharp(a) - sharp(b))
-        run = seam_run(a, b)
-        jump = np.median(abs(a[:, -1] - b[:, 0]).mean(1))
-        offset, gain = seam_displacement(a, b)
-        severe = (run >= 40 or (colour > 24 and jump > 24) or detail > 12
-                  or (abs(offset) >= 4 and gain >= 1.6))
-        warn = warn or severe or colour > 24 or run >= 8
+        warn = (warn or severe or detail > 12 or colour > 24 or run >= 8
+                or (abs(offset) >= 4 and gain >= 1.6))
         severity = "rework" if severe else "minor" if warn else "ok"
         if severe or (warn and worst == "ok"):
             worst = severity
         print(
-            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f} stripe_{spans}={run} jump={jump:.2f} offset={offset} gain={gain:.2f} severity={severity}",
+            f"{'WARNING' if warn else 'OK'} seam={side} rgb={colour:.2f} sharpness={detail:.2f} stripe_{spans}={run} jump={jump:.2f} offset={offset} gain={gain:.2f} metric={method} severity={severity}",
             file=sys.stderr,
         )
 
@@ -1745,9 +1786,40 @@ def render(args, p, dest):
     content, box = compose(
         im, ratio, args.fit, args.width, args.focal_y, args.focal_x, rect
     )
+    if args.seam_meta:
+        if args.seam_meta.stat().st_size > 65536:
+            p.error("oversized metadata")
+        try:
+            m = json.loads(args.seam_meta.read_text())
+        except RecursionError:
+            p.error("invalid nested metadata")
+        pw, ph = content.size
+        if (not isinstance(m, dict) or m.get("canvas") != list(im.size)
+                or m.get("ratio") != ratio or m.get("screen_size") != args.screen_size or args.fit != "crop"
+                or target(im.size, ratio) != im.size):
+            p.error("seam check requires matching full final canvas")
+        coords = [m.get(k) for k in ("paste_x", "paste_y", "right_px", "bottom_px")]
+        if m.get("version") == 2:
+            coords[3] = 0
+        if any(type(n) is not int or n < 0 for n in coords):
+            p.error("invalid seam coordinates")
+        x, y, right, bottom = coords
+        if x+right >= im.width or y+bottom >= im.height:
+            p.error("invalid original bounds")
+        # Bind the seam positions to the lossless restored centre, before grading.
+        original = im.crop((x, y, im.width-right, im.height-bottom))
+        validate(m, original, im, args.format, FORMATS)
+        del original
+        vertical = bool(y or bottom)
+        scale = ph/im.height if vertical else pw/im.width
+        start = round((y if vertical else x)*scale)
+        end = (ph if vertical else pw)-round((bottom if vertical else right)*scale)
+        if (start >= end or (start == 0 and (x or y))
+                or (end == (ph if vertical else pw) and (bottom or right))):
+            p.error("invalid seam span")
     if args.recipe == "auto":
         args.recipe = next(iter(rank(content)))
-    content = grade(
+    graded = grade(
         content,
         args.recipe,
         args.strength,
@@ -1757,29 +1829,13 @@ def render(args, p, dest):
         drc=args.drc,
         clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut,
     )
+    tone_review(content, graded, args.recipe)
+    content = graded
+    del graded
     pw, ph = content.size
     if ratio < 1:
         print(f"safe_ltrb={safe_rect(box)}")
     if args.seam_meta:
-        if args.seam_meta.stat().st_size > 65536:
-            p.error("oversized metadata")
-        m = json.loads(args.seam_meta.read_text())
-        if (not isinstance(m, dict) or m.get("canvas") != list(im.size)
-                or m.get("ratio") != ratio or args.fit != "crop"
-                or target(im.size, ratio) != im.size):
-            p.error("seam check requires matching full final canvas")
-        coords = [m.get(k) for k in ("paste_x", "paste_y", "right_px", "bottom_px")]
-        if m.get("version") == 2:
-            coords[3] = 0
-        if any(type(n) is not int or n < 0 for n in coords):
-            p.error("invalid seam coordinates")
-        x, y, right, bottom = coords
-        vertical = bool(y or bottom)
-        scale = ph/im.height if vertical else pw/im.width
-        start = round((y if vertical else x)*scale)
-        end = (ph if vertical else pw)-round((bottom if vertical else right)*scale)
-        if start >= end or m.get("original") != [im.width-x-right, im.height-y-bottom]:
-            p.error("invalid seam span")
         print(f"graded_seam_axis={'y' if vertical else 'x'} span={(start,end)}")
         require_seams(content, start, end-start, vertical)
     content = pad(content, box, 14 if FORMATS[args.format]["matte"] else 0)

@@ -1,4 +1,7 @@
 """Score the composed, ungraded image. No filenames, network or EXIF needed."""
+import os
+import threading
+
 import numpy as np
 from PIL import Image
 
@@ -42,15 +45,26 @@ PROFILES = {
 }
 
 
+_net_state = threading.local()
+
+
+def _person_net(model, load):
+    # setInput/forward mutate the net. Never share it across threads or forks.
+    stat = model.stat()
+    key = (os.getpid(), model, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if getattr(_net_state, "key", None) != key:
+        _net_state.net = load(str(model))
+        _net_state.key = key
+    return _net_state.net
+
+
 def person_area(im):
     """Largest confident COCO person, relative to unpadded image area."""
     from pathlib import Path
     import cv2
     model = Path(__file__).resolve().parents[1]/"models/object_detection_yolox_2022nov.onnx"
-    if not model.is_file():
-        raise FileNotFoundError(model)
     try:
-        net = cv2.dnn.readNetFromONNX(str(model))
+        net = _person_net(model, cv2.dnn.readNetFromONNX)
     except cv2.error as exc:
         raise RuntimeError("YOLOX unavailable") from exc
     scale = 640/max(im.size)
@@ -59,7 +73,10 @@ def person_area(im):
     canvas[:size[1],:size[0]] = np.asarray(im.resize(size))
     try:
         net.setInput(cv2.dnn.blobFromImage(canvas))
-        result = net.forward()[0]
+        output = net.forward()
+        if output.shape != (1, 8400, 85) or not np.isfinite(output).all():
+            raise RuntimeError("unexpected YOLOX output")
+        result = output[0]
     except cv2.error as exc:
         raise RuntimeError("YOLOX inference failed") from exc
     start, largest = 0, 0.
@@ -130,7 +147,13 @@ def rank(im):
     horizon = np.median(np.lib.stride_tricks.sliding_window_view(rows, 5), axis=1).max()
     # A cool upper sky gives a muted warm horizon stronger relative contrast.
     threshold = .15 if np.median(rows[:12]) < -.10 else .175
-    sunset = (not night and sky<.34 and smooth<.043 and upper.std(1).min()<.065
+    # A skyline between buildings may only be smooth across a part of each row.
+    framed = False
+    if smooth < .043 and horizon > threshold and amber > .105:
+        bright = (upper > .55) & ((r-b)[:45] > .16)
+        windows = np.lib.stride_tricks.sliding_window_view(bright, (5, 32))
+        framed = windows.all(axis=(2, 3)).any()
+    sunset = (not night and sky<.34 and smooth<.043 and (upper.std(1).min()<.065 or framed)
               and (horizon>threshold or (amber>.105 and warmth>.105)))
     # A person box alone can cover a silhouette against open sky or
     # furnishings under tungsten light. Keep confirmed faces independent.
@@ -155,7 +178,7 @@ def rank(im):
         scene = "gray"
     elif delta<-.105 and std>.205:
         scene = "backlit"
-    elif grass>.115 or sky>.22 or (mean>.55 and edge<.025 and (b>r+.035)[45:].mean()>.26):
+    elif grass>.115 or (sky>.22 and smooth<.06) or (mean>.55 and edge<.025 and (b>r+.035)[45:].mean()>.26):
         scene = "land"
     elif mean<.41 and warmth<-.065 and edge<.04:
         scene = "dusk"

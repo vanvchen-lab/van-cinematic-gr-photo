@@ -85,4 +85,14 @@ horizontal = vision.choose(Image.fromarray(noise.transpose(1, 0, 2)), .5, [],
                            report=horizontal_diag)
 assert horizontal == (vertical[1], vertical[0], vertical[3], vertical[2])
 assert horizontal_diag == dict(diag, axis="x")
+
+# Dense blue fabric is not an open sky. A bright, warm sky can be framed
+# by buildings even if no full-width row is uniform.
+with patch("vision.infer", return_value=[]), patch("matching.person_area", return_value=0):
+    weave = np.full((90,120,3), [85,109,126], np.uint8)
+    weave[:,::2] += 40
+    assert matching.PROFILES[next(iter(matching.rank(Image.fromarray(weave))))][0] == "street"
+    canyon = Image.new("RGB",(120,90),(80,70,50))
+    canyon.paste((255,190,140),(32,0,88,45))
+    assert next(iter(matching.rank(canyon))) == "golden"
 print("rules PASS")
