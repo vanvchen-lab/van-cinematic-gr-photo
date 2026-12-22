@@ -103,3 +103,7 @@ merge 在写入前检查。最终 frame 加 `--seam-meta 本轮画布_meta.json`
 复核顺序为严格自检、脚本单测、带模型的实际预览及成片、全量回归。用 `python scripts/test_matte.py` 检查主体遗漏、背景误收和预裁切保护。再用 `python scripts/accept_framing.py 批次目录` 按四种画幅统计，pending 单列。构图质量和品牌识别须另看隐藏名称的样片。单测与标签命中不能替代视觉检查。
 
 `python scripts/verify_luts.py --rebake` 在临时目录独立复烘标准版和 rich 版，对照活动清单与文件哈希。可加 `--archive-to /外部目录/旧版本.zip` 将非活动快照另存到新压缩包并回读核对。不会覆盖已有压缩包，也不会删除快照。
+
+## 测试断点续跑
+
+quick、full 和 release 都可使用技能目录外的新目录保存每组日志与校验。先运行 `python scripts/run_tests.py --level quick --evidence ../van-quick-01`，中断后用原命令追加 `--resume`。运行环境、脚本、活动 LUT、测试素材或模型变化后，另建目录复测。恢复时仅复用退出码为零且日志校验匹配的项目。失败、缺失和损坏的记录重新执行。此前未保存证据的运行无法追加恢复。完整发布测试还要传入原图、模型测试素材、解释器路径，并为证据和中间图预留空间。

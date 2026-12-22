@@ -10,12 +10,12 @@ from photo_config import FORMATS
 FIELDS = """recipe rich finish strength grain auto_strength presentation bar_scale
 width format screen_size hdf drc clarity vignette legacy original_gamut
 subject_style subject_original strip_bars photo_rect straighten subject_rect
-narrow_bands depth_compose focal_rect gray_point colour_point grid look_direction""".split()
+choice_log narrow_bands depth_compose focal_rect gray_point colour_point grid look_direction""".split()
 MASKS = ("focus_mask", "depth_map", "subject_mask", "subject_trimap")
 
 
 def task(args):
-    fields = {k: getattr(args, k) for k in FIELDS}
+    fields = {k: getattr(args,k) for k in FIELDS}
     fields["assets"]={}
     for k in (*MASKS, "input", "output", "preferences"):
         value = getattr(args, k)

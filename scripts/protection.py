@@ -1,6 +1,7 @@
 import json
 import sys
 from PIL import Image
+from colour_io import check_alignment_metadata
 from photo_config import PROTECTION
 from safeguards import digest
 
@@ -20,7 +21,10 @@ def protected_crop(args, p, im, ratio, subject_mask):
     faces = [box for k,res in detected.items() if k in ("face","yunet") for box in res.boxes]
     cues = [cue for res in detected.values() for cue in res.cues]
     direction = args.look_direction
-    if direction is None and len(faces)==len(cues)==1:
+    # Overlapping face detectors frequently report the same subject.
+    if direction is None and len(cues)==1 and faces and all(
+            max(l,faces[0][0])<min(r,faces[0][2]) and max(t,faces[0][1])<min(b,faces[0][3])
+            for l,t,r,b in faces):
         direction = cues[0][0]
     if direction=="neutral":
         direction = None
@@ -42,6 +46,8 @@ def protected_crop(args, p, im, ratio, subject_mask):
         else:
             box=silhouette.point(lambda x:255 if x>=96 else 0).getbbox()
             if box:
+                if silhouette.info.get("review"):
+                    args.review=True
                 regions.append(box)
                 print(f"silhouette_lock={box}",file=sys.stderr)
     if bodies:
@@ -56,13 +62,16 @@ def protected_crop(args, p, im, ratio, subject_mask):
         for obj in objects:
             print(f"object_lock={obj}",file=sys.stderr)
     if props:
-        regions.extend(props)
+        for l,t,r,b in props:
+            pad=max(2,round(.025*min(r-l,b-t)))
+            regions.append((max(0,l-pad),max(0,t-pad),min(im.width,r+pad),min(im.height,b+pad)))
         print(f"attached={len(props)}",file=sys.stderr)
     regions.extend(args.subject_rect)
     if args.focus_mask:
         with Image.open(args.focus_mask) as lock:
             if lock.mode!="L" or lock.format!="PNG" or lock.size!=im.size or lock.getextrema()!=(0,255):
                 p.error("focus mask needs corrected L PNG subject lock")
+            check_alignment_metadata(lock)
             regions.append(lock.point(lambda v:255 if v>=128 else 0).getbbox())
     if subject_mask is not None:
         regions.append(subject_mask.point(lambda v: 255 if v>=128 else 0).getbbox())
@@ -98,6 +107,8 @@ def protected_crop(args, p, im, ratio, subject_mask):
         # person when the opposite edge is free.
         axis = int(im.width > im.height * ratio)
         length = im.size[axis]
+        if not regions:
+            regions.append((0,0,im.width,im.height))
         near = min(b[axis] for b in regions) < PROTECTION["edge_fraction"] * length
         far = max(b[axis+2] for b in regions) > (1 - PROTECTION["edge_fraction"]) * length
         if near != far:

@@ -22,13 +22,15 @@ def aperture(photo,depth,radius):
     out = photo.copy()
     h,w = photo.height,photo.width
     pad = int(np.ceil(radius))+2
-    for y in range(0,h,192):
-        top,end = max(0,y-pad),min(h,y+192+pad)
+    from safeguards import BAND_ROWS
+    rows=BAND_ROWS.get()
+    for y in range(0,h,rows):
+        top,end = max(0,y-pad),min(h,y+rows+pad)
         box = (0,top,w,end)
         distance = (np.asarray(depth.crop(box),np.float32)-128)/127
         src = np.asarray(photo.crop(box),np.float32)/255
         linear = src**2.2
-        core = slice(y-top,min(y+192,h)-top)
+        core = slice(y-top,min(y+rows,h)-top)
         result = linear[core].copy()
         for sign,scale in ((-1,1.),(1,.65)):
             z = np.clip((sign*distance-.035)/.965,0,1)

@@ -330,6 +330,20 @@ def main() -> int:
         if not python.is_file():
             parser.error("no interpreter in target")
         check_target(venv,python,args.allow_python)
+        run([str(python),"-m","pip","check"])
+        if not args.core:
+            sys.path.insert(0,str(ROOT/"scripts"))
+            import depth_config, matte_config
+            for config,required in ((depth_config,args.depth),(matte_config,args.matting)):
+                asset=venv/"models"/config.MODEL
+                valid=asset.is_file() and sha256(asset)==config.SHA
+                print(config.MODEL,"verified" if valid else "missing or invalid")
+                if required and not valid:
+                    raise SystemExit("missing or corrupt requested model "+config.MODEL)
+            run([str(python),str(ROOT/"scripts"/"cinematic_frame.py"),"--self-check","--strict",
+                 *(["--full-models"] if args.depth and args.matting else [])])
+        else:
+            run([str(python),"-I","-c","import numpy, PIL.Image"])
         return 0
     if not python.is_file():
         print(f"Creating venv at {venv}")

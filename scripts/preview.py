@@ -8,7 +8,7 @@ from PIL import Image
 from decision import shortlist, tune
 from framing import compose, composition_grid, pad, safe_rect
 from grading import grade
-from matching import rank
+from matching import rank, PROFILES
 from pathlib import Path
 from quality import tone_review
 from recipes import BRANDS, LABELS, MONO, PHOTO_RECIPES, RECIPES
@@ -73,7 +73,63 @@ def preview_font():
     return font, ZH
 
 
+def source_weight(original, crop, family_scores):
+    """When framing changes scene cues, retain a clear original family lead."""
+    if original==crop:
+        return .30
+    first,other=family_scores
+    # The profile prior has a 45-point family penalty. Normalise the actual
+    # family margin against it; keep at least 20% of cropped evidence.
+    return .68+.12*min(1.,max(0.,first-other)/45.)
+
+
+def finalists(scores, locked=False):
+    """Explicit masks bypass the global shortlist, so never rank its untested entries."""
+    return list(scores)[:1 if locked else 3]
+
+
 def recommend(content, context, selection, subject_mask=None, auto_strength=False, **options):
+    if subject_mask is not None:
+        return _recommend(content,context,selection,subject_mask,auto_strength,**options)
+    view, flipped = night_view(content)
+    if context is not None:
+        context = night_view(context)[0]
+    if flipped:
+        for name in ("depth_map","focus_mask"):
+            if options.get(name) is not None:
+                options[name]=options[name].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    result = _recommend(view,context,selection,None,auto_strength,**options)
+    if flipped and "mask" in selection:
+        selection["mask"]=selection["mask"].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    return result
+
+
+def night_view(content):
+    """Give scoring an invariant light direction. Never flip the final frame."""
+    from PIL import ImageStat
+    light=content.convert("L")
+    if ImageStat.Stat(light).mean[0] >= .39*255:
+        return content,False
+    w,h=light.size
+    # Pair opposite columns exactly, including odd widths. Break ties
+    # by chromatic content when both halves have identical luminance.
+    if w<2:
+        return content,False
+    left=ImageStat.Stat(light.crop((0,0,w//2,h))).sum[0]
+    right=ImageStat.Stat(light.crop((w-w//2,0,w,h))).sum[0]
+    if left==right:
+        for y in range(h):
+            a=content.crop((0,y,w//2,y+1)).tobytes()
+            b=content.crop((w-w//2,y,w,y+1)).transpose(Image.Transpose.FLIP_LEFT_RIGHT).tobytes()
+            if a!=b:
+                left,right=a,b
+                break
+    if left<right:
+        return content.transpose(Image.Transpose.FLIP_LEFT_RIGHT),True
+    return content,False
+
+
+def _recommend(content,context,selection,subject_mask,auto_strength,**options):
     local = {}
     # An automatic spatial effect must not silently cancel requested optics.
     optics_requested = any(options.get(k) is not None for k in ("depth_map","focus_mask"))
@@ -94,14 +150,18 @@ def recommend(content, context, selection, subject_mask=None, auto_strength=Fals
         prior = rank(context,evidence=original,quiet=True)
         # Source anchors the story. A visible face in a close crop takes priority.
         if not local["faces"] or scene != "portrait":
-            weight = .68 if scene != original["scene"] else .30
+            family=original["scene"]
+            lead=max(v for k,v in prior.items() if PROFILES[k][0]==family)
+            rival=max(v for k,v in prior.items() if PROFILES[k][0]!=family)
+            weight=source_weight(family,scene,(lead,rival))
             combined = {k:weight*prior[k]+(1-weight)*v for k,v in scores.items()}
             scores = dict(sorted(combined.items(),key=lambda pair:-pair[1]))
             scene = original["scene"]
-    from preferences import apply, choices
+    from preferences import apply, feedback, bonuses
     preferences = options.pop("preferences",None)
-    if preferences and subject_mask is None:
-        scores = apply(scores,scene,choices(preferences))
+    rows=feedback(preferences) if preferences and subject_mask is None else []
+    if rows:
+        scores = apply(scores,scene,rows)
     scores = shortlist(content,scores,grade,options,local["faces"])
     if automatic_mask:
         from decision import assess
@@ -119,18 +179,21 @@ def recommend(content, context, selection, subject_mask=None, auto_strength=Fals
         bg=np.asarray(sample)[a<40]
         richness=float(np.ptp(bg,axis=1).mean()) if len(bg) else 255
         score=max(0.,99.-2*d["loss"]-d["range_loss"]-.25*max(0,gap-70)-.65*max(0,richness-10))
+        score=max(0.,min(100.,score+bonuses(scene,rows).get("selective",0.)))
         scores["selective"]=score
         scores=dict(sorted(scores.items(),key=lambda item:-item[1]))
         print(f"selective_fit={score:.2f} background_chroma={richness:.2f}",file=sys.stderr)
     key = next(iter(scores))
     if auto_strength and key!="selective":
         selection.update(tune(content,key,grade,options,local["faces"]))
+    picks=finalists(scores,locked=subject_mask is not None)
+    gap=round(float(scores[picks[0]]-scores[picks[1]]),3) if len(picks)>1 else None
     print("decision_json="+json.dumps(dict(scene=scene,crop_scene=local["scene"],light=local["light"],
-          detector=local["detector"],top3=list(scores)[:3],recipe=key,
+          detector=local["detector"],top3=picks,recipe=key,score_gap=gap,
           strength=selection.get("strength",options.get("strength",1.)),
           grain=selection.get("grain_scale",options.get("grain_scale",1.)))),file=sys.stderr)
     print(f"scene={scene} crop_scene={local['scene']} light={local['light']} detector={local['detector']} "
-          "top3="+",".join(f"{k}:{scores[k]:.2f}" for k in list(scores)[:3]))
+          "top3="+",".join(f"{k}:{scores[k]:.2f}" for k in picks))
     return scores
 
 
@@ -164,7 +227,7 @@ def preview_sheet(
     subject_mask = selection.get("mask",subject_mask)
     strength = selection.get("strength",strength)
     grain = selection.get("grain_scale",grain)
-    ranked = []
+    picks=finalists(scores,locked=subject_mask is not None and "mask" not in selection)
     names = list(PHOTO_RECIPES if subject_mask is not None else RECIPES)
     cols = 6 if ratio < 1 else 2
     rows = (len(names) + cols - 1) // cols
@@ -184,7 +247,7 @@ def preview_sheet(
             clarity=clarity,
         )
         if name == next(iter(scores)):
-            tone_review(small, g, name)
+            sheet.info['tone_review']=tone_review(small, g, name)
         y8 = np.asarray(g.convert("L"))
         tone_score = (
             100
@@ -220,7 +283,6 @@ def preview_sheet(
             )
         )
         score = scores[name]
-        ranked.append((score, i))
         if grid != "none":
             g = Image.blend(g, composition_grid(g, grid), 0.45)
         if ratio < 1 and grid != "none":
@@ -246,12 +308,12 @@ def preview_sheet(
         d.text((thumb_w+8,y+1),"Original",font=font,fill="white")
     i = names.index(next(iter(scores)))
     score = scores[names[i]]
-    d.text(
-        ((i % cols) * thumb_w + 352, (i // cols) * (thumb_h + 26) + 1),
-        "TOP 1",
-        font=font,
-        fill="gold",
-    )
+    for rank_no, candidate in enumerate(picks,1):
+        slot=names.index(candidate)
+        d.text(((slot % cols)*thumb_w+352,(slot // cols)*(thumb_h+26)+1),
+               f"TOP {rank_no}", font=font, fill="gold" if rank_no==1 else "#a9d7ef")
+    sheet.info["finalists"]=picks
     print(f"recommended={names[i]} score={score:.2f} grid={grid}")
     sheet.info["recipes"] = len(names)
+    sheet.info["mask_review"]=bool(subject_mask is not None and subject_mask.info.get("review"))
     return sheet

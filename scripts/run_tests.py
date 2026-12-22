@@ -1,10 +1,86 @@
 """Run independent test processes with explicit optional coverage."""
 
 import argparse
+import hashlib
+import json
+import re
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+
+def active_snapshots(root):
+    """Track actual live cubes and manifests, excluding inactive history."""
+    for folder in (root/'luts',root/'luts/rich'):
+        manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+        generation=manifest['generation']
+        if not re.fullmatch(r'\.generation-[a-zA-Z0-9_-]+',generation):
+            raise ValueError('invalid generation name')
+        active=folder/generation
+        if active.is_symlink():
+            raise ValueError('unexpected snapshot link')
+        for name in ['manifest.json',*manifest['files']]:
+            if Path(name).name!=name or (active/name).is_symlink():
+                raise ValueError('invalid snapshot member')
+            yield active/name
+
+
+def identity(options):
+    """Invalidate saved results on changes to code, active assets, runtime or fixtures."""
+    h=hashlib.sha256()
+    root=Path(__file__).resolve().parents[1]
+    inputs=[p for p in root.rglob('*') if p.is_file() and '__pycache__' not in p.parts
+            and not any(part.startswith('.generation-') or part=='.venv' for part in p.parts)
+            and p.suffix in ('.py','.json','.md','.sha256','.cube','.onnx','.yaml','.txt','.ps1','.sh','.tflite','.task','.otf','.ttf')]
+    inputs.extend(active_snapshots(root))
+    if options.batch:
+        inputs.extend(p for p in options.batch.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png'))
+    if options.fixtures:
+        inputs.extend(p for p in options.fixtures.iterdir() if p.is_file())
+    for exe in sorted(set(filter(None,(Path(sys.executable),options.venv_python)))):
+        h.update(str(exe.absolute()).encode())
+        h.update(subprocess.check_output([str(exe),"-I","-c",
+            "import sys,importlib.metadata as m;print(sys.version,sorted((x.name,x.version) for x in m.distributions()))"]))
+        for d in ('models','fonts'):
+            inputs.extend(p for p in (exe.parent.parent/d).glob('*') if p.is_file())
+    for path in sorted(set(inputs)):
+        h.update(str(path.absolute()).encode())
+        with path.open('rb') as stream:
+            h.update(hashlib.file_digest(stream,'sha256').digest())
+    h.update(str((options.level,options.strict_batch,str(options.batch),str(options.fixtures))).encode())
+    h.update(str(sorted((k,v) for k,v in os.environ.items() if k.startswith('VAN_'))).encode())
+    return h.hexdigest()
+
+
+class Evidence:
+    def __init__(self,folder,signature,resume):
+        self.folder=folder
+        stamp=folder/'inputs.sha256'
+        if resume:
+            if stamp.read_text(encoding='utf-8')!=signature:
+                raise ValueError('test inputs changed, start a new evidence directory')
+        else:
+            folder.mkdir(parents=True,exist_ok=False)
+            stamp.write_text(signature,encoding='utf-8')
+
+    def log(self,name):
+        return self.folder/(name+'.log')
+
+    def read(self,name):
+        try:
+            payload=self.log(name).read_bytes()
+            if ((self.folder/(name+'.rc')).read_text(encoding='utf-8')=='0' and
+                (self.folder/(name+'.sha256')).read_text(encoding='utf-8')==hashlib.sha256(payload).hexdigest()):
+                return payload.decode('utf-8')
+        except (OSError,UnicodeError):
+            pass
+        return None
+
+    def save(self,name,rc):
+        value=hashlib.sha256(self.log(name).read_bytes()).hexdigest()
+        (self.folder/(name+'.sha256')).write_text(value,encoding='utf-8')
+        (self.folder/(name+'.rc')).write_text(str(rc),encoding='utf-8')
 
 
 def main():
@@ -13,6 +89,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--level",choices=("quick","full","release"),default="full")
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--resume",action="store_true",help="resume an unchanged evidence run")
     parser.add_argument("--batch", type=Path)
     parser.add_argument("--fixtures", type=Path)
     parser.add_argument("--venv-python", type=Path)
@@ -29,14 +106,28 @@ def main():
         if not extra:
             parser.error("--strict-batch requires --batch")
         extra.append("--strict-batch")
+    if options.resume and not options.evidence:
+        parser.error("--resume needs --evidence")
+    evidence=None
+    if options.evidence:
+        dest=options.evidence
+        if dest.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
+            parser.error("choose an evidence folder outside the skill")
+        try:
+            evidence=Evidence(dest,identity(options),options.resume)
+        except (ValueError,OSError) as exc:
+            parser.error(str(exc))
     base = sys.executable
     venv = options.venv_python
     suites = [
         ("recovery", base, "test_recovery", []),
+        ("evidence",base,"test_evidence",[]),
+        ("roundtrip", base, "test_roundtrip", []),
         ("workflow", base, "test_workflow", []),
         ("contract", base, "test_contract", []),
         ("protection", base, "test_protection", []),
         ("aesthetics", base, "test_aesthetics", []),
+        ("generalization",base,"test_generalization",[]),
         ("emulsion", base, "test_emulsion", []),
         ("optics", base, "test_optics", []),
         ("expansion", base, "test_expansion", []),
@@ -81,13 +172,12 @@ def main():
     if options.level=="quick":
         if options.batch or options.fixtures or options.strict_batch:
             parser.error("quick does not accept batch or fixtures")
-        suites=[row for row in suites if row[0] in ("contract","workflow","decision","emulsion","expansion","studio","rules","check")]
+        suites=[row for row in suites if row[0] in ("generalization","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
     if options.level=="release":
-        dest=options.evidence
-        dest.mkdir(parents=True,exist_ok=False)
         photos=[options.batch/("in-"+k+".jpg") for k in ("ab1","an1","am1","ai1")]
-        suites.extend((name,venv,"accept_"+name,[options.batch]) for name in
-                      ("brands","calibration","composition","palette","formats","framing"))
+        suites.extend((name+"-real",venv,"accept_"+name,[options.batch]) for name in
+                      ("brands","calibration","composition","palette","framing"))
+        suites.append(("formats-real",venv,"accept_formats",[options.batch,"--checkpoint",dest/"format-rows"]))
         suites.extend([("finish-real",venv,"accept_finish",[options.batch,dest/"frames"]),
                        ("history",venv,"accept_history",photos),
                        ("repair",venv,"accept_repair",photos),
@@ -95,19 +185,31 @@ def main():
                        ("rich-lut",venv,"accept_colour",["--rich"]),
                        ("rebake",venv,"verify_luts",["--rebake"]),
                        ("models-full",venv,"cinematic_frame",["--self-check","--strict","--full-models"])])
+    if len({row[0] for row in suites}) != len(suites):
+        parser.error("duplicate suite names would overwrite test evidence")
     summary = {"real batch": "INCOMPLETE" if extra else "SKIP"}
     for name, python, script, args in suites:
         if not python:
             summary[name] = "SKIP"
             continue
-        if options.level=="release":
-            print("Running",name,flush=True)
-            with (dest/(name+".log")).open("w",encoding="utf-8") as log:
-                status=subprocess.run([python,"-B",Path(__file__).with_name(script+".py"),*args],
-                                      stdout=log,stderr=subprocess.STDOUT,text=True,encoding="utf-8",
-                                      env=dict(os.environ,PYTHONUTF8="1"))
-            status.stdout=(dest/(name+".log")).read_text(encoding="utf-8") if name=="audit" else None
-            (dest/(name+".rc")).write_text(str(status.returncode),encoding="utf-8")
+        if evidence:
+            saved=evidence.read(name) if options.resume else None
+            if saved is not None:
+                print("Verified saved result",name,flush=True)
+                status=subprocess.CompletedProcess([],0,saved if name=="audit" else None)
+            else:
+                print("Running",name,flush=True)
+                if name=="finish-real" and args[1].exists():
+                    import uuid
+                    args[1]=dest/("frames-"+uuid.uuid4().hex)
+                for suffix in (".rc",".sha256",".log"):
+                    (dest/(name+suffix)).unlink(missing_ok=True)
+                with evidence.log(name).open("x",encoding="utf-8") as log:
+                    status=subprocess.run([python,"-B",Path(__file__).with_name(script+".py"),*args],
+                                          stdout=log,stderr=subprocess.STDOUT,text=True,encoding="utf-8",
+                                          env=dict(os.environ,PYTHONUTF8="1"))
+                status.stdout=evidence.log(name).read_text(encoding="utf-8") if name=="audit" else None
+                evidence.save(name,status.returncode)
         else:
             status = subprocess.run(
                 [python, "-B", Path(__file__).with_name(script + ".py"), *args],

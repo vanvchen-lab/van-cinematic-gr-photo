@@ -4,6 +4,7 @@ from functools import lru_cache
 import sys
 import numpy as np
 from PIL import Image
+from colour_io import check_alignment_metadata
 
 from photo_config import MODELS
 from safeguards import BAND_ROWS
@@ -58,6 +59,8 @@ def person_mask(im, *, probe=False):
             if len(planes)<5 or not all(np.isfinite(m).all() for m in planes):
                 raise ValueError("invalid segmentation output")
             return True
+        labels=list(engine.labels)
+        accessory=planes[labels.index("others")].copy() if "others" in labels else None
         prob = 1-planes[0]
         evidence = np.maximum.reduce(planes[1:5])
         area = (prob>.5).mean()
@@ -84,7 +87,10 @@ def person_mask(im, *, probe=False):
     path=vision.models()/portrait_matte.MODEL
     if path.is_file():
         detail=portrait_matte.infer(thumb,path)
-        mask=portrait_matte.consensus(mask,detail)
+        base=mask
+        mask=portrait_matte.consensus(base,detail)
+        if accessory is not None and mask is not base:
+            mask=portrait_matte.accessories(base,mask,accessory,data)
     mask=mask.resize(im.size,Image.Resampling.BILINEAR)
     if im.size==thumb.size:
         return mask
@@ -120,6 +126,7 @@ def load_mask(im, spec):
         with Image.open(spec) as src:
             if src.format!="PNG" or src.mode!="L" or src.size!=im.size:
                 raise ValueError("subject mask must be an aligned 8-bit L PNG before crop")
+            check_alignment_metadata(src)
             mask=src.copy()
     return validate_mask(mask,im.size)
 
@@ -266,6 +273,7 @@ def constrain(mask,path):
     with Image.open(path) as source:
         if source.format!="PNG" or source.mode!="L" or source.size!=mask.size:
             raise ValueError("subject trimap requires aligned L PNG")
+        check_alignment_metadata(source)
         if any(n for i,n in enumerate(source.histogram()) if i not in (0,128,255)):
             raise ValueError("subject trimap accepts only 0, 128 and 255")
         keep=source.point(lambda x:255 if x==128 else 0)

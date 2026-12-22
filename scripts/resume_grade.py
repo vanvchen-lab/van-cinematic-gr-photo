@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 from PIL import Image
-from colour_io import working_rgb
+from colour_io import working_rgb, check_alignment_metadata
 from expansion import read, chain
 from photo_config import FORMATS
 from workflow import MASKS
@@ -16,6 +16,8 @@ import subject_colour
 
 def restore(args, temp, parser):
     meta=read(args.meta)
+    if meta.get("remaining"):
+        raise ValueError("finish all expansion steps before grading")
     t=meta.get("task")
     if not isinstance(t,dict) or t.get("requested_mode") not in ("preview","frame"):
         raise ValueError("requires an automatic expansion task")
@@ -51,6 +53,8 @@ def restore(args, temp, parser):
                 raise ValueError("unexpected input "+key)
             continue
         if t[key]=="auto" and key in ("subject_mask","depth_map"):
+            if source is not None and str(source)!="auto":
+                raise ValueError("cannot replace automatic "+key+" during recovery")
             supplied[key]="auto"
             continue
         if not source or not source.is_file():
@@ -61,6 +65,8 @@ def restore(args, temp, parser):
         if source.resolve()==args.output.resolve():
             raise ValueError("output conflicts with input asset")
         supplied[key]=source
+    if t.get("choice_log"):
+        argv.append("--choice-log")
     if "preferences" in supplied:
         argv.extend(["--preferences",str(supplied["preferences"])])
     for key in ("subject_mask","focus_mask","depth_map"):
@@ -83,6 +89,7 @@ def restore(args, temp, parser):
             with Image.open(source) as raw:
                 if raw.mode!="L" or raw.format!="PNG" or raw.size!=original.size:
                     raise ValueError("invalid original "+key)
+                check_alignment_metadata(raw)
                 mask=raw.copy()
         full=Image.new("L",canvas.size)
         full.paste(mask,(x,y))

@@ -44,6 +44,7 @@ def consensus(base, detail):
           f"disagreement_box={Image.fromarray(core^second).getbbox()}",file=sys.stderr)
     if common<.80*core.sum() or common<.75*second.sum() or not common:
         print('matte_review=disagreement keep_semantic_mask',file=sys.stderr)
+        base.info['review']=True
         return base
     # A portrait model can miss an entire person in a group. Keep every
     # disconnected region without adequate independent confirmation.
@@ -58,4 +59,40 @@ def consensus(base, detail):
     protected=cv2.dilate(keep[labels].astype('uint8'),near)>0
     refined[protected]=a[protected]
     print(f'matte=modnet review_components={int(keep.sum())}',file=sys.stderr)
-    return Image.fromarray(refined)
+    result=Image.fromarray(refined)
+    if keep.any():
+        result.info['review']=True
+    return result
+
+
+def accessories(base, refined, probability, guide):
+    """Recover supported accessory extensions that the portrait matte cut away."""
+    import cv2
+    a,b=np.asarray(base),np.asarray(refined)
+    if probability.shape!=a.shape or not np.isfinite(probability).all():
+        raise ValueError("invalid accessory confidence")
+    # 'others' includes foreign objects. Require a connected path into a
+    # confirmed object, enough overlap, and a bounded distance to the portrait.
+    strong=(probability>.48)&(a>=128)
+    count,labels,stats,_=cv2.connectedComponentsWithStats(strong.astype('uint8'),8)
+    shared=np.bincount(labels[b>=192],minlength=count)
+    valid=shared>=np.maximum(16,.22*stats[:,cv2.CC_STAT_AREA])
+    valid[0]=False
+    lost=valid[labels]&(b<128)&(probability>.69)
+    if lost.sum()<max(12,a.size*.00008):
+        return refined
+    distance=cv2.distanceTransform((b<128).astype('uint8'),cv2.DIST_L2,3)
+    reach=min(a.shape)*.24
+    gate=np.clip((reach-distance)/max(1.,reach*.23),0,1)
+    weight=np.clip((probability-.55)/.26,0,1)*valid[labels]*gate
+    if hasattr(getattr(cv2,'ximgproc',None),'guidedFilter'):
+        weight=cv2.ximgproc.guidedFilter(guide,weight.astype(np.float32),3,40.)
+    weight=np.clip(weight,0,1)*valid[labels]
+    restored=np.maximum(b,np.rint(a*weight).astype('uint8'))
+    new=(restored>=128)&(b<128)
+    if not new.any():
+        return refined
+    result=Image.fromarray(restored)
+    result.info['review']=True
+    print('accessory_review='+str(Image.fromarray(new).getbbox()),file=sys.stderr)
+    return result

@@ -46,6 +46,7 @@ def parser():
     )
     p.add_argument("--narrow-bands",action="store_true",help="grade wide prints in 24-row bands; retain hard pixel limits")
     p.add_argument("--depth-compose",action="store_true",help="use MiDaS depth layers to break framing ties")
+    p.add_argument("--choice-log",action="store_true",help="include input SHA-256 for optional local feedback")
     p.add_argument("--preferences",type=Path,help="optional local JSON list of confirmed scene/recipe choices")
     p.add_argument("input")
     p.add_argument("-o", "--output", required=True)

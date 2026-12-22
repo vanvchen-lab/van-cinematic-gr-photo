@@ -63,5 +63,27 @@ for invalid in (([row],[pred],[row]),([row,row],[pred],[]),([row],[],[])):
         pass
     else:
         raise AssertionError("invalid preference evaluation")
-assert apply({"portrait":50},"portrait",[row]*40)=={"portrait":55}
+assert apply({"portrait":50},"portrait",[dict(row,sha256=f"{i:064x}") for i in range(40)])=={"portrait":55}
+assert apply({"portrait":50},"portrait",[row]*40)=={"portrait":51.25}
 print("workflow PASS")
+
+with TemporaryDirectory() as tmp:
+    d=Path(tmp)
+    src=d/'src.png'
+    Image.new("RGB",(320,160),(130,100,70)).save(src)
+    lock=Image.new('L',(320,160))
+    lock.paste(255,(60,20,123,110))
+    lock.info['review']=True
+    with patch("subject_colour.person_mask",return_value=lock),patch("pipeline.tone_review",return_value=False):
+        log=run(src,d/'graded.png','--classic','--format','univisium','--recipe','selective')
+        assert '"review": true' in log
+    exif=Image.Exif()
+    exif[274]=3
+    path=d/'mask.png'
+    lock.save(path,exif=exif)
+    for flags in [('--recipe','selective','--subject-mask',path),('--focus-mask',path),('--depth-map',path)]:
+        assert 'orientation' in run(src,d/'bad.png','--classic','--format','univisium',*flags,fail=True)
+        assert not (d/'bad.png').exists()
+    lock.save(path)
+    assert "saved=" in run(src,d/"good.png","--classic","--format","univisium","--depth-map",path)
+print('aligned masks and review propagation PASS')

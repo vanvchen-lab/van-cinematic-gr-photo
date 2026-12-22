@@ -3,6 +3,7 @@ import numpy as np
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
+from colour_response import respond
 from recipes import BRANDS, COLOUR_FINISH, FINISH, LABELS, LEGACY, MONO, RECIPES, RICH
 from safeguards import BAND_ROWS
 
@@ -418,6 +419,8 @@ def grade(
             allowance = np.maximum(.50,span+.08)
             excess = unit((rendered_span-allowance)/np.maximum(.001,rendered_span))
             chroma *= (1-.65*excess)[...,None]
+        if not legacy and not original_gamut and recipe != "standard":
+            tone, chroma = respond(recipe,a,l,skin,tone,chroma,recipe in MONO)
         # Scale all channels together at gamut boundaries to preserve hue.
         scale = np.minimum(
             1,
@@ -476,6 +479,16 @@ def grade(
             np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
         )
         color = base + strength * (color - base)
+        if recipe.startswith("fuji_") and not (legacy or original_gamut):
+            # One affine correction per pixel preserves hue. Reserve a
+            # soft margin only where the source channel still has detail.
+            def margin(src, dst):
+                room = unit(src * 32)
+                knee = unit(1 - dst * 32)
+                return (room * knee * knee).max(axis=2)[...,None] / 96
+            lift = margin(base, color)
+            trim = margin(1-base, 1-color)
+            color += (lift*(1-color)-trim*color)*min(1.,strength)
         result[rows] = unit(color) if _lut else np.rint(unit(color) * 255).astype(np.uint8)
     if _lut:
         return result

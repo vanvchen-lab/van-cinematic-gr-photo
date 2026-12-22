@@ -130,7 +130,7 @@ def person_area(im, *, boxes=None, props=None, objects=None):
     foreground=np.array([*range(1,10),*range(14,30),*range(30,56),63,67,77])+5
     # Bicycle, motorcycle, pets, backpacks, umbrella, bag, tie, case,
     # skis, snowboard, ball, skateboard, surfboard and racket.
-    classes=np.array([1,3,15,16,24,25,26,27,28,30,31,32,36,37,38])+5
+    classes=np.array([1,3,15,16,24,25,26,27,28,30,31,32,36,37,38,39,41,67])+5
     for stride in (8,16,32):
         end = start + (640//stride)**2
         layer = result[start:end]
@@ -164,8 +164,10 @@ def person_area(im, *, boxes=None, props=None, objects=None):
             if len(ids):
                 lo,hi=_bounds(layer[ids],ids,stride,size)
                 factor=np.asarray(im.size)/size
-                for a,b in zip(lo,hi):
-                    if (b-a).prod()>=.002*size[0]*size[1]:
+                for idx,a,b in zip(ids,lo,hi):
+                    score=layer[idx,4]*layer[idx,classes].max()
+                    area=(b-a).prod()/(size[0]*size[1])
+                    if area>=.002 or (score>.82 and area>=.0006):
                         accessories.append(tuple(map(int,(*np.floor(a*factor),*np.ceil(b*factor)))))
         start = end
     if props is not None:
@@ -248,6 +250,13 @@ def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False):
         framed = windows.all(axis=(2, 3)).any()
     sunset = (not night and sky<.34 and smooth<.043 and (upper.std(1).min()<.065 or framed)
               and (horizon>threshold or (amber>.105 and warmth>.105)))
+    # Under a common illuminant, even the lower rows share the same
+    # colour bias. A distinct warm band or cool sky still supports dusk.
+    if sunset and std > .035 and sky < .05:
+        floor = np.median((r-b)[60:].mean(1))
+        common = min(np.median(rows[:30]), np.median(rows[30:]), floor)
+        if common > .12 and horizon < 2*common:
+            sunset = False
     # A person box alone can cover a silhouette against open sky or
     # furnishings under tungsten light. Keep confirmed faces independent.
     environment = (sky>.38 and skin.mean()<.035) or (
@@ -259,22 +268,27 @@ def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False):
         dawn = np.lib.stride_tricks.sliding_window_view(band, (4,16)).mean((2,3)).max() >= .85
     # A large person box may be the photographer's legs or equipment.
     environment |= mean > .55 and grass > .25 and skin.mean() < .10
-    # Cool open water behind a warm, off-centre subject is not a tungsten wall.
-    waterside = (sky>.30 and grass<.07 and warmth<-.06 and std>.18
-                 and skin.mean()>.30 and abs(skin[:,:60].mean()-skin[:,60:].mean())>.12)
-    if waterside:
-        environment = False
+    # Colour separation can provide weak foreground evidence regardless of
+    # where it appears. Do not require a sky, grass, or a particular location.
+    warm_mass=skin.reshape(3,30,4,30).mean((1,3))
+    cool_mass=((b-r>.09)&(y>.18)).reshape(3,30,4,30).mean((1,3))
+    # Horizontally uniform warm ground below a blue sky is not a figure.
+    lateral=np.ptp(warm_mass.mean(axis=0))
+    colour_planes=(lateral>.20 and warm_mass.max()>.60 and cool_mass.max()>.60
+                   and skin.mean()>.20 and warmth<0 and std>.14)
+    if colour_planes:
+        environment=False
     subject = person>.22 and mean>.14 and not lamps and not environment
     # Warm walls and sand can dominate the colour of a cooler central figure.
     def prominence(field):
         middle = field[18:72]
-        return middle[:,40:80].mean() - .5*(middle[:,:30].mean()+middle[:,-30:].mean())
+        return middle[:,40:-40].mean() - .5*(middle[:,:30].mean()+middle[:,-30:].mean())
 
     relief = prominence(np.abs(np.diff(y)))
     warm_gap = prominence(skin)
     isolated = warm_gap < -.34 and prominence(spread) < -.045 and std > .16
     skin_hint = detector == "pixels" and not night and (
-        waterside or (skin[center].mean()>.19 and skin.mean()<.15 and sat>.075)
+        colour_planes or (skin[center].mean()>.19 and skin.mean()<.15 and sat>.075)
         or (warm_gap>.09 and relief>.009 and std>.23 and grass>.12)
         or (sky>.40 and relief>.011 and skin.mean()>.025 and mean<.42)
         or (warm_gap>.16 and relief>.012 and sky>.10 and std>.23)
@@ -289,8 +303,17 @@ def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False):
             dawn = True
         elif grass<.10 and warmth>.08:
             sunset = True
-    diffuse = delta<-.105 and std>.205 and skin.mean()>.32 and (y>.8).mean()<.02
-    if spread.max()==0:
+    # A dark centre alone is not backlight: require a bright surrounding field.
+    # Use light levels, not the colour of the surrounding material.
+    surround=np.ones(y.shape,dtype=bool)
+    surround[center]=False
+    diffuse=delta<-.105 and std>.205 and np.percentile(y[surround],95)<.78
+    # Low mean chroma can hide a small vivid subject. Require spatial support
+    # so isolated chromatic noise cannot veto a quiet monochrome treatment.
+    blocks=spread.reshape(9,10,12,10).mean((1,3))
+    accent=blocks.max()>.25 and sat<.052
+    neutral=spread.max()==0 or (sat<.012 and blocks.max()<.025 and not night)
+    if neutral:
         scene="gray"
     elif (face and mean>.14) or (isolated and not night) or ((subject or skin_hint) and not (sunset or dawn)):
         scene = "portrait"
@@ -306,10 +329,9 @@ def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False):
         scene = "backlit"
     elif .035 < sat < .052 and grass > .08 and (y>.8).mean() > .04:
         scene = "land"
-    elif sat<.052:
+    elif sat<.052 and not accent:
         scene = "gray"
     elif diffuse:
-        # A dark object on diffusely lit warm fabric lacks a bright backlight.
         scene = "street"
     elif delta<-.105 and std>.205:
         scene = "backlit"

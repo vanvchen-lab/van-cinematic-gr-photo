@@ -5,6 +5,7 @@ import numpy as np
 import subject_colour
 import sys
 from PIL import Image
+from colour_io import check_alignment_metadata
 from canvas import merge, outpaint
 from colour_io import SRGB_BYTES, working_rgb
 from framing import compose, composition_grid, letterbox, pad, safe_rect, straighten, strip_bars
@@ -20,6 +21,13 @@ from seams import seam_guard
 
 def publish(args,p):
     # Output guard: never overwrite the input; existing outputs need opt-in.
+    if args.choice_log and args.mode in ("frame","preview"):
+        import hashlib
+        try:
+            with Path(args.input).open("rb") as stream:
+                args.input_hash=hashlib.file_digest(stream,"sha256").hexdigest()
+        except OSError as exc:
+            p.error(str(exc))
     out_path = Path(args.output)
     if args.mode in ("merge", "outpaint-canvas") and out_path.suffix.lower() != ".png":
         out_path = out_path.with_suffix(".png")  # lossless: JPEG breaks zero-diff
@@ -34,6 +42,15 @@ def publish(args,p):
     in_path = Path(args.input)
     sources = [in_path] + ([args.generated, args.meta] if args.generated else [])
     if args.preferences:
+        from preferences import feedback
+        try:
+            history=feedback(args.preferences)
+            if args.choice_log:
+                key=getattr(args,"input_hash",None)
+                args.preference_overlap=any(r.get("sha256")==key for r in history)
+                args.unverified_history=any(not r.get("sha256") for r in history)
+        except (ValueError,OSError,RecursionError) as exc:
+            p.error(f"invalid preferences: {exc}")
         sources.append(args.preferences)
     if args.previous_meta:
         sources.append(args.previous_meta)
@@ -78,7 +95,9 @@ def publish(args,p):
         state = message.rsplit("status=",1)[1]
     if state=="pending_generation":
         print(f"status=outpaint-canvas pending_generation=1 requested={getattr(args,'requested',args.output)}",file=sys.stderr)
-    workflow.event(state, path=str(out_path), files=list(map(str,targets)),
+    workflow.event(state, preference_overlap=getattr(args,"preference_overlap",False),
+                   unverified_history=getattr(args,"unverified_history",False),
+                   input_sha256=getattr(args,"input_hash",None), path=str(out_path), files=list(map(str,targets)),
                    recipe=args.recipe if args.mode=="frame" else None,
                    seam_severity=getattr(args,"seam_severity",None),
                    review=getattr(args,"review",False))
@@ -121,26 +140,36 @@ def render(args, p, dest):
     subject_mask = None
     if args.subject_mask is not None and args.mode in ("frame","preview"):
         subject_mask = subject_colour.load_mask(im,args.subject_mask)
+        if subject_mask.info.get("review"):
+            args.review=True
         if args.gray_point or args.colour_point:
             subject_mask=subject_colour.refine(im,subject_mask,args.gray_point,args.colour_point)
         if args.subject_trimap:
             subject_mask=subject_colour.constrain(subject_mask,args.subject_trimap)
-    if args.smart_crop:
-        rect = protected_crop(args, p, im, ratio, subject_mask)
-    if subject_mask is not None:
-        subject_mask,_ = compose(subject_mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
-        subject_colour.validate_mask(subject_mask,subject_mask.size)
     depth_map = None
     if args.depth_map and str(args.depth_map)!="auto":
         with Image.open(args.depth_map) as depth:
             if depth.format!="PNG" or depth.mode!="L" or depth.size!=im.size:
                 p.error("expected corrected L PNG depth map")
-            depth_map,_ = compose(depth,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+            depth.verify()
+        with Image.open(args.depth_map) as depth:
+            check_alignment_metadata(depth)
+            # A same-ratio crop returns the input object. Decode before close.
+            depth.load()
+            depth_map=depth
+    if args.smart_crop:
+        rect = protected_crop(args, p, im, ratio, subject_mask)
+    if subject_mask is not None:
+        subject_mask,_ = compose(subject_mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
+        subject_colour.validate_mask(subject_mask,subject_mask.size)
+    if depth_map is not None:
+        depth_map,_ = compose(depth_map,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
     focus_mask = None
     if args.focus_mask:
         with Image.open(args.focus_mask) as mask:
             if mask.format != "PNG" or mask.mode != "L" or mask.size != im.size:
                 p.error("expected L PNG matching corrected image before crop")
+            check_alignment_metadata(mask)
             if str(args.depth_map)=="auto":
                 from optics import estimate
                 raw_depth = estimate(im,mask)
@@ -175,6 +204,7 @@ def render(args, p, dest):
             grid=args.grid or "thirds",
             preferences=args.preferences, rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
         )
+        args.review = bool(getattr(args,"review",False) or sheet.info.get("mask_review") or sheet.info.get("tone_review"))
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
         return f"saved={args.output} size={sheet.size} recipes={sheet.info['recipes']}"
     if args.mode == "outpaint-canvas":
@@ -225,6 +255,8 @@ def render(args, p, dest):
                            original_gamut=args.original_gamut,hdf=args.hdf,drc=args.drc,
                            clarity=args.clarity,depth_map=depth_map, focus_mask=focus_mask)
         subject_mask = selection.get("mask",subject_mask)
+        if subject_mask is not None and subject_mask.info.get("review"):
+            args.review=True
         args.recipe = next(iter(scores))
         args.strength = selection.get("strength",args.strength)
         args.grain = selection.get("grain_scale",args.grain)
@@ -238,6 +270,8 @@ def render(args, p, dest):
             print("WARNING selective ignores", *ignored_effects, file=sys.stderr)
         if subject_mask is None:
             subject_mask = subject_colour.load_mask(content,"auto")
+            if subject_mask.info.get("review"):
+                args.review=True
         print("selective: neutral background, grade effects bypassed. Use PNG for exact pixels.",file=sys.stderr)
     if args.seam_meta and (focus_mask is not None or depth_map is not None):
         require_seams(content, start, end-start, vertical)

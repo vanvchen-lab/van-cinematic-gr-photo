@@ -18,6 +18,8 @@ def index(rows):
 
 
 def evaluate(labels, predictions, training=()):
+    if any(r.get("prediction") or "top3" in r for r in [*labels,*training]):
+        raise ValueError("predictions are not confirmed choices")
     truth, decisions = index(labels), index(predictions)
     if not truth or truth.keys()!=decisions.keys():
         raise ValueError("need identical nonempty sets of independent photos")

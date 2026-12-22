@@ -23,12 +23,13 @@ with TemporaryDirectory() as tmp,patch("vision.infer",return_value=[]),patch("ma
     m=Image.new("L",(180,180))
     m.paste(255,(64,1,121,177))
     m.save(lock)
-    log=run(src,out,"--subject-original","--recipe","selective","--subject-mask",lock,"--bar-scale",0)
+    log=run(src,out,"--choice-log","--subject-original","--recipe","selective","--subject-mask",lock,"--bar-scale",0)
     assert "pending_generation=1" in log
     path=d/"finish_outpaint_meta.json"
     x=0
     for i in range(5):
         info=json.loads(path.read_text(encoding="utf-8"))
+        assert info["task"]["choice_log"]
         x+=info["paste_x"]
         generated=d/"generated.png"
         Image.new("RGB",info["canvas"],(134,84,61)).save(generated)
@@ -42,7 +43,8 @@ with TemporaryDirectory() as tmp,patch("vision.infer",return_value=[]),patch("ma
     assert i>0 and not out.exists()
     argv=[sys.executable,"-B",str(Path(__file__).with_name("resume_grade.py")),str(merged),
           "--meta",str(path),"--subject-mask",str(lock),"-o",str(out)]
-    subprocess.run(argv,check=True)
+    finished=subprocess.run(argv,check=True,capture_output=True,text=True)
+    assert "input_sha256" in finished.stderr and '"input_sha256": null' not in finished.stderr
     with Image.open(out) as final:
         pixels=np.asarray(final)
         assert np.ptp(pixels[:,:x+64],axis=2).max()==0

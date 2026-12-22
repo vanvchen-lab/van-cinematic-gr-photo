@@ -14,6 +14,11 @@ def assess(src, out, faces=()):
     tiles = [p.mean() for row in np.array_split(lost,min(6,len(lost)))
              for p in np.array_split(row,min(6,row.shape[1]),axis=1)]
     loss = 45*lost.mean()+14*max(tiles)+20*channels.mean()
+    # A small coloured light or flower can lose its hue even when
+    # whole-frame clipping is negligible. Ignore isolated noisy pixels.
+    accents = np.ptp(a,axis=2)>100
+    if accents.sum()>=max(16,.005*u.size) and np.ptp(b,axis=2).mean()>3:
+        loss += min(3.,8*channels.any(axis=2)[accents].mean())
     # Use both tonal tails, not an absolute target mean that penalizes night.
     lo,mid,hi = np.percentile(u,[5,50,95])
     low,center,high = np.percentile(v,[5,50,95])
@@ -35,11 +40,52 @@ def assess(src, out, faces=()):
         change = chroma.mean()-spread.mean()
         palette += max(0,abs(change-4*muted)-7)*.18
         palette += 18*np.maximum(0,(chroma>210).mean()-(spread>210).mean())
+    # Measure source warm/cool separation on the same pixels in both renders.
+    # Neither impose a colour cast on neutral photos nor penalise monochrome.
+    harmony=0.
+    if chroma.mean()>3 and spread.mean()>6:
+        temperature=a[:,:,0]-a[:,:,2]
+        rendered=b[:,:,0]-b[:,:,2]
+        useful=(u>24)&(u<235)
+        warm=(temperature>18)&useful
+        cool=(temperature<-18)&useful
+        if min(warm.mean(),cool.mean())>=.055:
+            before=temperature[warm].mean()-temperature[cool].mean()
+            after=rendered[warm].mean()-rendered[cool].mean()
+            harmony=min(4.,max(0.,.80-after/before)*6+max(0.,after/before-1.35)*3)
+    # Compare light across the same source zones; isolated lamps, deep
+    # silhouettes and specular highlights must not set the target.
+    separation=0.
+    if width>45 and 38<mid<212:
+        shadows=(u>=lo)&(u<mid-12)&(u>12)
+        lights=(u<=hi)&(u>mid+12)&(u<243)
+        if min(shadows.mean(),lights.mean())>.08:
+            original=u[lights].mean()-u[shadows].mean()
+            measured=v[lights].mean()-v[shadows].mean()
+            # A hazy midtone range benefits from gentle separation, whereas
+            # high contrast scenes benefit from a softer shoulder.
+            goal=np.clip(1.07-(width-100)*.0012,.94,1.12)
+            separation=min(4.,max(0.,abs(measured/original-goal)-.035)*13.)
+    # Whites and lightly coloured midtones reveal unwanted colour casts.
+    # Ignore clipping, dark noise and areas that were already strongly tinted.
+    whites=(spread<12)&(u>125)&(u<242)
+    cast=0.
+    if whites.mean()>.04:
+        added=np.maximum(0,chroma[whites]-spread[whites]-8)
+        cast=min(4.,float(added.mean())*.16)
     skin = 0.
+    modelling=0.
     for x,y,r,t in faces:
         region = np.s_[y:t,x:r]
         if not u[region].size:
             continue
+        if u[region].size>=64:
+            # Preserve side light and facial relief; discount isolated highlights.
+            lo0,hi0=np.percentile(u[region],[15,85])
+            lo1,hi1=np.percentile(v[region],[15,85])
+            if hi0-lo0>18:
+                ratio=(hi1-lo1)/(hi0-lo0)
+                modelling=max(modelling,min(4.,5*max(0.,.78-ratio,ratio-1.38)))
         change = (b[region]-v[region][...,None])-(a[region]-u[region][...,None])
         drift = np.mean(np.abs(change))
         dim = np.maximum(0, u[region]-v[region]-22).mean()
@@ -49,12 +95,19 @@ def assess(src, out, faces=()):
         return sum(np.abs(np.diff(z,axis=k)).mean() for k in (0,1) if z.shape[k]>1)
     loss += 5*max(0,.8-detail(v)/max(1.,detail(u))) if detail(u)>2 else 0
     visible = min(1.,float(np.abs(b-a).mean())/9)
-    return dict(range_loss=float(range_loss),palette=float(palette),loss=float(loss),channels=float(channels.mean()),skin=float(skin),visible=visible)
+    return dict(cast=cast,separation=float(separation),harmony=float(harmony),modelling=float(modelling),range_loss=float(range_loss),palette=float(palette),loss=float(loss),channels=float(channels.mean()),skin=float(skin),visible=visible)
+
+
+def render_cost(metrics):
+    """Use the same colour and light priorities for recipe and strength."""
+    return 2*metrics["loss"]+sum(metrics[k] for k in (
+        "skin","range_loss","palette","harmony","modelling","separation","cast"))
 
 
 def shortlist(content, scores, render, options, faces=()):
     if next(iter(scores))=='selective':
         return scores
+    native_options = dict(options,vignette=0)
     options = dict(options)
     probe,boxes = resized_trial(content,faces,options,256)
     trials = {}
@@ -64,30 +117,32 @@ def shortlist(content, scores, render, options, faces=()):
     for key in list(scores)[:count]:
         photo = render(probe,key,**options)
         d = assess(probe,photo,boxes)
-        risk = 2*d['loss']+d['skin']+d['range_loss']+d['palette']
+        risk = render_cost(d)
         adjusted[key] = float(np.clip(scores[key]-risk-6*(1-d['visible']),0,100))
         trials[key] = {k:round(float(v),4) for k,v in d.items()}
-    # Finalists compete on a small native-resolution region as well. Prioritize
-    # faces, otherwise the tile with the highest local contrast.
-    if max(content.size)>640 and not any(options.get(k) is not None for k in ("depth_map","focus_mask")):
-        if faces:
-            x,y,r,b=max(faces,key=lambda p:(p[2]-p[0])*(p[3]-p[1]))
-            cx,cy=(x+r)/2,(y+b)/2
-        else:
-            luma=np.asarray(content.resize((48,48)).convert("L"),float)
-            iy,ix=np.unravel_index(luma.reshape(4,12,4,12).std((1,3)).argmax(),(4,4))
-            cx,cy=content.width*(ix+.5)/4,content.height*(iy+.5)/4
-        x=max(0,min(content.width-160,round(cx)-80))
-        y=max(0,min(content.height-160,round(cy)-80))
-        tile=content.crop((x,y,min(x+160,content.width),min(y+160,content.height)))
-        regions=[(max(0,round(l-x)),max(0,round(t-y)),round(r-x),round(b-y))
-                 for l,t,r,b in faces if r>x and b>y and l<x+160 and t<y+160]
-        for key in sorted(trials,key=lambda k:-adjusted[k])[:3]:
-            out=render(tile,key,**dict(options,vignette=0))
-            d=assess(tile,out,regions)
-            penalty=min(3.,.3*d["loss"]+.15*d["skin"])
+    # At native scale assess colour before optical blur. Trial-size renders above
+    # include the actual blur; cropped tiles have no valid convolution context.
+    for effect in ("depth_map","focus_mask"):
+        native_options.pop(effect,None)
+    if max(content.size)>640:
+        samples=native_regions(content,faces)
+        # Native penalties only lower scores. Stop once all current finalists
+        # have been reviewed, including any replacement from below rank three.
+        reviewed=set()
+        while True:
+            leaders=sorted(trials,key=lambda k:-adjusted[k])[:3]
+            key=next((k for k in leaders if k not in reviewed),None)
+            if key is None:
+                break
+            reviewed.add(key)
+            risks=[]
+            for tile,regions in samples:
+                out=render(tile,key,**native_options)
+                d=assess(tile,out,regions)
+                risks.append(.30*d["loss"]+.15*d["skin"]+.08*d["palette"]+.12*d["modelling"])
+            penalty=min(3.,.6*max(risks)+.4*sum(risks)/len(risks))
             adjusted[key]=max(0.,adjusted[key]-penalty)
-            trials[key]["native_penalty"]=round(penalty,4)
+            trials[key].update(native_penalty=round(penalty,4),native_regions=len(samples))
     # An unrendered candidate must never win by avoiding evaluation.
     best = sorted(trials,key=lambda k:-adjusted[k])
     print('trials='+json.dumps(trials),file=sys.stderr)
@@ -142,7 +197,7 @@ def tune(content,key,render,options,faces):
     for level in (.70,.85,1.,1.10,1.20):
         opts["strength"] = level
         d = assess(probe,render(probe,key,**opts),boxes)
-        risk = 2*d["loss"]+d["skin"]+d["range_loss"]+d["palette"]
+        risk = render_cost(d)
         target = 1.-.18*dense-.08*noisy
         costs[level] = round(risk+18*(level-target)**2+4*(1-d["visible"]),4)
     level = min(costs,key=costs.get)
@@ -176,9 +231,45 @@ def clipped_tiles(source,graded):
 def resized_trial(content,faces,options,limit):
     probe = content.copy() if max(content.size)<=limit else content.resize(
         tuple(max(1,round(limit*x/max(content.size))) for x in content.size), Image.Resampling.LANCZOS)
-    boxes = [tuple(max(0,round(c*probe.size[i%2]/content.size[i%2]))
-                   for i,c in enumerate(box)) for box in faces]
+    boxes=[]
+    for l,t,r,b in faces:
+        if r<=max(0,l) or b<=max(0,t) or l>=content.width or t>=content.height:
+            continue
+        # Round bounds outward so small or edge faces still contribute.
+        sx,sy=probe.width/content.width,probe.height/content.height
+        boxes.append((max(0,int(l*sx)),max(0,int(t*sy)),
+                      min(probe.width,int(np.ceil(r*sx))),min(probe.height,int(np.ceil(b*sy)))))
     for key in ("depth_map","focus_mask"):
         if options.get(key) is not None:
             options[key] = options[key].resize(probe.size)
     return probe,boxes
+
+
+def native_regions(content, faces):
+    """Up to three distinct faces plus detail, highlight, shadow and saturated patches."""
+    w,h=content.size
+    thumb=np.asarray(content.resize((48,48)),dtype=np.float32)
+    luma=thumb @ np.array([.213,.715,.072],np.float32)
+    tiles=luma.reshape(4,12,4,12)
+    light=tiles.mean((1,3))
+    vivid=np.ptp(thumb,axis=2).reshape(4,12,4,12).mean((1,3))
+    targets=[]
+    def add(cx,cy):
+        x=max(0,min(w-144,round(cx)-72))
+        y=max(0,min(h-144,round(cy)-72))
+        if not any(abs(x-l)<86 and abs(y-t)<86 for l,t in targets):
+            targets.append((x,y))
+    for l,t,r,b in sorted(faces,key=lambda f:(f[2]-f[0])*(f[3]-f[1]),reverse=True):
+        add((l+r)/2,(t+b)/2)
+        if len(targets)==3:
+            break
+    for field in (tiles.std((1,3)),light,-light,vivid):
+        iy,ix=divmod(int(field.argmax()),4)
+        add(w*(ix+.5)/4,h*(iy+.5)/4)
+    result=[]
+    for x,y in targets:
+        tile=content.crop((x,y,min(x+144,w),min(y+144,h)))
+        boxes=[(max(0,round(l-x)),max(0,round(t-y)),min(tile.width,round(r-x)),min(tile.height,round(b-y)))
+               for l,t,r,b in faces if r>x and b>y and l<x+tile.width and t<y+tile.height]
+        result.append((tile,boxes))
+    return result

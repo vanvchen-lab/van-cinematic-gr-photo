@@ -26,7 +26,7 @@ def main(root, enhanced=False):
             log = run(src,auto,*opts,"--recipe","auto")
             record = decision(log)
             scene, light = record["scene"], record["light"]
-            name = log.split("recipe=")[-1].split()[0]
+            name = record["recipe"]
             run(src,manual,*opts,"--recipe",name)
             np.testing.assert_array_equal(Image.open(auto), Image.open(manual))
             if filename in ("in-ac2.jpg","in-c5-road1.jpg","in-g2.jpg","in-y2.jpg"):

@@ -27,3 +27,19 @@ face = Image.new('RGB',(100,100),(180,130,110))
 tint = Image.new('RGB',face.size,(163,145,132))
 assert assess(face,tint,[(0,0,100,100)])['skin']>assess(face,face,[(0,0,100,100)])['skin']
 print("tonal quality PASS")
+
+# A fourth candidate can enter the final three when native detail is lost.
+from decision import resized_trial
+wide=Image.new('RGB',(1024,512),(100,110,120))
+reviewed=set()
+def native_loss(im,key,**kwargs):
+    if im.width<=144:
+        reviewed.add(key)
+        if key!='cross':
+            return Image.new('RGB',im.size)
+    return Image.new('RGB',im.size,(110,120,130))
+ranked=shortlist(wide,dict(positive=91.,negative=90.,retro=89.,cross=88.5,flash=70.),native_loss,{})
+assert set(list(ranked)[:3])<=reviewed and 'flash' not in reviewed
+_,regions=resized_trial(wide,[(1,1,2,2)],{},256)
+assert regions==[(0,0,1,1)]
+print('native finalists and small faces PASS')

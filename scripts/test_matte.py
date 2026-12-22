@@ -32,3 +32,15 @@ with TemporaryDirectory() as tmp,patch('vision.infer',return_value=[]),patch('ma
     with patch("subject_colour.person_mask",side_effect=figure):
         assert 'pending_generation=1' in run(src,dst,'--studio','--recipe','selective')
 print('portrait matte PASS')
+
+import numpy as np
+confidence=np.zeros((200,320),np.float32)
+confidence[60:100,92:200]=.92
+confidence[60:100,22:54]=.96
+base=Image.fromarray(np.uint8(255*(confidence>.5)))
+detail=Image.new('L',base.size)
+detail.paste(255,(134,60,200,100))
+guide=np.asarray(base.convert('RGB'))
+patched=pm.accessories(base,detail,confidence,guide)
+assert patched.getpixel((112,80))>230 and patched.getpixel((32,80))==0
+assert patched.info['review']

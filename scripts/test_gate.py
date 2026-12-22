@@ -86,7 +86,15 @@ class Gate(unittest.TestCase):
         for name in c.RECIPES:
             before, after = [np.asarray(c.grade(im,name,spatial=False,original_gamut=v))
                              for v in (True,False)]
-            if name in c.MONO or name == "standard":
+            if name in c.MONO:
+                # The print curve now changes luminance independently of gamut.
+                from unittest.mock import patch
+                with patch("grading.respond",side_effect=lambda k,a,l,skin,t,ch,m:(t,ch)):
+                    unchanged=np.asarray(c.grade(im,name,spatial=False))
+                np.testing.assert_array_equal(before,unchanged)
+                self.assertFalse(np.ptp(after,axis=2).any(),name)
+                self.assertFalse(np.array_equal(after,before),name)
+            elif name == "standard":
                 np.testing.assert_array_equal(before,after)
             else:
                 endpoint = lambda z: np.count_nonzero((z == 0) | (z == 255))

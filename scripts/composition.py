@@ -57,6 +57,27 @@ def _attention(thumb, length):
     return mass, crossing, _bands(rgb, length)
 
 
+def mirror_quality(thumb, starts, length, span):
+    """Paired lanes around each feasible centre, independent of travel axis."""
+    # Compare low-frequency shapes, not individual leaves, grain or JPEG noise.
+    n=min(256,thumb.height)
+    if span*n/length<24 or thumb.width<12:
+        return np.zeros(len(starts))
+    lanes=np.asarray(thumb.convert("L").resize((16,n),Image.Resampling.BOX),np.float32)
+    # Bound work on very long panoramas. Interpolate to native crop positions.
+    probes=np.linspace(starts[0],starts[-1],min(n*2,len(starts)))
+    rows=((probes[:,None]+(np.arange(48)+.5)*span/48)*n/length).astype(int)
+    data=lanes[rows]
+    data-=data.mean(axis=1,keepdims=True)
+    a,b=data[:,:24],data[:,47:23:-1]
+    power=(a*a+b*b).mean(axis=(1,2))
+    agreement=2*(a*b).mean(axis=(1,2))/np.maximum(1,power)
+    # Require several lanes with structure on both sides; ignore empty skies.
+    support=((a*a).mean(1)>80)&((b*b).mean(1)>80)
+    quality=np.maximum(0,agreement)*np.minimum(1,support.mean(1)*2)
+    return np.interp(starts,probes,quality)
+
+
 class CropConflict(ValueError):
     """Required regions cannot share a single crop."""
 
@@ -131,19 +152,26 @@ def choose(im, ratio, boxes, focal=None, *, report=None, faces=(), direction=Non
         balance = np.minimum(headroom,trailing)
         norm = max(1.,integral[-1])
         score -= .105*norm*np.maximum(0,1-balance/.065)**2
-        if right-left < .52*span:
+        if right-left < .52*span and not (faces and direction and axis==0):
             anchor = ((left+right)/2-starts)/span
             deviation = np.minimum(abs(anchor-1/3),abs(anchor-2/3))
             score += .025*norm*np.exp(-(deviation/.12)**2)
     if faces and boxes and axis==1:
         eye = np.median(eyes or [t+.43*(b-t) for l,t,r,b in faces])
         height = (eye-starts)/span
-        score += .105*norm*np.exp(-((height-.35)/.13)**2)
+        # Relax the eye line toward the centre as a head fills the frame.
+        fill=max(b-t for l,t,r,b in faces)/span
+        eye_line=.35+.075*np.clip((fill-.36)/.55,0,1)
+        score += .105*norm*np.exp(-((height-eye_line)/.13)**2)
     if direction and boxes and axis==0:
         cluster=faces or boxes
         anchor=(min(b[0] for b in cluster)+max(b[2] for b in cluster))/2
         location=(anchor-starts)/span
-        target=.36 if direction=="right" else .64
+        # Reserve a quarter of available negative space behind a close face.
+        # A small subject can still take a full thirds offset.
+        width=max(b[2] for b in cluster)-min(b[0] for b in cluster)
+        shift=min(.14,.25*max(0.,1-width/span))
+        target=.5-shift if direction=="right" else .5+shift
         score += .145*norm*np.exp(-((location-target)/.17)**2)
     if layers is not None:
         # Reward coverage of far, middle and near layers within the feasible set.
@@ -156,6 +184,35 @@ def choose(im, ratio, boxes, focal=None, *, report=None, faces=(), direction=Non
                 bounds=np.linspace(0,length,len(cdf))
                 kept=np.interp(starts+span,bounds,cdf)-np.interp(starts,bounds,cdf)
                 score+=.025*max(1,integral[-1])*np.minimum(1,kept*length/span)
+    symmetry=np.zeros(len(starts))
+    baseline=int(score.argmax())
+    # Only refine near ties. Do not sacrifice a visible layer, a protected
+    # margin, or a clean cut merely to meet a geometric rule.
+    peak=np.maximum.reduce(risks)
+    safe=(retained>=retained[baseline]-.012)&(peak<=peak[baseline]+.04)
+    for fraction in coverage:
+        safe &= fraction>=min(.075,fraction[baseline])
+    if focal is None and len(starts)>1:
+        if not boxes and not faces:
+            symmetry=mirror_quality(thumb,starts,length,span)
+            score+=.145*integral[-1]*np.clip((symmetry-.64)/.30,0,1)*safe
+            if len(cuts)==3:
+                at=(cuts[1]-starts)/span
+                gap=np.minimum(abs(at-1/3),abs(at-2/3))
+                score+=.042*integral[-1]*np.exp(-(gap/.105)**2)*safe
+        elif boxes and faces and axis==0 and not direction:
+            # With no common gaze, balance the group rather than giving
+            # one person all the available negative space.
+            left_face=min(f[0] for f in faces)
+            right_face=max(f[2] for f in faces)
+            # Fade out the thirds bias progressively as a cluster fills
+            # the frame. Keep all existing retention and border guards.
+            fill=(right_face-left_face)/span
+            group_weight=np.clip((fill-.25)/.26,0,1)
+            if group_weight:
+                centre=((left_face+right_face)/2-starts)/span
+                room=balance>=min(.065,balance[baseline])
+                score+=.070*group_weight*norm*np.exp(-((centre-.5)/.11)**2)*safe*room
     if focal is not None:
         # Allow at most 0.5% of total saliency loss. Break coverage ties by score.
         eligible = score >= score.max() - .005 * max(1, integral[-1])
@@ -191,7 +248,8 @@ def choose(im, ratio, boxes, focal=None, *, report=None, faces=(), direction=Non
             reasons.append("tight")
         review = bool(reasons)
         report.clear()
-        report.update(axis="xy"[axis], reasons=reasons, alternatives=alternatives,
+        report.update(axis="xy"[axis], symmetry=round(float(symmetry[best]),3),
+            aesthetic_shift=int(starts[best]-starts[baseline]) if focal is None else 0, reasons=reasons, alternatives=alternatives,
             cut_risk=[round(float(r[best]), 3) for r in risks], bands=[
             [round(l), round(r), max(0, min(start+span, round(r))-max(start, round(l)))]
             for l, r in zip(cuts, cuts[1:])],

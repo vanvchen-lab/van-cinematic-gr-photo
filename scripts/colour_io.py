@@ -18,7 +18,13 @@ except (ImportError, OSError):
 SRGB_BYTES = SRGB.tobytes() if SRGB else None
 
 
-def working_rgb(raw, parser):
+class _ConversionError:
+    @staticmethod
+    def error(message):
+        raise ValueError(message)
+
+
+def working_rgb(raw, parser=_ConversionError):
     budget(raw.size)
     if not SRGB:
         parser.error("LittleCMS required for sRGB")
@@ -52,3 +58,11 @@ def working_rgb(raw, parser):
         return rgb
     except (ImageCms.PyCMSError, OSError, ValueError) as exc:
         parser.error(f"cannot convert embedded ICC to sRGB: {exc}")
+
+
+def check_alignment_metadata(image):
+    """Control images are pixel coordinates in the already corrected photo."""
+    if image.getexif().get(274,1)!=1:
+        raise ValueError("mask or depth orientation must match corrected pixels (EXIF 1)")
+    if getattr(image,"is_animated",False) or "transparency" in image.info:
+        raise ValueError("mask or depth requires a single opaque grayscale frame")
