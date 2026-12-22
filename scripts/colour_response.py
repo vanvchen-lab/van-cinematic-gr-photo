@@ -81,6 +81,37 @@ def respond(name, rgb, luma, skin, tone, chroma, mono):
     if name in ('positive','gr_snap','fuji_chrome','fuji_velvia','sony_vv2'):
         chroma *= (1+.052*mid*(1-complexion)*smooth(span/.19)*smooth((.60-span)/.30))[...,None]
     tone,chroma = print_response(name,rgb,luma,tone,chroma,mid,span,complexion,red,leaf,blue)
+    # Separate print whites from the coloured shoulder. Preserve the source
+    # illuminant instead of forcing every light fabric to absolute grey.
+    if name in PROFILES:
+        paper = smooth((luma-.48)/.30)*smooth((.15-span)/.105)
+        source = rgb-luma[...,None]
+        chroma += (.52*paper)[...,None]*(source-chroma)
+        # Smooth highlights only where there is still density to shape.
+        shoulder = smooth((luma-.61)/.24)*smooth((1-luma)/.13)
+        if name.startswith("canon_") or name=="portrait":
+            # Limit added yellow in sunlit complexions; keep the lit cheek luminous.
+            skin_light = complexion*shoulder
+            chroma += (.28*skin_light)[...,None]*(source-chroma)
+            tone += .009*skin_light*(1-tone)
+        elif name.startswith("fuji_"):
+            # Taper dense dyes towards bright petals and backlit foliage.
+            dye = shoulder*smooth(span/.25)*(1-complexion)
+            tone -= (.010 if name in ("fuji_chrome","fuji_velvia") else .005)*dye
+            chroma *= (1-.055*dye*smooth((span-.26)/.32))[...,None]
+        elif name.startswith("sony_"):
+            # Quiet low-light colour noise while retaining deliberate neon.
+            quiet = smooth((.32-luma)/.24)*smooth((.24-span)/.18)
+            chroma += (.27*quiet)[...,None]*(source-chroma)
+            chroma *= (1-.10*quiet)[...,None]
+        elif name.startswith("gr_") or name in ("positive","negative"):
+            # Split cool ambient shade and warm practical lights. Leave skin
+            # and neutral shadows alone, and preserve the softer mist toe.
+            shade = smooth((.36-luma)/.21)*smooth(luma/.12)
+            weight = shade*smooth(span/.18)*(1-complexion)
+            strength = .45 if name in ("negative","gr_mist") else 1.
+            chroma += (strength*weight*smooth((b-r)/.22))[...,None]*np.array([-.010,.002,.009],np.float32)
+            chroma *= (1-.075*shoulder*smooth((r-b)/.25))[...,None]
     # Ease excess chroma in saturated fabrics and signs without clipping a channel.
     excess = np.ptp(chroma,axis=2)-span
     chroma *= (1-.15*smooth(excess/.26)*smooth((span-.28)/.30))[...,None]

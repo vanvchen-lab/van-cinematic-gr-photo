@@ -11,7 +11,7 @@ description: "把用户照片后期成 van 偏好的电影画质 + 理光 GR 风
 
 ## 当前执行入口
 
-先检查用户指定的画幅和配方，再看完整原图。单图默认先交中英双语联系表、首选与理由，等用户选定。多图、指定配方或明确要求直接出图时按下文走正式流程。原片、生成中间件、成片三者路径分开。扩图、清理与最终交付的要求见下文。
+先检查用户指定的画幅和配方，再看完整原图。未指定画幅时，横版用 `--auto-frame landscape` 比较现有两种横幅。用户要求真竖屏但未指定比例时用 `--auto-frame portrait`。指定比例、黑边或屏幕尺寸时直接用对应 `--format`。单图默认先交中英双语联系表、首选与理由，等用户选定。多图、指定配方或明确要求直接出图时按下文走正式流程。原片、生成中间件、成片三者路径分开。扩图、清理与最终交付的要求见下文。
 
 在技能目录运行。缺环境先执行 `./setup.sh` 或 Windows 的 `setup.ps1`。按当前平台选择专用解释器，以下为 Linux 示例。
 
@@ -19,8 +19,8 @@ description: "把用户照片后期成 van 偏好的电影画质 + 理光 GR 风
 PY=".venv/bin/python"
 test -x "$PY" || PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 "$PY" scripts/cinematic_frame.py --self-check --strict
-"$PY" scripts/cinematic_frame.py input.jpg --studio --format xpan --mode preview --grid none --width 960 -o preview.png
-"$PY" scripts/cinematic_frame.py input.jpg --studio --format xpan -o result.png
+"$PY" scripts/cinematic_frame.py input.jpg --studio --auto-frame landscape --mode preview --grid none --width 960 -o preview.png
+"$PY" scripts/cinematic_frame.py input.jpg --studio --auto-frame landscape -o result.png
 ```
 
 - 首次 frame 和 preview 默认开启 `--studio`。指定配方、强度、蒙版、展示方式或增强效果仍会智能构图并严格检查人脸、手部及全身检测器。检测失败先修复环境，零检出仍须目视复核。默认自动选配，未指定强度、颗粒或保色蒙版时自动试调强度。旧批处理用 `--classic` 保留 positive 与中心裁切。手动焦点、pad、扩图、合并和接缝复验不隐式启用智能裁切。

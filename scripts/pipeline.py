@@ -95,7 +95,7 @@ def publish(args,p):
         state = message.rsplit("status=",1)[1]
     if state=="pending_generation":
         print(f"status=outpaint-canvas pending_generation=1 requested={getattr(args,'requested',args.output)}",file=sys.stderr)
-    workflow.event(state, preference_overlap=getattr(args,"preference_overlap",False),
+    workflow.event(state, format=args.format, preference_overlap=getattr(args,"preference_overlap",False),
                    unverified_history=getattr(args,"unverified_history",False),
                    input_sha256=getattr(args,"input_hash",None), path=str(out_path), files=list(map(str,targets)),
                    recipe=args.recipe if args.mode=="frame" else None,
@@ -159,6 +159,8 @@ def render(args, p, dest):
             depth_map=depth
     if args.smart_crop:
         rect = protected_crop(args, p, im, ratio, subject_mask)
+        if getattr(args,"auto_frame",None):
+            ratio = FORMATS[args.format]["ratio"]
     if subject_mask is not None:
         subject_mask,_ = compose(subject_mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
         subject_colour.validate_mask(subject_mask,subject_mask.size)

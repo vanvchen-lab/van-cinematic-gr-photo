@@ -90,7 +90,8 @@ def room_and_night():
 def film_limits():
     grid=np.indices((32,32,32)).reshape(3,128,256).transpose(1,2,0)
     a=np.rint(grid*255/31).astype('uint8')
-    for k in ('fuji_chrome','fuji_eterna','fuji_velvia','fuji_reala'):
+    from recipes import BRANDS
+    for k in BRANDS:
         for rich in (False,True):
             b=np.asarray(grade(Image.fromarray(a),k,rich=rich,grain_scale=0,vignette=0))
             loss=((b<=1)&(a>7))|((b>=254)&(a<248))
@@ -120,3 +121,55 @@ def mask_geometry():
 
 mask_geometry()
 print("room, night, masks and film limits PASS")
+
+def print_axis():
+    from recipes import BRANDS
+    a=np.broadcast_to(np.arange(150,241,dtype=np.uint8)[:,None,None],(91,4,3)).copy()
+    for i in range(3):
+        a[:,i+1,i]+=6
+    error=[]
+    for key in BRANDS:
+        b=np.asarray(grade(Image.fromarray(a),key,spatial=False),float)
+        drift=(b-b.mean(2,keepdims=True))-(a-a.mean(2,keepdims=True))
+        error.append(abs(drift).mean())
+        assert np.diff(b.mean(2),axis=0).min()>-.34,key
+    assert np.mean(error)<.60,error
+
+def isolate_accents():
+    src=Image.new("RGB",(160,120),"grey")
+    src.paste((190,66,34),(48,48,64,64))
+    out=src.copy()
+    out.paste((120,95,85),(48,48,64,64))
+    assert assess(src,out)["palette"]>assess(src,src)["palette"]+1
+
+def pair_formats():
+    from protection import compare_frames
+    for size,group,expected in [((532,200),'landscape','xpan'),((400,200),'landscape','univisium'),
+                                ((180,400),'portrait','portrait20'),((240,520),'portrait','portrait195')]:
+        im=Image.new('RGB',size,'gray')
+        key,rows=compare_frames(im,group,[],None,{},False)
+        assert key==expected and len(rows)==2,(key,rows)
+    wide=Image.new("RGB",(600,200),"gray")
+    key,rows=compare_frames(wide,'landscape',[],None,{},False,480)
+    assert key=='xpan' and rows['univisium']['reason']=='would_upscale'
+    src=Image.new('RGB',(400,300),'gray')
+    key,rows=compare_frames(src,'landscape',[(80,60,320,240)],None,{},False)
+    assert key=='univisium' and rows['xpan']['expand']
+    key,rows=compare_frames(src,'landscape',[(0,0,400,300)],None,{},False)
+    assert key=='univisium' and all(r['expand'] for r in rows.values())
+
+for case in (print_axis,isolate_accents,pair_formats):
+    case()
+    print(case.__name__,'PASS')
+
+def quiet_margins():
+    # A concentrated horizontal story with empty margins suits a wide frame.
+    img=Image.new('RGB',(480,280),(120,130,140))
+    for x in range(50,440,25):
+        img.paste((220,120,40),(x,107,x+12,170))
+    from protection import compare_frames
+    key,rows=compare_frames(img,'landscape',[],None,{},False)
+    assert key=='xpan',rows
+    key,rows=compare_frames(img,'landscape',[(40,33,445,242)],None,{},False)
+    assert key=='univisium' and rows['xpan']['expand']
+quiet_margins()

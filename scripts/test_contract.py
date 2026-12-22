@@ -45,3 +45,16 @@ assert not options("--seam-meta", "merge.json").smart_crop
 assert options("--studio", "--recipe", "positive").require_protection
 assert options("--studio", "--recipe", "selective").subject_mask == Path("auto")
 print("contract PASS")
+
+for group in ("portrait","landscape"):
+    auto=options("--auto-frame",group)
+    assert auto.studio and auto.auto_strength and auto.require_protection
+for flags in (("--format","xpan"),("--bar-scale","1"),("--classic",),("--fit","pad")):
+    with patch("sys.stderr"):
+        try:
+            options("--auto-frame","landscape",*flags)
+        except SystemExit as exc:
+            assert exc.code==2
+        else:
+            raise AssertionError(flags)
+print("orientation contract PASS")

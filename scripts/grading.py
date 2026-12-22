@@ -479,7 +479,7 @@ def grade(
             np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
         )
         color = base + strength * (color - base)
-        if recipe.startswith("fuji_") and not (legacy or original_gamut):
+        if recipe.startswith(("fuji_", "gr_", "canon_", "sony_")) and not (legacy or original_gamut):
             # One affine correction per pixel preserves hue. Reserve a
             # soft margin only where the source channel still has detail.
             def margin(src, dst):

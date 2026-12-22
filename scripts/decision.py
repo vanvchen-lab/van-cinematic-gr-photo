@@ -40,6 +40,18 @@ def assess(src, out, faces=()):
         change = chroma.mean()-spread.mean()
         palette += max(0,abs(change-4*muted)-7)*.18
         palette += 18*np.maximum(0,(chroma>210).mean()-(spread>210).mean())
+    # A coherent accent on an otherwise quiet background carries the
+    # subject even if its contribution to mean saturation is negligible.
+    if .004 <= accents.mean() <= .25 and spread.size>=64:
+        interior = accents[1:-1,1:-1] & accents[1:-1,:-2] & accents[1:-1,2:]
+        interior &= accents[:-2,1:-1] & accents[2:,1:-1]
+        if interior.sum() >= 12:
+            src_colour = a[1:-1,1:-1][interior]
+            dst_colour = b[1:-1,1:-1][interior]
+            src_colour -= src_colour.mean(1,keepdims=True)
+            dst_colour -= dst_colour.mean(1,keepdims=True)
+            kept = (src_colour*dst_colour).sum(1)/(src_colour**2).sum(1)
+            palette += min(3.,6*float(np.maximum(0,.72-kept).mean()))
     # Measure source warm/cool separation on the same pixels in both renders.
     # Neither impose a colour cast on neutral photos nor penalise monochrome.
     harmony=0.

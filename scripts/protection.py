@@ -2,12 +2,66 @@ import json
 import sys
 from PIL import Image
 from colour_io import check_alignment_metadata
-from photo_config import PROTECTION
+from photo_config import PROTECTION, FORMATS
 from safeguards import digest
 
 
 class StartExpansion(Exception):
     """Leave the frame transaction before publishing the expansion kit."""
+
+
+def compare_frames(im, group, regions, focal, cues, check_structure, width=0):
+    """Compare existing formats in one orientation with the same locks."""
+    import vision
+    names = {"landscape":("univisium","xpan"),
+             "portrait":("portrait195","portrait20")}[group]
+    rows = {}
+    for key in names:
+        ratio=FORMATS[key]["ratio"]
+        area=min(im.width/(im.height*ratio),im.height*ratio/im.width)
+        report={}
+        try:
+            rect=vision.choose(im,ratio,regions,focal,report=report,**cues)
+            reason=vision.structure_risk(im,rect,report) if check_structure else None
+        except vision.CropConflict:
+            reason="protected"
+        if reason:
+            # Both formats may require expansion; minimize generated area.
+            rows[key]=dict(expand=True,reason=reason,score=round(area-2,5))
+            continue
+        if width and width>rect[2]-rect[0]:
+            rows[key]=dict(expand=False,reason="would_upscale",score=-4.)
+            continue
+        peak=max(report["cut_risk"])
+        risks=report["reasons"]
+        # A frame with fewer pixels may be preferable if it keeps a clear
+        # subject, clean borders and an intentional separation of layers.
+        score=(.63*report["retained"]+.37*area-.055*min(peak,3)
+               -.12*("layer" in risks)-.14*("tight" in risks)
+               -.20*("focal" in risks)+.025*report.get("symmetry",0))
+        rows[key]=dict(expand=False,rect=rect,score=round(score,5),
+                       retained=report["retained"],peak=peak,reasons=risks)
+    # For a shorter crop contained in the taller one, measure the
+    # attention density of just the strips that would be discarded.
+    # Empty sky and pavement can dilute a horizontal sequence. Never
+    # reward cutting a layer, grazing a face or magnifying a blank frame.
+    if group=="landscape" and im.width < 2*im.height:
+        tall,wide=rows["univisium"],rows["xpan"]
+        if ("rect" in tall and "rect" in wide and not wide["reasons"]
+                and wide["peak"]<=tall["peak"]+.25 and wide["peak"]>0):
+            t,b=tall["rect"][1::2]
+            y,z=wide["rect"][1::2]
+            overlap=max(0,min(b,z)-max(t,y))
+            if overlap>=.96*(z-y):
+                removed=1-(z-y)/max(1,b-t)
+                lost=max(0,1-wide["retained"]/max(1e-6,tall["retained"]))
+                quiet=max(0,1-lost/max(.001,removed))
+                gain=.24*quiet*min(1,removed/.22)*min(1,wide["retained"]/.70)
+                wide.update(quiet_margin=round(quiet,4),score=round(wide["score"]+gain,5))
+    valid=[key for key in rows if rows[key].get("reason")!="would_upscale"]
+    if not valid:
+        raise ValueError("--width would upscale all auto-frame crops")
+    return max(valid,key=lambda k:rows[k]["score"]),rows
 
 
 def protected_crop(args, p, im, ratio, subject_mask):
@@ -77,8 +131,10 @@ def protected_crop(args, p, im, ratio, subject_mask):
         regions.append(subject_mask.point(lambda v: 255 if v>=128 else 0).getbbox())
     # An upper skyline feature may carry little global saliency.
     # Preserve the tip and reassess the foreground with the new cut.
+    group=getattr(args,"auto_frame",None)
+    crown_ratio=FORMATS["xpan"]["ratio"] if group=="landscape" else ratio
     if (args.studio and not (regions or args.focal_rect or args.focus_mask)
-            and im.width < im.height*ratio and ratio>=1):
+            and im.width < im.height*crown_ratio and crown_ratio>=1):
         from skyline import crown
         peak=crown(im)
         if peak:
@@ -88,6 +144,12 @@ def protected_crop(args, p, im, ratio, subject_mask):
     if args.depth_compose:
         from optics import relative_depth
         layers=relative_depth(im)
+    check_structure=args.studio and not (bodies or objects or args.focal_rect or args.subject_rect or subject_mask or args.focus_mask)
+    if group:
+        params=dict(faces=faces,direction=direction,layers=layers,eyes=[y for _,y in cues])
+        args.format,rows=compare_frames(im,group,regions,args.focal_rect,params,check_structure,args.width)
+        ratio=FORMATS[args.format]["ratio"]
+        print("frame_choice="+json.dumps(dict(selected=args.format,candidates=rows)),file=sys.stderr)
     try:
         composition = {}
         rect = vision.choose(im, ratio, regions, args.focal_rect, report=composition,
@@ -96,7 +158,7 @@ def protected_crop(args, p, im, ratio, subject_mask):
         print("composition=" + json.dumps(composition), file=sys.stderr)
         # A lone face/hand proposal cannot establish the full extent
         # of a subject. Check the wider scene even when such a box fits.
-        if args.studio and not (bodies or objects or args.focal_rect or args.subject_rect or subject_mask or args.focus_mask):
+        if check_structure:
             reason=vision.structure_risk(im,rect,composition)
             if reason:
                 print("structure_lock="+reason,file=sys.stderr)

@@ -50,6 +50,8 @@ def parser():
     p.add_argument("--preferences",type=Path,help="optional local JSON list of confirmed scene/recipe choices")
     p.add_argument("input")
     p.add_argument("-o", "--output", required=True)
+    p.add_argument("--auto-frame",choices=("landscape","portrait"),
+                   help="compare the two existing formats for the requested orientation")
     p.add_argument("--format", choices=FORMATS, default=DEFAULTS["format"])
     p.add_argument("--finish", action="store_true", help="brand texture and dynamic range (F+)")
     p.add_argument("--subject-style",choices=tuple(subject_colour.STYLES),default=DEFAULTS["subject_style"])
@@ -172,6 +174,10 @@ def main():
     manual = args.fit == "pad" or args.focal_x is not None or args.focal_y is not None
     if initial and not args.classic and not manual:
         args.studio = True
+    if args.auto_frame:
+        if not args.studio or explicit.intersection({"--format","--bar-scale","--screen-size"}):
+            p.error("--auto-frame requires studio without fixed format, bars or screen size")
+        args.format="portrait195" if args.auto_frame=="portrait" else "xpan"
     if args.studio:
         if args.mode not in ("preview","frame") or args.seam_meta:
             p.error("--studio is for initial framing, use --seam-meta without --studio after merge")

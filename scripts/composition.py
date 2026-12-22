@@ -38,6 +38,12 @@ def _attention(thumb, length):
     local = np.maximum(abs(rgb-fine)-2, 0) + .65*abs(fine-broad)
     global_diff = abs(fine-rgb.mean((0,1), dtype=np.float64))
     energy = (local + .08*global_diff).mean(2)
+    # Rare, vivid details (a distant jacket, signal or flower) can have
+    # little luminance contrast. Use broad colour to reject pixel noise.
+    vivid=np.ptp(fine,axis=2)
+    contrast=np.maximum(vivid-np.ptp(broad,axis=2),0)
+    rarity=np.clip(1.-(vivid>88).mean()/.35,0,1)
+    energy += .22*rarity*contrast*np.clip((vivid-48)/80,0,1)
     mass = energy.sum(1, dtype=float)
     # Measure overlap on opposite sides, excluding the original outer edges.
     n = len(mass)
@@ -213,6 +219,15 @@ def choose(im, ratio, boxes, focal=None, *, report=None, faces=(), direction=Non
                 centre=((left_face+right_face)/2-starts)/span
                 room=balance>=min(.065,balance[baseline])
                 score+=.070*group_weight*norm*np.exp(-((centre-.5)/.11)**2)*safe*room
+    if focal is None and len(starts)>1:
+        # Near-equivalent crops may cut one very busy edge. Prefer the
+        # quieter worst edge, never sacrificing a protected margin.
+        old=int(score.argmax())
+        quieter=np.clip(peak[old]-peak,0,2)
+        valid=safe & (retained>=retained[old]-.006)
+        if boxes:
+            valid &= balance>=min(.065,balance[old])
+        score += .024*integral[-1]*quieter*valid
     if focal is not None:
         # Allow at most 0.5% of total saliency loss. Break coverage ties by score.
         eligible = score >= score.max() - .005 * max(1, integral[-1])
