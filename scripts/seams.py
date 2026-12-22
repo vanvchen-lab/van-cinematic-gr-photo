@@ -259,7 +259,11 @@ def seam_metrics(a, b):
     # the actual join is continuous. Require local evidence in that case.
     inner = abs(sharp(a[:,-4:])-sharp(b[:,:4]))
     adjacent = max(np.median(abs(np.diff(z,axis=1))) for z in (a[:,-4:],b[:,:4])) if a.shape[1]>1 else 0
-    abrupt = detail > 14 and (inner > 8 or jump > max(6,1.6*adjacent) or run >= 8)
+    # A continuous change of focus can make four-pixel averages diverge.
+    # A hard texture cut also changes detail directly at the join.
+    boundary = abs(sharp(a[:,-2:])-sharp(b[:,:2]))
+    texture_cut = inner > 8 and boundary >= min(8, .75*inner)
+    abrupt = detail > 14 and (texture_cut or jump > max(6,1.6*adjacent) or run >= 8)
     severe = (run >= 40 or (colour > 24 and jump > 24) or abrupt
               or (detail > 12 and jump > 12)
               or shifted)

@@ -37,6 +37,11 @@ for mode in ("frame", "preview"):
     args = options("--mode", mode, "--format=xpan", "--width", "480")
     assert args.studio and args.smart_crop and args.require_protection and args.auto_strength
     assert args.recipe == "auto"
+    assert args.rich and not options("--mode", mode, "--no-rich").rich
+for old_mode in ("--classic", "--legacy", "--original-gamut"):
+    assert not options(old_mode).rich
+assert options("--classic", "--rich").rich
+assert options("--seam-meta", "merge.json").rich
 assert not options("--classic").smart_crop
 assert not options("--fit", "pad").smart_crop
 assert not options("--focal-x", "0.4").smart_crop

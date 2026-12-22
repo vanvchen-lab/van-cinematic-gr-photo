@@ -37,7 +37,7 @@ def respond(name, rgb, luma, skin, tone, chroma, mono):
     if mono:
         if name == 'hicontrast':
             # Preserve the steep centre while giving deep shadows printable steps.
-            tone = .80*tone + .20*luma
+            tone = .80*np.maximum(tone,.30*luma) + .20*luma
         else:
             slope = {'hardmono':.075,'mono':.044,'softmono':.023}[name]
             tone += slope*4*tone*(1-tone)*(tone-.41)
@@ -151,4 +151,105 @@ def print_response(name,rgb,luma,tone,chroma,mid,span,complexion,red,leaf,blue):
         chroma+=(.28*mid*smooth((.14-span)/.12))[...,None]*(source-chroma)
         chroma*=(1-.12*smooth((.30-luma)/.25))[...,None]
         tone+=.012*mid*field*smooth((.55-luma)/.36)
+    return tone,chroma
+
+# Contrast, exposure lift, chroma gain, shadow and light split, hue twist.
+# Offsets are in display RGB before the common gamut and strength stages.
+LOOKS = {
+    'gr_snap': (.20,-.029,.27,(-19,5,13),(18,3,-19), .12),
+    'gr_mist': (-.08,.040,-.12,(-13,7,11),(16,6,-11), .10),
+    'gr_night': (.14,.009,.28,(-14,3,23),(23,5,-22), .09),
+    'canon_portrait': (.04,.042,.19,(5,-4,8),(17,1,-7),-.07),
+    'canon_detail': (.17,.005,.22,(3,-2,8),(16,3,-12),-.05),
+    'canon_land': (.13,.008,.32,(-4,0,12),(16,6,-12),-.09),
+    'fuji_chrome': (.13,-.021,-.16,(-12,6,12),(12,5,-10), .19),
+    'fuji_velvia': (.18,-.016,.39,(7,-6,16),(13,-3,-7),-.13),
+    'fuji_eterna': (-.12,.012,-.23,(-14,6,10),(17,5,-12),.09),
+    'fuji_reala': (.06,.018,.18,(-7,6,2),(12,0,-6),.12),
+    'sony_fl': (.16,-.012,.14,(-12,3,20),(12,6,-15),.16),
+    'sony_in': (-.04,.031,-.12,(-5,1,14),(8,0,7),-.12),
+    'sony_sh': (-.06,.064,.09,(-12,3,12),(-3,3,10),-.08),
+    'sony_vv2': (.16,.005,.36,(-6,-1,13),(7,0,-4),-.06),
+}
+LINKS = {
+    'positive':'gr_snap','negative':'gr_mist','portrait':'canon_portrait',
+    'golden':'canon_land','bluehour':'sony_fl','alpine':'sony_vv2',
+    'print400':'fuji_reala','window':'gr_mist','vivid':'fuji_velvia',
+    'neon':'gr_night','retro':'fuji_chrome','flash':'canon_detail',
+    'cross':'gr_snap','cinema_green':'fuji_chrome','cinema_yellow':'gr_night',
+    'bleach':'fuji_eterna','hdrtone':'sony_in',
+}
+
+
+def signature(key, rgb, luma, skin, tone, chroma):
+    """Separate the palette of coloured surfaces without tinting paper whites."""
+    name=LINKS.get(key,key)
+    if name not in LOOKS:
+        return tone,chroma
+    contrast,lift,gain,shade,sun,twist=LOOKS[name]
+    amount=.68 if key in LINKS else 1.
+    span=np.ptp(rgb,axis=2)
+    mid=4*tone*(1-tone)
+    ink=smooth((span-.018)/.13)
+    # A restrained split remains visible in muted streets and on dark fabric.
+    field=amount*mid*(.52+.48*ink)*(1-.88*skin)
+    field*=1-smooth((luma-.36)/.21)*(1-ink)
+    light=smooth((luma-.24)/.52)
+    def tint(values):
+        v=np.asarray(values,np.float32)/255
+        return v-v@np.array([.299,.587,.114],np.float32)
+    split=tint(shade)+light[...,None]*(tint(sun)-tint(shade))
+    r,g,b=rgb.transpose(2,0,1)
+    turn=np.stack([g-b,b-r,r-g],axis=2)
+    turn-=(.299*turn[...,0]+.587*turn[...,1]+.114*turn[...,2])[...,None]
+    # Let pale pigments gain more colour than already intense lights.
+    reserve=1-.80*smooth((span-.40)/.48) if gain>0 else 1.
+    chroma*=1+(gain*reserve*field)[...,None]
+    chroma+=field[...,None]*(split+twist*turn)
+    if name.startswith('canon_'):
+        chroma+=(amount*mid*skin*ink)[...,None]*tint((7,-1,-2))
+    if name.startswith('fuji_'):
+        # Keep red pigments distinct from lower saturation vegetation.
+        red=smooth((r-np.maximum(g,b))/.24)
+        chroma+=(field*red)[...,None]*tint((17,-5,1))
+    tone+=amount*mid*(lift+contrast*(tone-.50))*(1-.55*skin)
+    return np.clip(tone,0,1),chroma
+
+
+def print_light(key, light, pixels):
+    """Estimate how much room the scene has for a print curve and colour accents."""
+    stride=max(1, max(light.shape)//256)
+    y=light[::stride,::stride]
+    low,mid,high=np.percentile(y,[10,50,90])
+    span=float(np.ptp(pixels[::stride,::stride],axis=2).mean())
+    # Avoid forcing low-key, high-key, fog and high-contrast scenes to one histogram.
+    air=float(smooth((high-low-25)/75)*smooth((242-high+low)/85))
+    density=float(smooth((mid-44)/54)*smooth((224-mid)/56))
+    soft=key in ('gr_mist','negative','fuji_eterna','sony_in','sony_sh','retro','hdrtone')
+    night=key in ('gr_night','bluehour','neon','cinema_green','cinema_yellow')
+    vivid=key in ('alpine','canon_land','fuji_velvia','sony_vv2','vivid')
+    strength=air*(.50 if soft else .82 if vivid else 1.)
+    # Only strongly coloured frames need a broad reduction. Leave tiny accents vivid.
+    mute=(.09 if vivid else .345 if key in ('golden','bluehour') else .205)
+    mute*=float(smooth((span-9)/23))
+    return (strength,density,mute,night,vivid)
+
+
+def print_curve(settings,luma,skin,tone,chroma):
+    strength,density,mute,night,vivid=settings
+    # Smoothly separate the lower midtones from reflected light. A deep toe
+    # still keeps detail in dark surfaces. Leave high-key and low-key intent.
+    shade=smooth((.64-tone)/.31)
+    shine=smooth((tone-.45)/.31)
+    shape=4*tone*(1-tone)
+    fall=(.021 if vivid else .090)*density*shade*(1-.65*skin)
+    rise=(.085 if vivid else .073)*shine*(1-.48*skin)
+    tone=tone+strength*shape*(rise-fall)
+    if night:
+        tone+=strength*.084*shape*smooth((.52-luma)/.36)*(1-density)
+    # Roll back excess dye in already colourful scenes and let bright
+    # surfaces approach paper white without bleaching isolated accents.
+    span=np.ptp(chroma,axis=2)
+    amount=mute*(1-.52*skin)*(.76+.24*smooth((span-.06)/.20))
+    chroma*=1-amount[...,None]
     return tone,chroma

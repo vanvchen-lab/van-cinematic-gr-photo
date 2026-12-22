@@ -33,30 +33,32 @@ with patch('matching.person_area',return_value=.45), patch('vision.infer',return
     assert next(iter(rank(sky))) == 'sony_fl'
 
 patches = np.uint8([[[52,104,202],[190,128,100],[124,48,154]]])
-for name, index, expected in [
-    ('sony_fl',2,[101,32,149]), ('canon_portrait',1,[203,139,110]),
-    ('fuji_chrome',0,[43,86,157]), ('fuji_velvia',0,[14,80,213]),
-]:
-    # Keep the historical colour checks on the input to the new response.
-    with patch("grading.respond",side_effect=lambda key,rgb,luma,skin,tone,chroma,mono:(tone,chroma)):
-        np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
+# Test historical stages independently before the new palette transform.
+with patch("grading.signature",side_effect=lambda key,rgb,luma,skin,tone,chroma:(tone,chroma)):
+    for name, index, expected in [
+        ('sony_fl',2,[101,32,149]), ('canon_portrait',1,[203,139,110]),
+        ('fuji_chrome',0,[43,86,157]), ('fuji_velvia',0,[14,80,213]),
+    ]:
+        # Keep the historical colour checks on the input to the new response.
+        with patch("grading.respond",side_effect=lambda key,rgb,luma,skin,tone,chroma,mono:(tone,chroma)):
+            np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
 
-# Pin the pre-print response separately from the installed print stage.
-with patch("colour_response.print_response",side_effect=lambda name,rgb,luma,tone,chroma,*args:(tone,chroma)):
+    # Pin the pre-print response separately from the installed print stage.
+    with patch("colour_response.print_response",side_effect=lambda name,rgb,luma,tone,chroma,*args:(tone,chroma)):
+        for name,index,expected in [
+            ('sony_fl',2,[103,34,151]), ('canon_portrait',1,[209,144,119]),
+            ('fuji_chrome',0,[39,81,153]), ('fuji_velvia',0,[19,74,185]),
+            ('positive',0,[3,75,187]), ('negative',1,[197,131,96]),
+        ]:
+            np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
+
+    # Reference values measured on the unmodified installation.
     for name,index,expected in [
-        ('sony_fl',2,[103,34,151]), ('canon_portrait',1,[209,144,119]),
-        ('fuji_chrome',0,[39,81,153]), ('fuji_velvia',0,[19,74,185]),
-        ('positive',0,[3,75,187]), ('negative',1,[197,131,96]),
+        ('sony_fl',2,[104,35,152]), ('canon_portrait',1,[213,148,123]),
+        ('fuji_chrome',0,[38,79,148]), ('fuji_velvia',0,[19,73,182]),
+        ('positive',0,[2,72,180]), ('negative',1,[197,131,96]),
     ]:
         np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
-
-# Reference values measured on the unmodified installation.
-for name,index,expected in [
-    ('sony_fl',2,[104,35,152]), ('canon_portrait',1,[213,148,123]),
-    ('fuji_chrome',0,[38,79,148]), ('fuji_velvia',0,[19,73,182]),
-    ('positive',0,[2,72,180]), ('negative',1,[197,131,96]),
-]:
-    np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
 
 for name in ('positive','portrait'):
     red,green,blue=render(np.uint8([[[90,139,43]]]),name,False)[0,0]

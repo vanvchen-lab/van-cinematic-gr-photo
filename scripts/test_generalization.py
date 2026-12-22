@@ -173,3 +173,37 @@ def quiet_margins():
     key,rows=compare_frames(img,'landscape',[(40,33,445,242)],None,{},False)
     assert key=='univisium' and rows['xpan']['expand']
 quiet_margins()
+
+def colour_identity():
+    from recipes import BRANDS
+    from itertools import combinations
+    grid=np.array([(r,g,b) for r in range(40,221,45) for g in range(40,221,45)
+                   for b in range(40,221,45)],np.uint8).reshape(5,25,3)
+    def chroma(x):
+        a=np.asarray(x,float)
+        return a-a.mean(2,keepdims=True)
+    def distance(a,b):
+        return np.abs(a-b).mean()
+    im=Image.fromarray(grid)
+    looks={k:chroma(grade(im,k,spatial=False)) for k in BRANDS}
+    shift=np.mean([distance(chroma(im),a) for a in looks.values()])
+    gap=np.mean([distance(looks[i],looks[j]) for i,j in combinations(looks,2)
+                 if i.split('_')[0]!=j.split('_')[0]])
+    print('palette movement, cross-brand separation',shift,gap)
+    assert shift>10 and gap>12
+colour_identity()
+
+def reference_tones():
+    ramp=np.broadcast_to(np.arange(25,216,dtype=np.uint8)[None,:,None],(20,191,3))
+    im=Image.fromarray(ramp)
+    def distribution(k):
+        y=np.asarray(grade(im,k,grain_scale=0,vignette=0).convert('L'),float)
+        return np.percentile(y,[10,50,90])
+    a,b=distribution('gr_snap'),distribution('gr_mist')
+    assert a[2]-a[0]>b[2]-b[0] and a[1]<b[1]
+    assert distribution('fuji_velvia')[0]<distribution('fuji_eterna')[0]
+    assert distribution('sony_sh')[1]>distribution('sony_fl')[1]
+    assert distribution('canon_portrait')[1]>a[1]
+    np.testing.assert_array_equal(grade(im,'standard'),im)
+
+reference_tones()

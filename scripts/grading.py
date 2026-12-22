@@ -3,7 +3,7 @@ import numpy as np
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
-from colour_response import respond
+from colour_response import respond, signature, print_light, print_curve
 from recipes import BRANDS, COLOUR_FINISH, FINISH, LABELS, LEGACY, MONO, RECIPES, RICH
 from safeguards import BAND_ROWS
 
@@ -118,6 +118,9 @@ def grade(
             halo = shared("halo", lambda: blur(180, max(2, w / 180)))
             tail = shared("tail", lambda: blur(205, max(9, w / 36)))
             halation = shared("halation", lambda: blur(205, max(3, w / 110)))
+    paper = spatial and not (original_gamut or legacy or recipe in MONO or recipe == "standard")
+    if paper:
+        settings = print_light(recipe,light,src)
     dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1) if spatial else 0.0
     rng = np.random.default_rng([seed, 0])
     result = np.empty_like(src)
@@ -408,7 +411,7 @@ def grade(
             weight *= unit((l-.15)/.18) * unit((.90-l)/.18) * (1-skin)
             base_gain, leaf, sky_gain, red_gain = RICH.get(
                 recipe, (.07 if r["sat"] < .85 else .12, .06, .04, .04))
-            gain = base_gain + leaf*olive + sky_gain*cool + red_gain*accent
+            gain = 2.2*(base_gain + leaf*olive + sky_gain*cool + red_gain*accent)
             # Expand along the existing tint, fading before the gamut knee.
             room = np.minimum(tone/np.maximum(.001,-chroma.min(2)),
                               (1-tone)/np.maximum(.001,chroma.max(2)))
@@ -421,6 +424,10 @@ def grade(
             chroma *= (1-.65*excess)[...,None]
         if not legacy and not original_gamut and recipe != "standard":
             tone, chroma = respond(recipe,a,l,skin,tone,chroma,recipe in MONO)
+            if recipe not in MONO:
+                tone,chroma=signature(recipe,a,l,skin,tone,chroma)
+                if paper:
+                    tone,chroma=print_curve(settings,l,skin,tone,chroma)
         # Scale all channels together at gamut boundaries to preserve hue.
         scale = np.minimum(
             1,
@@ -479,11 +486,15 @@ def grade(
             np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
         )
         color = base + strength * (color - base)
-        if recipe.startswith(("fuji_", "gr_", "canon_", "sony_")) and not (legacy or original_gamut):
+        if not (legacy or original_gamut or recipe in MONO or recipe == "standard"):
             # One affine correction per pixel preserves hue. Reserve a
             # soft margin only where the source channel still has detail.
             def margin(src, dst):
                 room = unit(src * 32)
+                if recipe not in BRANDS:
+                    # Keep the denser film toe. Smooth only the last four codes.
+                    knee = unit(1 - dst * 64)
+                    return (room * knee * knee).max(axis=2)[...,None] / 128
                 knee = unit(1 - dst * 32)
                 return (room * knee * knee).max(axis=2)[...,None] / 96
             lift = margin(base, color)
@@ -566,6 +577,10 @@ def grade(
             if protect:
                 # Grain should not overwhelm the first few recorded shadow levels.
                 amp *= .12 + .88*unit((lum-.018)/.085)
+            if paper:
+                # Keep grain within recorded channel headroom.
+                headroom=np.minimum(arr.min(2),1-arr.max(2))
+                amp=np.minimum(amp,.32*np.maximum(0,headroom-.005))
             arr += (grain_field(w, start, start+len(arr), seed, cluster if finish else r["cluster"]) * amp)[..., None]
             if recipe not in MONO:
                 arr += (

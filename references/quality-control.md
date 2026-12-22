@@ -35,7 +35,7 @@
 
 ## 实片增强与必保主体
 
-原有 36 款及默认参数保持不变。用户要旗舰感或浓郁色彩时，用同一裁框对照原版与 `--rich --finish`。R+ 管中间色，F+ 管亮暗层次、纹理和颗粒。需要原有黑位或柔调时分别关闭这两个开关。两者都不能跟 `--legacy` 或 `--original-gamut` 混用。F+ 跳过 standard 和 hicontrast，其他黑白款仍保持单色。建议先看以下预览，再按相同选项出一版。
+日常出图和预览默认开启 R+。普通版加 `--no-rich`，F+ 仍需显式开启。用户要旗舰感或浓郁色彩时，用同一裁框对照原版与 `--rich --finish`。R+ 管中间色，F+ 管亮暗层次、纹理和颗粒。需要原有黑位或柔调时分别关闭这两个开关。两者都不能跟 `--legacy` 或 `--original-gamut` 混用。F+ 跳过 standard 和 hicontrast，其他黑白款仍保持单色。建议先看以下预览，再按相同选项出一版。
 
 ```bash
 "$PY" scripts/cinematic_frame.py input.jpg --mode preview --studio --width 960 --grid none --rich --finish -o proof.png

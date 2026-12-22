@@ -24,5 +24,6 @@
   "format": "xpan",
   "classic_recipe": "positive",
   "studio_recipe": "auto",
+  "rich": true,
   "subject_style": "natural"
 }

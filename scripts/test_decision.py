@@ -43,3 +43,10 @@ assert set(list(ranked)[:3])<=reviewed and 'flash' not in reviewed
 _,regions=resized_trial(wide,[(1,1,2,2)],{},256)
 assert regions==[(0,0,1,1)]
 print('native finalists and small faces PASS')
+
+# A neutral exposure shift must not earn the full colour reward.
+scene=Image.new('RGB',(60,50),(90,120,140))
+light=Image.new('RGB',scene.size,(110,140,160))
+look=Image.new('RGB',scene.size,(86,131,158))
+assert assess(scene,look)['visible']>assess(scene,light)['visible']+.25
+print('chromatic visibility PASS')

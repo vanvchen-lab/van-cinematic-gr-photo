@@ -63,7 +63,11 @@ def parser():
     p.add_argument("--subject-mask", type=Path, help="selective colour: corrected L PNG or auto for local people")
     p.add_argument("--depth-map", type=Path, help="auto with focus mask, or corrected L PNG, far 0, sharp 128, near 255")
     p.add_argument("--focus-mask", type=Path, help="aligned grayscale PNG, white keeps subject sharp")
-    p.add_argument("--rich", action="store_true", help="selective midtone colour (R+)")
+    colour = p.add_mutually_exclusive_group()
+    colour.add_argument("--rich", action="store_true", default=None,
+                        help="enhanced midtone colour (R+, default for current frame/preview)")
+    colour.add_argument("--no-rich", dest="rich", action="store_false", default=None,
+                        help="use ordinary colour without R+ for this image")
     p.add_argument("--original-gamut", action="store_true", help="restore pre-calibration gamut limit")
     p.add_argument("--legacy", action="store_true", help="original positive/negative/bleach grading")
     p.add_argument("--recipe", choices=[*PHOTO_RECIPES, "auto"], default=DEFAULTS["classic_recipe"])
@@ -226,6 +230,9 @@ def main():
         p.error("depth auto requires --focus-mask, explicit depth PNG must be used alone in frame/preview")
     if (args.finish or args.depth_map or args.focus_mask) and (args.legacy or args.original_gamut):
         p.error("finish and focus mask require current rendering")
+    if args.rich is None:
+        args.rich = (DEFAULTS["rich"] and args.mode in ("frame","preview")
+                     and not (args.classic or args.legacy or args.original_gamut))
     if args.rich and (args.legacy or args.original_gamut):
         p.error("--rich conflicts with --legacy and --original-gamut")
     if args.format.startswith("portrait") and args.presentation == "phone":
@@ -271,7 +278,7 @@ def main():
         p.error("--subject-original requires selective or auto")
     if args.mode not in ("frame", "preview"):
         ignored.update(
-            "width fit rich finish focus-mask strength grain vignette hdf drc clarity grid focal-x focal-y".split()
+            "width fit rich no-rich finish focus-mask strength grain vignette hdf drc clarity grid focal-x focal-y".split()
         )
     if args.mode != "outpaint-canvas":
         ignored.update(("left-frac", "top-frac"))

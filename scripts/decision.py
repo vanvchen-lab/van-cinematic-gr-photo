@@ -106,8 +106,18 @@ def assess(src, out, faces=()):
     def detail(z):
         return sum(np.abs(np.diff(z,axis=k)).mean() for k in (0,1) if z.shape[k]>1)
     loss += 5*max(0,.8-detail(v)/max(1.,detail(u))) if detail(u)>2 else 0
-    visible = min(1.,float(np.abs(b-a).mean())/9)
-    return dict(cast=cast,separation=float(separation),harmony=float(harmony),modelling=float(modelling),range_loss=float(range_loss),palette=float(palette),loss=float(loss),channels=float(channels.mean()),skin=float(skin),visible=visible)
+    # Exclude common-mode exposure and grain from the colour score.
+    # A low-chroma source should never be forced into artificial colour.
+    delta=b-a
+    motion=np.abs(delta-delta.mean(axis=2,keepdims=True)).mean(axis=2)
+    useful=(spread>14)&(u>22)&(u<236)
+    visible=min(1.,float(np.abs(delta).mean())/15)
+    character=0.
+    if useful.mean()>.08 and chroma.mean()>3:
+        character=float(np.minimum(24,motion[useful]).mean())
+        visible=.38*visible+.62*min(1.,character/8)
+
+    return dict(colour_change=character,cast=cast,separation=float(separation),harmony=float(harmony),modelling=float(modelling),range_loss=float(range_loss),palette=float(palette),loss=float(loss),channels=float(channels.mean()),skin=float(skin),visible=visible)
 
 
 def render_cost(metrics):
@@ -130,7 +140,7 @@ def shortlist(content, scores, render, options, faces=()):
         photo = render(probe,key,**options)
         d = assess(probe,photo,boxes)
         risk = render_cost(d)
-        adjusted[key] = float(np.clip(scores[key]-risk-6*(1-d['visible']),0,100))
+        adjusted[key] = float(np.clip(scores[key]-risk-10*(1-d['visible']),0,100))
         trials[key] = {k:round(float(v),4) for k,v in d.items()}
     # At native scale assess colour before optical blur. Trial-size renders above
     # include the actual blur; cropped tiles have no valid convolution context.
@@ -210,8 +220,8 @@ def tune(content,key,render,options,faces):
         opts["strength"] = level
         d = assess(probe,render(probe,key,**opts),boxes)
         risk = render_cost(d)
-        target = 1.-.18*dense-.08*noisy
-        costs[level] = round(risk+18*(level-target)**2+4*(1-d["visible"]),4)
+        target = 1.10-.23*dense-.12*noisy
+        costs[level] = round(risk+24*(level-target)**2+7*(1-d["visible"]),4)
     level = min(costs,key=costs.get)
     print(f"auto_strength={level} grain_scale={grain} quality={json.dumps(quality)} costs={json.dumps(costs)}",
           file=sys.stderr)
