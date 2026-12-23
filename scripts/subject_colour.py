@@ -238,6 +238,12 @@ def render(im, mask, *, original=False, style="natural"):
         gain = density*(.965 - .39*np.clip((span-.12)/.55,0,1))
         gain += warm_mid*(.055+.2*(1-density))
         gain *= .78+.22*np.clip(mid*9,0,1)
+        # Pink-red midtones can be muted twice by density and by the shadow
+        # taper. Recover some original colour inside the matte only. Vivid
+        # clothing and translucent edges retain the stronger compression.
+        rose=np.clip((r-np.maximum(g,b))/.15,0,1)*np.clip((.16-np.abs(g-b))/.10,0,1)
+        rose*=np.clip((.50-span)/.16,0,1)*np.clip(mid*6,0,1)*alpha**2
+        gain += .62*rose*np.maximum(0,.94-gain)
         tone += .012*warm_mid*alpha*(1-gray)
         # Reduce colour spill on uncertain edges, keep the background neutral.
         gain *= alpha*(.62+.38*alpha)

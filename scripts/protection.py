@@ -186,5 +186,17 @@ def protected_crop(args, p, im, ratio, subject_mask):
         args.expansion_source = digest(im)
         raise StartExpansion
     args.review = getattr(args,"review",False) or bool(composition.get("review"))
+    # Keep unpadded geometry through subsequent resizing. Crop safety margins
+    # describe composition and must never broaden the colour adjustment.
+    def relative(boxes):
+        return tuple(((x-l)/(r-l),(y-t)/(b-t),(u-l)/(r-l),(v-t)/(b-t))
+                     for x,y,u,v in boxes)
+    args.face_hints=relative(box for res in detected.values() for box in getattr(res,"raw_faces",()))
+    # YOLOX supplies many overlapping boxes. Only collapse near-duplicates
+    # for the colour mask, never for the conservative composition lock.
+    from colour_balance import with_hints
+    ordered=sorted(bodies,key=lambda a:(a[2]-a[0])*(a[3]-a[1]),reverse=True)
+    people=with_hints((),relative(ordered),(1,1))
+    args.skin_hints=people+relative(getattr(detected.get("hand"),"boxes",()))
     print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
     return rect

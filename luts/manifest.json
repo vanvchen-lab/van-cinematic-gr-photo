@@ -26,7 +26,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-negative.cube": {
@@ -53,7 +56,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-bleach.cube": {
@@ -80,7 +86,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-golden.cube": {
@@ -107,7 +116,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-bluehour.cube": {
@@ -134,7 +146,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-neon.cube": {
@@ -161,7 +176,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-portrait.cube": {
@@ -188,7 +206,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-alpine.cube": {
@@ -215,7 +236,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-window.cube": {
@@ -242,7 +266,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-mono.cube": {
@@ -269,7 +296,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-hardmono.cube": {
@@ -296,7 +326,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-cross.cube": {
@@ -323,7 +356,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-retro.cube": {
@@ -350,7 +386,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-flash.cube": {
@@ -377,7 +416,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-standard.cube": {
@@ -404,7 +446,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-vivid.cube": {
@@ -431,7 +476,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-softmono.cube": {
@@ -458,7 +506,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-hicontrast.cube": {
@@ -485,7 +536,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-hdrtone.cube": {
@@ -512,7 +566,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-cinema_yellow.cube": {
@@ -539,7 +596,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-cinema_green.cube": {
@@ -566,7 +626,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-gr_snap.cube": {
@@ -593,7 +656,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-gr_mist.cube": {
@@ -620,7 +686,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-gr_night.cube": {
@@ -647,7 +716,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-sony_fl.cube": {
@@ -674,7 +746,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-sony_in.cube": {
@@ -701,7 +776,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-sony_sh.cube": {
@@ -728,7 +806,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-sony_vv2.cube": {
@@ -755,7 +836,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-canon_portrait.cube": {
@@ -782,7 +866,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-canon_detail.cube": {
@@ -809,7 +896,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-canon_land.cube": {
@@ -836,7 +926,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-fuji_chrome.cube": {
@@ -863,7 +956,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-fuji_velvia.cube": {
@@ -890,7 +986,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-fuji_eterna.cube": {
@@ -917,7 +1016,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-fuji_reala.cube": {
@@ -944,7 +1046,10 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     },
     "van-print400.cube": {
@@ -971,50 +1076,53 @@
         "fine detail",
         "shadow chroma NR",
         "spatial finish",
-        "masked defocus"
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
       ]
     }
   },
   "spatial_only": {
     "selective": "Requires subject mask; no global LUT"
   },
-  "generation": ".generation-clijietb",
+  "generation": ".generation-pqkqhv4u",
   "files": {
-    "van-positive.cube": "b44082699cec9361849d659b007dd3b4a33ba5e0b37698122c16d152c8293c2d",
-    "van-negative.cube": "dc2f967e54c2200ef8e7060cf658602a12af8dbffe79231469851e4372be528e",
-    "van-bleach.cube": "626e553973c99d87c91c2ddcdfc5e9f21a876513a150755b9daa18303d3625d3",
-    "van-golden.cube": "c6f8899aa6b004129f44a7003595007775ac140b99ec0ebc52e47d51ff4f47ab",
-    "van-bluehour.cube": "71729a7b7aa8520f95479460f4ae6e174e0c6465307c6d0a6c6024fcd7750eca",
-    "van-neon.cube": "0603c10ccb4af4de4aa30de89c6fc05013d0774333bfb6c07f1571290e3cf548",
-    "van-portrait.cube": "8422b33f0a8fa5bd2537eaec37d26802e96cd95480c617614e7920a5650060fc",
-    "van-alpine.cube": "49a887d1b26b24538d334e4e8cde23209411897d438647132da81b6da3308cd4",
-    "van-window.cube": "d6c519b460991e0d09ba6a773cc65081f229b543b4f1a9efdbf4f2834cb503b1",
+    "van-positive.cube": "6385c5d833eb4dd1acf3f9c909cc9fb6b1d05b851429c19cf742e13877c191c3",
+    "van-negative.cube": "06d6ef43e27467ed792a06bdfac5bfdf7ed38d61ff987e895ef8684296d7ac04",
+    "van-bleach.cube": "c5d47b27df119a79eb2bf12b3c7de150353c21ca68bbc8fb68f5552de51a9a78",
+    "van-golden.cube": "028d3c1075fd7adafe87f570b04a8a25dbda8ad932b9cd235109c1ff9c576b84",
+    "van-bluehour.cube": "2f007253f09f6fe74b2e733bdfe82fe5b70cc2f26b6161ea0ea71c25e4d92b34",
+    "van-neon.cube": "d1ab71148d5c7522c150ca6528c75adf4e628aeb87ffcc9e892332f93e9ecd84",
+    "van-portrait.cube": "cd4c711abb7c41a62ac4c238660d9ea050710082bcaacf4be0718d8c22d7a9d3",
+    "van-alpine.cube": "5023fea55f30c2ccf1207962e0598a954e9a51bb2275f8f9a46bdcf894896860",
+    "van-window.cube": "c780261b3260ca3da899feeb0f323db87291c9fba3a6752f530a9502c3d7e508",
     "van-mono.cube": "350dfcf380f920686b6139692527b06a70c813eea47248139568aea0ac869ecf",
     "van-hardmono.cube": "3ab089a44b014e8b685981def11c87e26af725ef998cff696f5951a30bf6711d",
-    "van-cross.cube": "12ce7b09e4558cf38ca0b731473b0651d0a040b38fdbc532ddc7b0d8e73383e2",
-    "van-retro.cube": "f209875fe4f9c35271af74eac28fbd830781d947e9f3b45af35cb60d7b963d83",
-    "van-flash.cube": "d24b8e39869507410a23053377664a7024b5f487c5ab91927fe0f3266bee151a",
+    "van-cross.cube": "e9cebea8846c8976af9fe7b35e7da15de3df8e4143dc92ceda9974db1fd4eaed",
+    "van-retro.cube": "fa7047cb7c1e5b7eea06cd32faaee5fab45029511f21b2ab282d52c989635860",
+    "van-flash.cube": "757d540b0163769f1e4ce0b8afb5983b9aea90c656d4db8b3cdf5c82074631ae",
     "van-standard.cube": "f7d1ac1695cbe30525590691ed820fdd470b808994656849687d57378aef3ec6",
-    "van-vivid.cube": "393c7f95f35fc38cfdf96d5b57112ec2e03b9a55bce366eabd9b856de82bcfb8",
+    "van-vivid.cube": "225982374f465392e1de8e345934d612e186b9982d79a1a245b2121ec22007da",
     "van-softmono.cube": "d2150d4a119d138cc52bba731ba36f95842188bac6f762385aa8e3b2b3d5aa9c",
-    "van-hicontrast.cube": "e037f6a2efd49c462e07691cb0f49ff3e9e4c7fc38179183ef4d6d9a89818554",
-    "van-hdrtone.cube": "d2ef4e23a8e597013010126898465341d22fceb525aec1ba230bcda152cd95d1",
-    "van-cinema_yellow.cube": "49eb13355d765924cd7662a76642605d0c26c3e0612910ff055e90da61823741",
-    "van-cinema_green.cube": "2255da8cd6256417d3c605fdc99e9012cbaa03ccdcc388a854ddec2f21e0ff50",
-    "van-gr_snap.cube": "137f60fc091d37e79525426a1cfa9564c525fed80e19cf675c11d20948753f30",
-    "van-gr_mist.cube": "9c545731211a0966a3b19814fb272f5c190920ca5b34595418b79f0c4a899a6e",
-    "van-gr_night.cube": "6dc3c7f2d38eb6e25291dbc1ff817e716e00905353434608462045b9d2206cf2",
-    "van-sony_fl.cube": "7ceeb4eb0e60022dd383f03ff2f105e9986e906a408d311eed4ef18e0405eb0f",
-    "van-sony_in.cube": "dd41ab4f2d11cd1da9221ae3425b0c2cd6c734708b63fdee3834e0d10177b444",
-    "van-sony_sh.cube": "19dacded4c05d52409a93ddcd84a65e5aafd5f5abc691a3dff6bba6adae3c095",
-    "van-sony_vv2.cube": "03f0b4db0b25b805a728438eabaaf17e51b6f6c449b1d684b3b66fb5f67f7811",
-    "van-canon_portrait.cube": "9da8492b35e2e005f7f84732c3db2bc3db3bf0ee89b349d3a011fcc3183b9a42",
-    "van-canon_detail.cube": "a2a59df049f1d7ecaf1e5452e6cb1ed47c4a18dc0f2334f14d2194c1e06caccf",
-    "van-canon_land.cube": "b70b009c138fadbd0c7578cbec0dbf59d2a65384284795c0a3e92626c89892ac",
-    "van-fuji_chrome.cube": "d6c239f2001019e540d0f5304b1cb7eb861e06b2d544efb5fa061021d086533a",
-    "van-fuji_velvia.cube": "5512787670a0903afa45ccb14915ecd50edb1dfad61292b9538780aa592196c8",
-    "van-fuji_eterna.cube": "8f2754ea6812695d4c848c14a4c9db63e5559b3ddfa3f11468360ccfc791412c",
-    "van-fuji_reala.cube": "cac7cfd8e1007fcb771c00940679d72b09f7c251def7b85e634e08c3712ee902",
-    "van-print400.cube": "5f7783e555f6d8ddf55d7bd7e30f2c99bc2519649d1466dad35644bb8a0d86d6"
+    "van-hicontrast.cube": "cb1b3a8d782b48382d43dd17161d34c42ae0821bae327d92a8f99c8386086832",
+    "van-hdrtone.cube": "b96f05f20d5e0f4816ae45291bf8fdcbf8ab16c1efd7053308a495bb89373337",
+    "van-cinema_yellow.cube": "9f4a0c784f656ccc5c3a2720f11af8dcf468fcdbc84f8df7f750416bff321ad0",
+    "van-cinema_green.cube": "4c23e2c99bd8fc9f3d987506e0773dd085bbc6665f431150b54e3f5115c10f6d",
+    "van-gr_snap.cube": "ce516b58ba04a1ef978d72f121f4b3542fcd41f4ba53b575b7ba3f4a9b129aae",
+    "van-gr_mist.cube": "7b29e9c5328e161989553805bc0a4333b2b18173435f88bd1bc2350e506e8bc6",
+    "van-gr_night.cube": "eac6ef834619e27d84d0f42a7ffb2bb513609ad96d9a4f68693f14ae037d66e9",
+    "van-sony_fl.cube": "c03f9550b614d00d69af78916e59b825001f0209553525072fb76ebba50e55b1",
+    "van-sony_in.cube": "ee981b7eb466d82e7eebe74c8e13c714062255a87ea26d1a7c7d94cbeec48a5c",
+    "van-sony_sh.cube": "4877e722b10a35336c266f58448789b032a69e3a289c3baf962f13c9f6fd147c",
+    "van-sony_vv2.cube": "d94401544fa9b53c37c979187e786c6b0aec7b5a8dcb7bd8cbcc5d31f76ade18",
+    "van-canon_portrait.cube": "3320019bfc0a162142c27ad813a58e76ee2ca1e899db5310603e7851b754e36e",
+    "van-canon_detail.cube": "a8fe6a33ed764cc4067fb7b862e6f464ad718f434221cfd2a177f875abc7b604",
+    "van-canon_land.cube": "0467de04870b22ece77d1d67401404903a48c88a962550be5f31c26b1d398a89",
+    "van-fuji_chrome.cube": "9dd3ae2a2f7479db58df6a80777759711e8ba928bd8f2f40d0930108c5d7e599",
+    "van-fuji_velvia.cube": "3d91b9fe897830ab7d862f84cf819b4b71e196c3835aa9a920bef5a961c04ecd",
+    "van-fuji_eterna.cube": "1f731eb67041dd264f2f6d7f83a65858108fd91011a3d3a047f4141f83c61088",
+    "van-fuji_reala.cube": "1523b25078f971937a438119e3ed50d06e070a2de948753ef559cf762230f3c6",
+    "van-print400.cube": "a184a1cc230be0d54d78a192ba741d558e34cb40bef877e37cccfb9f26f0fc15"
   }
 }

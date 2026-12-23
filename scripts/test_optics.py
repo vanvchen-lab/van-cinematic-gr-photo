@@ -31,10 +31,13 @@ with TemporaryDirectory() as folder:
     im.save(src)
     Image.fromarray(m).save(mask)
     opts=['--depth-map',mask,'--fit','pad','--bar-scale',0,'--recipe','canon_portrait']
-    run(src,dest,*opts)
-    im2=Image.open(dest)
-    z=(im2.width-im.width)//2
-    np.testing.assert_array_equal(np.asarray(im2)[:,z:z+im.width],c.grade(im,'canon_portrait',depth_map=Image.fromarray(m)))
+    # The CLI defaults to rich. The embedded grade API defaults to ordinary colour.
+    for options,rich in (((),True),(("--rich",),True),(("--no-rich",),False)):
+        run(src,dest,*opts,*options,"--overwrite")
+        with Image.open(dest) as im2:
+            z=(im2.width-im.width)//2
+            expected=c.grade(im,'canon_portrait',depth_map=Image.fromarray(m),rich=rich)
+            np.testing.assert_array_equal(np.asarray(im2)[:,z:z+im.width],expected)
     run(src,mask,*opts,'--overwrite',fail=True)
     run(src,dest,*opts,'--focus-mask',mask,'--overwrite',fail=True)
 print('depth CLI PASS')

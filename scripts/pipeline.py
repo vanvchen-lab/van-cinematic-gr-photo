@@ -157,8 +157,11 @@ def render(args, p, dest):
             # A same-ratio crop returns the input object. Decode before close.
             depth.load()
             depth_map=depth
+    face_hints=skin_hints=()
     if args.smart_crop:
         rect = protected_crop(args, p, im, ratio, subject_mask)
+        face_hints=getattr(args,"face_hints",())
+        skin_hints=getattr(args,"skin_hints",())
         if getattr(args,"auto_frame",None):
             ratio = FORMATS[args.format]["ratio"]
     if subject_mask is not None:
@@ -204,7 +207,7 @@ def render(args, p, dest):
             fit=args.fit,
             width=args.width,
             grid=args.grid or "thirds",
-            preferences=args.preferences, rect=rect, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
+            preferences=args.preferences, rect=rect, face_hints=face_hints, skin_hints=skin_hints, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
         )
         args.review = bool(getattr(args,"review",False) or sheet.info.get("mask_review") or sheet.info.get("tone_review"))
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
@@ -245,14 +248,14 @@ def render(args, p, dest):
         if (start >= end or (start == 0 and (x or y))
                 or (end == (ph if vertical else pw) and (bottom or right))):
             p.error("invalid seam span")
+    selection = {}
     if args.recipe == "auto":
-        selection = {}
         context=im if args.fit=="crop" and im.size!=content.size else None
         if args.seam_meta:
             for _,context,_,_ in expansion.chain(im,m,FORMATS):
                 pass
         scores = recommend(content,context,
-                           selection,subject_mask,preferences=args.preferences,auto_strength=args.auto_strength,subject_style=args.subject_style,strength=args.strength,grain_scale=args.grain,
+                           selection,subject_mask,face_hints=face_hints, skin_hints=skin_hints,preferences=args.preferences,auto_strength=args.auto_strength,subject_style=args.subject_style,strength=args.strength,grain_scale=args.grain,
                            vignette=args.vignette,rich=args.rich,finish=args.finish,legacy=args.legacy,
                            original_gamut=args.original_gamut,hdf=args.hdf,drc=args.drc,
                            clarity=args.clarity,depth_map=depth_map, focus_mask=focus_mask)
@@ -277,17 +280,20 @@ def render(args, p, dest):
         print("selective: neutral background, grade effects bypassed. Use PNG for exact pixels.",file=sys.stderr)
     if args.seam_meta and (focus_mask is not None or depth_map is not None):
         require_seams(content, start, end-start, vertical)
+    report = {}
     graded = grade(
         content,
         args.recipe,
         args.strength,
         args.grain,
+        face_hints=face_hints, skin_hints=skin_hints, report=report,
         vignette=args.vignette,
         hdf=args.hdf,
         drc=args.drc,
         clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
     )
-    args.review = tone_review(content, graded, args.recipe) or getattr(args,"review",False)
+    args.review = tone_review(content, graded, args.recipe, report=report,
+                              bodies=selection.get("review_bodies",())) or getattr(args,"review",False)
     content = graded
     del graded
     pw, ph = content.size

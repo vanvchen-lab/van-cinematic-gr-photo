@@ -3,7 +3,8 @@ import numpy as np
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
-from colour_response import respond, signature, print_light, print_curve
+from colour_balance import face_boxes, face_field, limit_palette, protect_face, skin_field, with_hints
+from colour_response import rich_print, respond, signature, print_light, print_curve
 from recipes import BRANDS, COLOUR_FINISH, FINISH, LABELS, LEGACY, MONO, RECIPES, RICH
 from safeguards import BAND_ROWS
 
@@ -69,12 +70,18 @@ def grade(
     hdf=0.0,
     drc=0.0,
     clarity=0.0,
-    masks=None, legacy=False, original_gamut=False, *, rich=False, _lut=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
+    masks=None, legacy=False, original_gamut=False, *, report=None, faces=None, face_hints=(), skin_hints=(), rich=False, _lut=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
 ):
     if recipe == "selective":
         if not spatial or _lut:
             raise ValueError("selective requires a spatial mask, no static LUT")
-        return subject_colour.render(im,subject_mask,original=subject_original,style=subject_style)
+        rendered=subject_colour.render(im,subject_mask,original=subject_original,style=subject_style)
+        if report is not None:
+            if faces is None:
+                faces=with_hints(face_boxes(im),face_hints,im.size)
+            report.update(faces=tuple(map(tuple,faces)), skin_hints=skin_hints,
+                          rich=False, matte=subject_mask)
+        return rendered
     if rich and (legacy or original_gamut):
         raise ValueError("rich requires current gamut and recipes")
     if depth_map is not None and focus_mask is not None:
@@ -99,6 +106,15 @@ def grade(
             cache[key].setflags(write=False)
         return cache[key]
 
+    protect_regions = spatial and not (legacy or original_gamut or recipe == "standard")
+    if protect_regions and faces is None:
+        faces = shared("grading_faces", lambda: face_boxes(im))
+        if face_hints:
+            faces=with_hints(faces,face_hints,im.size)
+    if protect_regions and recipe not in MONO and report is not None:
+        # Geometry is for the in-memory review only. Never attach boxes to output files.
+        report.update(faces=tuple(map(tuple,faces)), skin_hints=skin_hints, rich=rich,
+                      matte=subject_mask)
     if spatial:
         light = shared("light", lambda: im.convert("L"))
 
@@ -428,6 +444,8 @@ def grade(
                 tone,chroma=signature(recipe,a,l,skin,tone,chroma)
                 if paper:
                     tone,chroma=print_curve(settings,l,skin,tone,chroma)
+                if rich:
+                    tone,chroma=rich_print(recipe,a,l,skin,tone,chroma)
         # Scale all channels together at gamut boundaries to preserve hue.
         scale = np.minimum(
             1,
@@ -445,6 +463,8 @@ def grade(
             mapped = knee + (1-knee)*excess/(1-knee+excess)
             scale = np.minimum(scale, mapped / np.maximum(usage, 1e-6))
         color = tone[..., None] + chroma * scale[..., None]
+        if rich and recipe not in MONO and recipe != "standard":
+            color = limit_palette(recipe,a,l,color)
         if spatial and recipe not in MONO and recipe not in LABELS:
             color += tint(halo[rows] / np.float32(75), (0.095, 0.069, 0.044)) * (
                 1 - color
@@ -465,15 +485,16 @@ def grade(
                 * edge
                 * (1 - 0.75 * protection)
             )[..., None]
-        if protect:
-            # A second floor after optical falloff only affects very deep shadows.
+        if protect or (paper and rich):
+            # Apply the spatial toe guard to R+ even without Finish. Optical
+            # falloff can push recorded dark detail below the final black point.
             # Fade by source intensity, with no pedestal on true black.
             guide_y = light[rows].astype(np.float32)/255
             target = guide_y * (1.12-.28*unit(guide_y/.08))
             current = color @ np.array([.299,.587,.114],dtype=np.float32)
             correction = np.maximum(0,target-current)*unit((.14-guide_y)/.08)
             color += correction[...,None]
-            if recipe=="portrait":
+            if protect and recipe=="portrait":
                 # Keep pale daylight and white textiles close to the input
                 # chromaticity without flattening the exposure curve.
                 weights=np.array([.213,.715,.072],np.float32)
@@ -486,6 +507,13 @@ def grade(
             np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
         )
         color = base + strength * (color - base)
+        if protect_regions and (len(faces) or skin_hints):
+            field = face_field((w,h), faces, start, len(a))
+            if skin_hints:
+                body=skin_field((w,h),skin_hints,start,a,skin)
+                if body is not None:
+                    field=body if field is None else np.maximum(field,body)
+            color = protect_face(recipe, base, color, field)
         if not (legacy or original_gamut or recipe in MONO or recipe == "standard"):
             # One affine correction per pixel preserves hue. Reserve a
             # soft margin only where the source channel still has detail.
@@ -577,6 +605,12 @@ def grade(
             if protect:
                 # Grain should not overwhelm the first few recorded shadow levels.
                 amp *= .12 + .88*unit((lum-.018)/.085)
+            if recipe in MONO and not (legacy or original_gamut):
+                # Preserve the steep B&W curve, but do not let added grain
+                # alone erase the first or last few printable tonal steps.
+                headroom = np.minimum(lum,1-lum)
+                k = unit((headroom-.017)/.080)
+                amp *= k*k*(3-2*k)
             if paper:
                 # Keep grain within recorded channel headroom.
                 headroom=np.minimum(arr.min(2),1-arr.max(2))

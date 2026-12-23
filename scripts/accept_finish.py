@@ -58,7 +58,10 @@ def replay(root, out):
                 expected = labels.get(p.name,EXTRA.get(p.name))
                 if expected and scene not in expected:
                     misses.append((mode,p.name,scene,expected))
-                photo = c.grade(src,key,finish=True,rich=True,subject_mask=selection.get("mask"))
+                # The fallback render must not re-enable the face model after the
+                # simulated detector outage used during candidate selection.
+                photo = c.grade(src,key,finish=True,rich=True,subject_mask=selection.get("mask"),
+                                faces=() if mode=="pixels" else None)
                 writer.writerow([p.stem,mode,scene,key,det,*[v for pair in zip(stats(src),stats(photo)) for v in pair]])
                 stream.flush()
                 photo.save(out/f"{p.stem}-{mode}.png")

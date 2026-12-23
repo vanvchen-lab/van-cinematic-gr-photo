@@ -50,3 +50,13 @@ light=Image.new('RGB',scene.size,(110,140,160))
 look=Image.new('RGB',scene.size,(86,131,158))
 assert assess(scene,look)['visible']>assess(scene,light)['visible']+.25
 print('chromatic visibility PASS')
+
+# A silhouette should not suppress colour across a sunset.
+from decision import tune
+dusk = Image.new('RGB',(160,120),(225,122,62))
+from PIL import ImageDraw
+ImageDraw.Draw(dusk).polygon([(0,32),(159,64),(159,119),(0,119)], fill=0)
+def unchanged(src, key, **kwargs):
+    return src
+assert tune(dusk,'golden',unchanged,{'rich':True},[])['strength']==1.10
+assert tune(dusk,'golden',unchanged,{},[])['strength']==.85

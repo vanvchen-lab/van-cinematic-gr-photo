@@ -275,16 +275,17 @@ def suite(d):
         assert n > 0
         print("04", name, n, "changed px")
     sample.save(d / "s.png")
-    run(d / "s.png", d / "pad.png", "--fit", "pad")
-    photo = Image.open(d / "pad.png")
-    top = (photo.height - 110) // 2
-    ref = photo.crop((0, top, photo.width, top + 110)).resize((440, 165), Image.LANCZOS)
-    a = tile(fit="pad")
-    print(
-        ref.size, a.shape, a[5, 220], a[:, 0].max(), photo.size, np.array_equal(ref, a)
-    )
-    assert np.array_equal(ref, a) and a[5, 220].min() > 200 and not a[:, 0].any()
-    print("04 pad marker preserved, exact frame thumbnail PASS")
+    # Compare the CLI default and the ordinary-colour override with
+    # their corresponding preview modes, keeping the geometry fixed.
+    for flags,rich in (((),True),(("--no-rich",),False)):
+        run(d / "s.png", d / "pad.png", "--fit", "pad", "--overwrite", *flags)
+        with Image.open(d / "pad.png") as photo:
+            top = (photo.height - 110) // 2
+            ref = photo.crop((0, top, photo.width, top + 110)).resize((440, 165), Image.LANCZOS)
+            a = tile(fit="pad",rich=rich)
+            print(ref.size, a.shape, a[5, 220], a[:, 0].max(), photo.size, np.array_equal(ref, a))
+            assert np.array_equal(ref, a) and a[5, 220].min() > 200 and not a[:, 0].any()
+            print("04 pad marker preserved, exact frame thumbnail PASS",rich)
     ramp = np.tile(np.arange(256), (32, 1))
     for level in (0, 255, 128):
         for drc in (0, 0.6, 1):
@@ -458,11 +459,14 @@ def suite(d):
                         return c.grade(pic, recipe, st, hdf=v, drc=v, clarity=v)
 
                     a = render()
-                    assert (
-                        a.size == pic.size
-                        and a.tobytes() == render().tobytes()
-                        and a.getbbox()
-                    )
+                    reference = a.tobytes()
+                    b = render()
+                    case = (pic.size, recipe, st, v)
+                    assert a.size == b.size == pic.size and a.getbbox(), case
+                    if reference != b.tobytes():
+                        diff = np.abs(np.asarray(a, dtype=int) - np.asarray(b))
+                        raise AssertionError((case, int(diff.max()), int(np.count_nonzero(diff)),
+                                              np.argwhere(diff)[:3].tolist()))
                     count += 1
     print("15 deterministic matrix PASS", count)
     exif = Image.Exif()

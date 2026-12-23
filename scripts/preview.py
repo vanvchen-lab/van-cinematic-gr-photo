@@ -5,7 +5,8 @@ import os
 import subject_colour
 import sys
 from PIL import Image
-from decision import shortlist, tune
+from colour_balance import night_view, reflect_boxes
+from decision import environmental_scores, shortlist, tune
 from framing import compose, composition_grid, pad, safe_rect
 from grading import grade
 from matching import rank, PROFILES
@@ -95,38 +96,18 @@ def recommend(content, context, selection, subject_mask=None, auto_strength=Fals
     if context is not None:
         context = night_view(context)[0]
     if flipped:
+        for name in ("face_hints","skin_hints"):
+            if options.get(name):
+                options[name]=reflect_boxes(options[name],1.)
         for name in ("depth_map","focus_mask"):
             if options.get(name) is not None:
                 options[name]=options[name].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     result = _recommend(view,context,selection,None,auto_strength,**options)
+    if flipped and selection.get("review_bodies"):
+        selection["review_bodies"]=reflect_boxes(selection["review_bodies"],content.width)
     if flipped and "mask" in selection:
         selection["mask"]=selection["mask"].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     return result
-
-
-def night_view(content):
-    """Give scoring an invariant light direction. Never flip the final frame."""
-    from PIL import ImageStat
-    light=content.convert("L")
-    if ImageStat.Stat(light).mean[0] >= .39*255:
-        return content,False
-    w,h=light.size
-    # Pair opposite columns exactly, including odd widths. Break ties
-    # by chromatic content when both halves have identical luminance.
-    if w<2:
-        return content,False
-    left=ImageStat.Stat(light.crop((0,0,w//2,h))).sum[0]
-    right=ImageStat.Stat(light.crop((w-w//2,0,w,h))).sum[0]
-    if left==right:
-        for y in range(h):
-            a=content.crop((0,y,w//2,y+1)).tobytes()
-            b=content.crop((w-w//2,y,w,y+1)).transpose(Image.Transpose.FLIP_LEFT_RIGHT).tobytes()
-            if a!=b:
-                left,right=a,b
-                break
-    if left<right:
-        return content.transpose(Image.Transpose.FLIP_LEFT_RIGHT),True
-    return content,False
 
 
 def _recommend(content,context,selection,subject_mask,auto_strength,**options):
@@ -134,7 +115,10 @@ def _recommend(content,context,selection,subject_mask,auto_strength,**options):
     # An automatic spatial effect must not silently cancel requested optics.
     optics_requested = any(options.get(k) is not None for k in ("depth_map","focus_mask"))
     scores = rank(content,subject_mask=subject_mask,selection=None if optics_requested else selection,
-                  evidence=local,quiet=True)
+                  evidence=local,quiet=True,face_hints=options.pop("face_hints",()))
+    scene_faces=local.get("scene_faces",local["faces"])
+    if local.get("bodies"):
+        selection["review_bodies"]=local["bodies"]
     if "mask" in selection and subject_mask is None:
         reason = subject_colour.review_auto(content,selection["mask"],local["faces"],
                                              options.get("subject_style","natural"))
@@ -149,7 +133,7 @@ def _recommend(content,context,selection,subject_mask,auto_strength,**options):
         original = {}
         prior = rank(context,evidence=original,quiet=True)
         # Source anchors the story. A visible face in a close crop takes priority.
-        if not local["faces"] or scene != "portrait":
+        if not scene_faces or scene != "portrait":
             family=original["scene"]
             lead=max(v for k,v in prior.items() if PROFILES[k][0]==family)
             rival=max(v for k,v in prior.items() if PROFILES[k][0]!=family)
@@ -157,39 +141,49 @@ def _recommend(content,context,selection,subject_mask,auto_strength,**options):
             combined = {k:weight*prior[k]+(1-weight)*v for k,v in scores.items()}
             scores = dict(sorted(combined.items(),key=lambda pair:-pair[1]))
             scene = original["scene"]
+    region_matte=selection.get("mask") if automatic_mask else None
+    scores=environmental_scores(content,scores,scene_faces,local["scene"],
+                                  bodies=local.get("bodies",()),matte=region_matte)
     from preferences import apply, feedback, bonuses
     preferences = options.pop("preferences",None)
     rows=feedback(preferences) if preferences and subject_mask is None else []
     if rows:
         scores = apply(scores,scene,rows)
-    scores = shortlist(content,scores,grade,options,local["faces"])
+    scores = shortlist(content,scores,grade,options,local["faces"],
+                       bodies=local.get("bodies",()),matte=region_matte,scene=local["scene"])
     if automatic_mask:
-        from decision import assess
-        sample=content.copy()
-        sample.thumbnail((320,320))
+        from decision import resized_trial, selective_scores
+        sample,boxes=resized_trial(content,local["faces"],{},320)
         matte=selection["mask"].resize(sample.size,Image.Resampling.BOX)
         style=options.get("subject_style","natural")
         if style=="auto":
             style=subject_colour.choose_style(sample, matte)
         view=subject_colour.render(sample,matte,style=style)
-        d=assess(sample,view)
+        d=selective_scores(sample,view,matte,boxes)
+        fields=("skin","face_dim","face_shift","clip_risk","sky_area","sky_gain",
+                "foliage_area","foliage_gain","colour_lost")
+        print("selective_regions="+json.dumps({k:round(float(d[k]),4) for k in fields}),
+              file=sys.stderr)
         a=np.asarray(matte)
         lum=np.asarray(view.convert("L"),float)
         gap=abs(lum[a>200].mean()-lum[a<40].mean()) if (a>200).any() and (a<40).any() else 255
         bg=np.asarray(sample)[a<40]
         richness=float(np.ptp(bg,axis=1).mean()) if len(bg) else 255
-        score=max(0.,99.-2*d["loss"]-d["range_loss"]-.25*max(0,gap-70)-.65*max(0,richness-10))
+        score=max(0.,99.-2*d["loss"]-d["range_loss"]-d["clip_risk"]-.25*max(0,gap-70)
+                  -.65*max(0,richness-10)-d["colour_lost"]-min(8.,d["skin"]))
         score=max(0.,min(100.,score+bonuses(scene,rows).get("selective",0.)))
         scores["selective"]=score
         scores=dict(sorted(scores.items(),key=lambda item:-item[1]))
         print(f"selective_fit={score:.2f} background_chroma={richness:.2f}",file=sys.stderr)
     key = next(iter(scores))
     if auto_strength and key!="selective":
-        selection.update(tune(content,key,grade,options,local["faces"]))
+        selection.update(tune(content,key,grade,options,local["faces"],bodies=local.get("bodies",()),matte=region_matte))
     picks=finalists(scores,locked=subject_mask is not None)
     gap=round(float(scores[picks[0]]-scores[picks[1]]),3) if len(picks)>1 else None
     print("decision_json="+json.dumps(dict(scene=scene,crop_scene=local["scene"],light=local["light"],
-          detector=local["detector"],top3=picks,recipe=key,score_gap=gap,
+          detector=local["detector"],face_count=len(local["faces"]),scene_face_count=len(scene_faces),
+          top3=picks,recipe=key,score_gap=gap,
+          rich=bool(options.get("rich")),finish=bool(options.get("finish")),
           strength=selection.get("strength",options.get("strength",1.)),
           grain=selection.get("grain_scale",options.get("grain_scale",1.)))),file=sys.stderr)
     print(f"scene={scene} crop_scene={local['scene']} light={local['light']} detector={local['detector']} "
@@ -211,7 +205,7 @@ def preview_sheet(
     fit="crop",
     width=0,
     grid="thirds", auto_strength=False,
-    preferences=None, rect=None, legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
+    preferences=None, rect=None, face_hints=(), skin_hints=(), legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
 ):
     from PIL import ImageDraw
 
@@ -221,7 +215,7 @@ def preview_sheet(
     thumb_h = round(thumb_w * box[1] / box[0])
     selection = {}
     scores = recommend(small,im if fit=="crop" and im.size!=small.size else None,
-                       selection,subject_mask,preferences=preferences,auto_strength=auto_strength,subject_style=subject_style,strength=strength,grain_scale=grain,vignette=vignette,
+                       selection,subject_mask,face_hints=face_hints, skin_hints=skin_hints,preferences=preferences,auto_strength=auto_strength,subject_style=subject_style,strength=strength,grain_scale=grain,vignette=vignette,
                        rich=rich,finish=finish,legacy=legacy,original_gamut=original_gamut,
                        hdf=hdf,drc=drc,clarity=clarity,depth_map=depth_map, focus_mask=focus_mask)
     subject_mask = selection.get("mask",subject_mask)
@@ -235,10 +229,11 @@ def preview_sheet(
     d = ImageDraw.Draw(sheet)
     masks = {}
     for i, name in enumerate(names):
+        report={} if name==next(iter(scores)) else None
         g = grade(
             small,
-            name,
-            finish=finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, subject_style=subject_style, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
+            name, report=report,
+            face_hints=face_hints, skin_hints=skin_hints, finish=finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, subject_style=subject_style, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -246,8 +241,9 @@ def preview_sheet(
             drc=drc,
             clarity=clarity,
         )
-        if name == next(iter(scores)):
-            sheet.info['tone_review']=tone_review(small, g, name)
+        if report is not None:
+            sheet.info['tone_review']=tone_review(small, g, name, report=report,
+                                                  bodies=selection.get("review_bodies",()))
         y8 = np.asarray(g.convert("L"))
         tone_score = (
             100

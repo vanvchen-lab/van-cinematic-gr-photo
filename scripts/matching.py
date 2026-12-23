@@ -195,21 +195,34 @@ def _visible_area(people, indices, stride, size):
     return float(extent.prod(axis=1).max() / (size[0]*size[1]))
 
 
-def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False):
-    import vision
+def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False, face_hints=()):
+    from colour_balance import find_faces, with_hints
     thumb = im.copy() if max(im.size) <= 640 else im.resize(
         tuple(max(1, round(v*640/max(im.size))) for v in im.size), Image.Resampling.LANCZOS)
     try:
-        faces = list(vision.infer(thumb, "yunet"))
-        face = any((r-l)*(b-t) > .002*thumb.width*thumb.height for l,t,r,b in faces)
+        faces = find_faces(thumb)
         detector = "yunet"
     except Exception:
-        faces, face, detector = [], False, "pixels"
+        faces, detector = [], "pixels"
+    bodies=[]
     try:
-        person = person_area(thumb)
-        detector = "yolox+yunet" if face or detector == "yunet" else "yolox"
+        person = person_area(thumb,boxes=bodies if evidence is not None or face_hints else None)
+        detector = "yolox+yunet" if detector == "yunet" else "yolox"
     except (ImportError, OSError, RuntimeError):
         person = 0.
+        bodies.clear()
+    # Keep all composition proposals for colour and crop safety. An object
+    # can resemble a face to a single detector. Require support at the
+    # same location before an additional proposal changes scene priority.
+    scene_faces=list(faces)
+    if face_hints:
+        faces=with_hints(faces,face_hints,thumb.size)
+        for box in faces[len(scene_faces):]:
+            l,t,r,b=box
+            cx,cy=(l+r)*.5,(t+b)*.5
+            if any(x<=cx<u and y<=cy<v for x,y,u,v in bodies):
+                scene_faces.append(box)
+    face = any((r-l)*(b-t) > .002*thumb.width*thumb.height for l,t,r,b in scene_faces)
     rgb = np.asarray(thumb.resize((120,90)), dtype=float)/255
     r,g,b = rgb.transpose(2,0,1)
     y = .213*r+.715*g+.072*b
@@ -389,9 +402,12 @@ def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False):
         # A colour mask is explicit creative intent, independent of depth masks.
         ordered = {"selective":100., **ordered}
     if evidence is not None:
+        def project(boxes):
+            return [tuple(c*im.size[i%2]/thumb.size[i%2] for i,c in enumerate(box))
+                    for box in boxes]
         evidence.update(scene=scene,light=light,detector=detector,
-            faces=[tuple(c*im.size[i%2]/thumb.size[i%2] for i,c in enumerate(box))
-                   for box in faces])
+                        faces=project(faces),bodies=project(bodies),
+                        scene_faces=project(scene_faces))
     if quiet:
         return ordered
     print(f"scene={scene} light={light} detector={detector} face={int(face)} person={person:.3f} "

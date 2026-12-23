@@ -1,5 +1,6 @@
 """Per-pixel print density and colour separation shared by stills and both LUTs."""
 import numpy as np
+from colour_balance import smooth, base_density
 
 # Midtone lift, contrast pivot, skin return, blue density, green hue, red density.
 # Positive leaf shifts retain yellow, negative values lean towards jade.
@@ -28,16 +29,14 @@ PROFILES = {
 BASE = (.009,.012,.18,.007,0.,.007)
 
 
-def smooth(x):
-    x = np.clip(x,0,1)
-    return x*x*(3-2*x)
-
-
 def respond(name, rgb, luma, skin, tone, chroma, mono):
     if mono:
         if name == 'hicontrast':
-            # Preserve the steep centre while giving deep shadows printable steps.
-            tone = .80*np.maximum(tone,.30*luma) + .20*luma
+            # Keep a steep centre with distinct printable tones at both ends.
+            # The upper slope retains cloud detail before adding spatial grain.
+            toe = luma*(.30+.70*np.maximum(0.,1.-luma/.18)**2)
+            printable = np.clip(tone,toe,1.-.40*(1.-luma))
+            tone = .80*printable + .20*luma
         else:
             slope = {'hardmono':.075,'mono':.044,'softmono':.023}[name]
             tone += slope*4*tone*(1-tone)*(tone-.41)
@@ -213,7 +212,7 @@ def signature(key, rgb, luma, skin, tone, chroma):
         red=smooth((r-np.maximum(g,b))/.24)
         chroma+=(field*red)[...,None]*tint((17,-5,1))
     tone+=amount*mid*(lift+contrast*(tone-.50))*(1-.55*skin)
-    return np.clip(tone,0,1),chroma
+    return np.clip(tone,0,1),base_density(key,span,chroma)
 
 
 def print_light(key, light, pixels):
@@ -252,4 +251,63 @@ def print_curve(settings,luma,skin,tone,chroma):
     span=np.ptp(chroma,axis=2)
     amount=mute*(1-.52*skin)*(.76+.24*smooth((span-.06)/.20))
     chroma*=1-amount[...,None]
+    return tone,chroma
+
+
+# R+ controls in sRGB. Contrast pivot, midtone offset, cyan in blues,
+# yellow in foliage, warmth in highlights, cool shadows, pigment gain.
+RICH_PRINT = {
+    'gr_snap':        (.21,-.018, .055, .062, .075, .064,1.05),
+    'gr_mist':        (-.14,.036, .068, .021, .057, .039, .55),
+    'gr_night':       (.12, .014, .013, .023, .083, .078,1.02),
+    'canon_portrait': (-.07,.035, .042, .060, .058, .028, .86),
+    'canon_detail':   (.12, .006, .018, .034, .035, .012, .84),
+    'canon_land':     (.15, .004,-.016,-.012, .048, .033,1.14),
+    'fuji_chrome':    (.18,-.020, .096, .086, .044, .053, .52),
+    'fuji_velvia':    (.20,-.006,-.028,-.011, .034, .025,1.17),
+    'fuji_eterna':    (-.19,.005, .074, .032, .067, .060, .43),
+    'fuji_reala':     (.15, .012, .035, .025, .031, .021, .81),
+    'sony_fl':        (.19,-.012, .078,-.041, .040, .039, .78),
+    'sony_in':        (-.13,.027, .024, .019, .028, .033, .49),
+    'sony_sh':        (-.12,.063, .079,-.023,-.015, .025, .57),
+    'sony_vv2':       (.09, .032,-.005,-.022, .010, .013,1.08),
+}
+
+
+def rich_print(key, rgb, luma, skin, tone, chroma):
+    """Final R+ separation, shared by the camera pipeline and the 3D LUT."""
+    name = LINKS.get(key, key)
+    slope, lift, sea, grass, sun, shade, gain = RICH_PRINT.get(
+        name, (.06,.0,.025,.025,.035,.025,.86))
+    amount = 1. if key in RICH_PRINT else .72
+    r,g,b = rgb.transpose(2,0,1)
+    span = np.ptp(rgb,axis=2)
+    light = smooth((luma-.15)/.15)*smooth((.94-luma)/.20)
+    pigment = smooth((span-.026)/.09)*smooth((.97-span)/.24)
+    # Broad warm hues include clouds and orange neon. Return strong pigments
+    # gradually, keeping the usual skin locus and shadow skin protected.
+    protect = skin * (1-smooth((span-.35)/.22))
+    # Extend protection to pink cheeks under cool ambient illumination.
+    pink = smooth((r-g)/.085)*smooth((r-b)/.09)*smooth((.25-span)/.12)
+    field = light*pigment*(1-np.maximum(protect,pink))
+    split = smooth((luma-.22)/.47)
+    warmth = amount*(sun*split-shade*(1-split))
+    tone += amount*field*4*tone*(1-tone)*(lift+slope*(tone-.46))
+    blue = smooth((b-np.maximum(r,g))/.19)
+    amber = smooth((r-b)/.29)*smooth((r-g)/.18)
+    leaf = smooth((g-b)/.13)*smooth((g-r+.055)/.13)
+    # A blue with no remaining red-channel headroom can only get brighter
+    # or change hue. Open the toe slightly before the common gamut compressor.
+    tone = tone + field*(.060*blue+.026*leaf)*smooth((.60-tone)/.4)
+    # Turn blues towards cobalt, orange towards vermilion and foliage towards jade.
+    dr = .022*blue-.039*leaf+.044*amber
+    dg = -.035*blue+.023*leaf-.038*amber
+    db = .065*blue-.016*leaf-.020*amber
+    dr += warmth + amount*grass*leaf
+    dg += amount*sea*blue
+    db -= warmth + .50*amount*grass*leaf
+    shift = np.stack((dr,dg,db),axis=2)
+    shift -= (.213*dr+.715*dg+.072*db)[...,None]
+    reserve = smooth((.75-np.ptp(chroma,axis=2))/.57)
+    chroma += field[...,None]*(shift+chroma*(gain*(.12+.40*reserve))[...,None])
     return tone,chroma

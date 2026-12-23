@@ -147,6 +147,7 @@ def main():
         ("harmony",base,"test_harmony",[]),
         ("selective", base, "test_selective", []),
         ("finish", base, "test_finish", []),
+        ("colour-balance", base, "test_colour_balance", []),
         ("palette", base, "test_palette", []),
         ("print", base, "test_print", []),
         ("rules", base, "test_rules", []),
@@ -172,7 +173,7 @@ def main():
     if options.level=="quick":
         if options.batch or options.fixtures or options.strict_batch:
             parser.error("quick does not accept batch or fixtures")
-        suites=[row for row in suites if row[0] in ("generalization","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
+        suites=[row for row in suites if row[0] in ("generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
     if options.level=="release":
         photos=[options.batch/("in-"+k+".jpg") for k in ("ab1","an1","am1","ai1")]
         suites.extend((name+"-real",venv,"accept_"+name,[options.batch]) for name in

@@ -95,6 +95,7 @@ class Detection:
     boxes: list
     reason: str = ""
     cues: tuple = ()
+    raw_faces: tuple = ()
 
 
 class FaceBox(tuple):
@@ -172,7 +173,7 @@ def detect(im):
             results["face"].status == "ok" or os.getenv("VAN_YUNET") != "1"
         ):
             continue
-        boxes,cues = [],[]
+        boxes,cues,raw = [],[],[]
         try:
             for result in infer(im, kind):
                 l,t,r,b = result
@@ -181,6 +182,8 @@ def detect(im):
                     cues.append(cue)
                 if not (max(0, l) < min(w, r) and max(0, t) < min(h, b)):
                     raise ValueError("invalid detector bounds")
+                if kind in ("face","yunet"):
+                    raw.append((l,t,r,b))
                 dx, dy = (r - l) * 0.15, (b - t) * 0.15
                 box = (
                     max(0, math.floor(l - dx)),
@@ -190,7 +193,7 @@ def detect(im):
                 )
                 boxes.append(box)
                 print(f"{kind}={box}", file=sys.stderr)
-            results[kind] = Detection("ok", boxes,cues=tuple(cues))
+            results[kind] = Detection("ok", boxes,cues=tuple(cues),raw_faces=tuple(raw))
             print(f"detector {kind} ok count={len(boxes)}", file=sys.stderr)
         except Exception as exc:
             status = (
