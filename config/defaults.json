@@ -25,5 +25,6 @@
   "classic_recipe": "positive",
   "studio_recipe": "auto",
   "rich": true,
+  "rich_palette": "rich-v3",
   "subject_style": "natural"
 }

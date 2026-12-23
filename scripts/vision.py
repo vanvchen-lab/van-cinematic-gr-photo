@@ -20,6 +20,18 @@ def models():
     return Path(os.getenv("VAN_MODEL_DIR", Path(sys.prefix) / "models"))
 
 
+def model_bytes(path):
+    """Read native model data before handing it to a C++ runtime.
+
+    MediaPipe's Windows file loader can reject an otherwise valid model when
+    any parent directory contains non-ASCII characters.  Passing the verified
+    bytes keeps the skill usable from ordinary Windows folders such as
+    ``Desktop\\照片skill`` while preserving the existing model directory
+    contract and hash checks.
+    """
+    return path.read_bytes()
+
+
 def native():
     folder = Path(
         os.getenv("VAN_NATIVE_DIR", Path(sys.prefix) / "usr/lib/x86_64-linux-gnu")
@@ -119,11 +131,22 @@ def infer(im, kind):
     w, h = im.size
     if kind == "yunet":
         import cv2
+        import tempfile
 
         thumb = im.copy()
         thumb.thumbnail((1600, 1600))
-        detector = cv2.FaceDetectorYN.create(str(path), "", thumb.size, 0.8)
-        faces = detector.detect(cv2.cvtColor(np.asarray(thumb), cv2.COLOR_RGB2BGR))[1]
+        # FaceDetectorYN exposes a path-only constructor.  Give it an ASCII
+        # temporary path because OpenCV's Windows ONNX importer can reject a
+        # valid Unicode path.  The verified model bytes remain the source of
+        # truth and the temporary file is removed immediately after loading.
+        with tempfile.NamedTemporaryFile(suffix=".onnx", delete=False) as stream:
+            stream.write(model_bytes(path))
+            temporary = stream.name
+        try:
+            detector = cv2.FaceDetectorYN.create(temporary, "", thumb.size, 0.8)
+            faces = detector.detect(cv2.cvtColor(np.asarray(thumb), cv2.COLOR_RGB2BGR))[1]
+        finally:
+            Path(temporary).unlink(missing_ok=True)
         if faces is not None:
             for x, y, a, b in faces[:, :4].tolist():
                 yield (
@@ -141,7 +164,7 @@ def infer(im, kind):
     from mediapipe.tasks.python import BaseOptions, vision
 
     image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.asarray(im).copy())
-    base = BaseOptions(model_asset_path=str(path))
+    base = BaseOptions(model_asset_buffer=model_bytes(path))
     if kind == "face":
         opts = vision.FaceDetectorOptions(base_options=base)
         with vision.FaceDetector.create_from_options(opts) as detector:

@@ -73,7 +73,9 @@ def relative_depth(photo, model=None):
     pixels=np.asarray(photo.resize((w,h),Image.Resampling.BICUBIC))
     guide=np.pad(pixels,((y,256-h-y),(x,256-w-x),(0,0)),mode="edge")
     try:
-        net = cv2.dnn.readNetFromONNX(str(model))
+        # Load bytes so automatic depth also works when the skill lives below
+        # a non-ASCII Windows directory.
+        net = cv2.dnn.readNetFromONNX(model.read_bytes())
         net.setInput(cv2.dnn.blobFromImage(guide,1/255))
         depth = net.forward().reshape(256,256)
         if hasattr(cv2,'ximgproc'):

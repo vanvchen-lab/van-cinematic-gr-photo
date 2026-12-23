@@ -48,7 +48,7 @@ def person_mask(im, *, probe=False):
     thumb = im.copy()
     thumb.thumbnail((1024,1024))
     data = np.ascontiguousarray(thumb)
-    options = api.ImageSegmenterOptions(base_options=mp.tasks.BaseOptions(model_asset_path=str(path)),
+    options = api.ImageSegmenterOptions(base_options=mp.tasks.BaseOptions(model_asset_buffer=path.read_bytes()),
                                          output_confidence_masks=True)
     with api.ImageSegmenter.create_from_options(options) as engine:
         if list(engine.labels)[:5] != ["background","hair","body-skin","face-skin","clothes"]:

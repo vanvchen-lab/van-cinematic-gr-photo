@@ -105,8 +105,18 @@ def person_area(im, *, boxes=None, props=None, objects=None):
     from pathlib import Path
     import cv2
     model = Path(__file__).resolve().parents[1]/"models/object_detection_yolox_2022nov.onnx"
+    if not model.is_file():
+        raise RuntimeError("YOLOX model missing")
     try:
-        net = _person_net(model, cv2.dnn.readNetFromONNX)
+        # OpenCV's Windows ONNX reader has the same non-ASCII path limitation
+        # as MediaPipe.  Cache by the file identity, while loading bytes into
+        # the native reader so the skill works from Unicode directories.
+        stat = model.stat()
+        key = (os.getpid(), model, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if getattr(_net_state, "key", None) != key:
+            _net_state.net = cv2.dnn.readNetFromONNX(model.read_bytes())
+            _net_state.key = key
+        net = _net_state.net
     except cv2.error as exc:
         raise RuntimeError("YOLOX unavailable") from exc
     scale = 640/max(im.size)

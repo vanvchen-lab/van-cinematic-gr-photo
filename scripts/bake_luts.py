@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image
 
 from cinematic_frame import RECIPES, grade
+from photo_config import RICH_PALETTE
 from safeguards import staged
 
 N = 33
@@ -46,7 +47,7 @@ def bake(original_gamut=False, *, rich=False):
             )
         profiles = {
             f"van-{name}.cube": dict(
-                recipe=name, **({"palette": "rich-v3"} if rich else {}), gamut="original" if original_gamut else "soft-v1", strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
+                recipe=name, **({"palette": RICH_PALETTE} if rich else {}), gamut="original" if original_gamut else "soft-v1", strength=1.0, input="sRGB full 0-1", output="sRGB full 0-1",
                 node_bits=8 if original_gamut else 32, sampling="uint8" if original_gamut else "float32", decimals=6, excluded=["adaptive exposure", "sky mask", "halo",
                                        "halation", "bloom tail", "grain", "vignette",
                                        "HDF", "DRC", "clarity", "HDR local contrast", "fine detail", "shadow chroma NR", "spatial finish", "masked defocus",

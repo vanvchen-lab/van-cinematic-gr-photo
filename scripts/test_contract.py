@@ -20,6 +20,7 @@ for path in [root / "SKILL.md", *(root / "references").glob("*.md")]:
         if "://" not in link:
             assert (path.parent / link).is_file(), (path, link)
 assert len(frame.RECIPES) == 36 and frame.PHOTO_RECIPES == (*frame.RECIPES, "selective")
+assert config.DEFAULTS["rich"] is True and config.RICH_PALETTE == "rich-v3"
 assert set(frame.preview_font()[1]) == set(frame.PHOTO_RECIPES)
 assert set(frame.FORMATS) == {"xpan", "univisium", "portrait195", "portrait20"}
 assert len(frame.BRANDS) == 14 and frame.BRANDS.keys() <= frame.RECIPES.keys()

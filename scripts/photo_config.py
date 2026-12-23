@@ -11,6 +11,9 @@ def load(name):
 
 DEFAULTS = load("defaults")
 FORMATS = DEFAULTS["formats"]
+RICH_PALETTE = DEFAULTS.get("rich_palette", "rich-v3")
+if RICH_PALETTE != "rich-v3":
+    raise ValueError("rich_palette must be rich-v3")
 MODELS = load("models")
 QUALITY = load("quality")
 PROTECTION = load("protection")
