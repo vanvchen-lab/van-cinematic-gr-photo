@@ -14,6 +14,7 @@ import subject_colour
 import sys
 from environment import check
 from framing import MAX_BAR_SCALE
+from PIL import Image, ImageOps
 from pathlib import Path
 from photo_config import DEFAULTS, FORMATS
 from pipeline import publish
@@ -26,6 +27,16 @@ class CommandParser(argparse.ArgumentParser):
         from workflow import event
         event("failed", error=str(message))
         super().error(message)
+
+
+def _source_orientation(path):
+    """Return the displayed orientation after applying the source EXIF tag."""
+    try:
+        with Image.open(path) as image:
+            image = ImageOps.exif_transpose(image)
+            return "portrait" if image.height > image.width else "landscape"
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def parser():
@@ -88,6 +99,20 @@ def parser():
         choices=["landscape", "phone"],
         default="landscape",
         help="phone = rotate 90 CW into portrait canvas like the references",
+    )
+    delivery = p.add_mutually_exclusive_group()
+    delivery.add_argument(
+        "--deliver-rotate",
+        dest="deliver_rotate",
+        action="store_true",
+        default=True,
+        help="rotate xpan and univisium delivery 90 degrees clockwise for phone viewing (default)",
+    )
+    delivery.add_argument(
+        "--no-deliver-rotate",
+        dest="deliver_rotate",
+        action="store_false",
+        help="keep xpan and univisium delivery in landscape orientation",
     )
     p.add_argument(
         "--smart-crop",
@@ -178,6 +203,15 @@ def main():
     manual = args.fit == "pad" or args.focal_x is not None or args.focal_y is not None
     if initial and not args.classic and not manual:
         args.studio = True
+    # Studio follows the photograph's displayed orientation when the caller
+    # has not fixed a frame. This keeps a vertical original in a portrait
+    # composition instead of forcing a narrow crop into an xpan banner.
+    if (args.studio and args.auto_frame is None and
+            not explicit.intersection({"--format", "--bar-scale", "--screen-size"})):
+        orientation = _source_orientation(args.input)
+        if orientation is not None:
+            args.auto_frame = orientation
+            print(f"auto_frame_source={orientation}", file=sys.stderr)
     if args.auto_frame:
         if not args.studio or explicit.intersection({"--format","--bar-scale","--screen-size"}):
             p.error("--auto-frame requires studio without fixed format, bars or screen size")

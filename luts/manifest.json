@@ -1081,14 +1081,44 @@
         "body and hand masks",
         "auto selection and strength"
       ]
+    },
+    "van-film_grit.cube": {
+      "recipe": "film_grit",
+      "gamut": "soft-v1",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 32,
+      "sampling": "float32",
+      "decimals": 6,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
+      ]
     }
   },
   "spatial_only": {
     "selective": "Requires subject mask; no global LUT"
   },
-  "generation": ".generation-ezbzrwse",
+  "generation": ".generation-4tha0n89",
   "files": {
-    "van-positive.cube": "9efd22b695eb01ba2a19a0c83220b1e0ee507101f2875bda1efe31abc11b7fd9",
+    "van-positive.cube": "d2533f4141a174f1f8b87b866fe2512a5cd745dc530a6b6469aa6b316ffc61a8",
     "van-negative.cube": "b7e976fe985264bab7577839fe1b80ff7b7498b9162df7b92eceaf4b29af0d48",
     "van-bleach.cube": "09747e0a215a999e98052a7fb1e5d64ae599cd9e12092df85f1f205096778239",
     "van-golden.cube": "196cac8601125ef9bc15a19302108d97f355b4ad00a046240f0048f6bc2edcf9",
@@ -1123,6 +1153,7 @@
     "van-fuji_velvia.cube": "c9318e5e90258de8b28dc25d5cff6ddc30405906b68efcea17e695de7520216f",
     "van-fuji_eterna.cube": "0da2137b7830c79b942350d34abc202a7e356fbc599b864dfcafe3462b4a3545",
     "van-fuji_reala.cube": "7bbacfbf04345d73bf81761698a79aa2e37f559be4712fc1edf609cdc88a4dac",
-    "van-print400.cube": "3fc75331291af69ff4631870c9331579a377181cfad4c212c69874f5af568531"
+    "van-print400.cube": "3fc75331291af69ff4631870c9331579a377181cfad4c212c69874f5af568531",
+    "van-film_grit.cube": "be8b947f059729ba6f71bc125e25c44678a59442ff9ffa3aa90675d9874642cb"
   }
 }

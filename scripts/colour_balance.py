@@ -46,6 +46,9 @@ BALANCE = {
     "fuji_eterna":       (32, 30, 25, 27,  9, 12),
     "fuji_reala":        (46, 36, 48, 45,  9, 12),
     "print400":          (44, 37, 40, 44, 10, 13),
+    # Film Grit keeps a visible split and coarse grain while keeping the
+    # face budget close to the safer print recipes.
+    "film_grit":         (46, 38, 41, 46, 10, 13),
 }
 
 # Keep high contrast monochrome punch away from the face without introducing
@@ -307,6 +310,30 @@ def skin_field(size, hints, y0, base, skin):
     rose=smooth((red-np.maximum(green,blue))/.095)*smooth((.14-np.abs(green-blue))/.13)
     warmth=np.maximum(skin,rose)*smooth((.68-np.ptp(base,axis=2))/.24)
     return field*(.72*warmth)
+
+
+def subject_field(size, hints, y0, rows):
+    """Soft full-person field used to keep environmental colour off clothing."""
+    width, height = size
+    field = None
+    for l, t, r, b in hints:
+        l, t, r, b = l*width, t*height, r*width, b*height
+        if b <= y0 or t >= y0+rows or r <= 0 or l >= width or r <= l or b <= t:
+            continue
+        if field is None:
+            field = np.zeros((rows, width), np.float32)
+        x1, x2 = max(0, int(l)), min(width, int(r)+1)
+        y1, y2 = max(y0, int(t)), min(y0+rows, int(b)+1)
+        xx = np.arange(x1, x2, dtype=np.float32)+.5
+        yy = np.arange(y1, y2, dtype=np.float32)+.5
+        # A body detector box is deliberately softened at the boundary. The
+        # interior stays protected while hair, hands and clothing edges retain
+        # enough room for the requested film look.
+        wx = smooth(np.minimum(xx-l, r-xx)/max(1., .14*(r-l)))
+        wy = smooth(np.minimum(yy-t, b-yy)/max(1., .10*(b-t)))
+        patch = field[y1-y0:y2-y0, x1:x2]
+        np.maximum(patch, wy[:,None]*wx, out=patch)
+    return field
 
 
 def protect_face(key, base, colour, mask):

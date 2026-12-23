@@ -19,7 +19,7 @@ with TemporaryDirectory() as tmp:
     correction.paste(0,(90,0,110,25))
     correction.paste(255,(205,10,222,25))
     correction.save(tri)
-    args=['--recipe','selective','--bar-scale',0,'--subject-mask',raw,'--subject-trimap',tri,'--subject-original']
+    args=['--recipe','selective','--bar-scale',0,'--no-deliver-rotate','--subject-mask',raw,'--subject-trimap',tri,'--subject-original']
     run(src,out,*args)
     arr=np.asarray(Image.open(out))
     assert np.ptp(arr[18,98])==0 and tuple(arr[18,208])==im.getpixel((0,0))

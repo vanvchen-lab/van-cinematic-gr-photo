@@ -29,7 +29,7 @@ class Ricoh(unittest.TestCase):
     def test_recipes(self):
         rng = np.random.default_rng(13)
         im = Image.fromarray(rng.integers(256, size=(70, 90, 3), dtype="uint8"))
-        self.assertEqual(len(c.RECIPES), 36)
+        self.assertEqual(len(c.RECIPES), 37)
         self.assertEqual(c.grade(im, "standard").tobytes(), im.tobytes())
         for name in c.MONO:
             a = np.asarray(c.grade(im, name, .73, hdf=.4, clarity=.3))
@@ -70,7 +70,7 @@ class Ricoh(unittest.TestCase):
 
     def test_sheet(self):
         log = run(self.src,self.out,*self.fmt,"--mode","preview")
-        self.assertIn("recipes=36",log)
+        self.assertIn("recipes=37",log)
         with Image.open(self.out) as sheet:
             self.assertEqual(sheet.width,2640)
             self.assertEqual(sheet.getpixel((22,26+round((sheet.height//6-26)*.1))),

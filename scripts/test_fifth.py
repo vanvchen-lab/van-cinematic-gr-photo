@@ -33,8 +33,8 @@ class Fifth(unittest.TestCase):
             np.testing.assert_array_equal(merged.crop((x, 0, x+self.im.width, self.im.height)), self.im)
 
     def test_rect_roundtrip(self):
-        run(self.src, self.out, "--fit", "pad", "--format", "univisium")
-        log = run(self.out, self.gen, "--photo-rect", 32, 6, 191, 106)
+        run(self.src, self.out, "--fit", "pad", "--format", "univisium", "--no-deliver-rotate")
+        log = run(self.out, self.gen, "--photo-rect", 32, 6, 191, 106, "--no-deliver-rotate")
         self.assertIn("source=(159, 100)", log)
         run(self.out, self.canvas, "--photo-rect", 32, 6, 999, 106, fail=True)
         self.assertFalse(self.canvas.exists())
@@ -61,7 +61,7 @@ class Fifth(unittest.TestCase):
             c.strip_bars(a, rect=(-1,0,8,9))
 
     def test_pad(self):
-        log = run(self.src, self.out, "--format", "univisium", "--fit", "pad")
+        log = run(self.src, self.out, "--format", "univisium", "--fit", "pad", "--no-deliver-rotate")
         im = Image.open(self.out)
         self.assertEqual(im.getpixel((15,50)), (14,)*3)
         self.assertIn("photo_ratio=1.590", log)

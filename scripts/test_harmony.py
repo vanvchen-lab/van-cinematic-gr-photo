@@ -34,10 +34,10 @@ with patch('vision.infer',return_value=[(125,6,205,63)]),patch('matching.person_
         src,m,a,b=[Path(tmp)/(name+'.png') for name in ('photo','mask','out','sheet')]
         im.save(src)
         mask.save(m)
-        opts=['--subject-mask',m,'--subject-style','cinema']
+        opts=['--subject-mask',m,'--subject-style','cinema','--no-deliver-rotate']
         run(src,a,*opts,'--recipe','auto','--bar-scale',0)
         run(src,b,*opts,'--mode','preview','--grid','none')
         assert Image.open(a).tobytes()==colors[3]
-        assert Image.open(b).crop((0,3464,440,3629)).tobytes()==colors[3]
+        assert Image.open(b).crop((440,3464,880,3629)).tobytes()==colors[3]
         run(src,a,*opts,'--recipe','auto','--subject-original','--overwrite',fail=True)
 print('harmony PASS')

@@ -14,16 +14,16 @@ import vision
 
 root = Path(__file__).resolve().parents[1]
 rules = (root / "references/user-rules.md").read_text(encoding="utf-8")
-assert hashlib.sha256(rules.encode()).hexdigest() == "56678c6847893d435be93611aaee8ff8a793c2ce3c153699ec27c5798467208c"
+assert hashlib.sha256(rules.encode()).hexdigest() == "7ec613e03957a0e3c8caa88234bd918b61f18b53dfa2cdaed47fb3f5f9b02603"
 for path in [root / "SKILL.md", *(root / "references").glob("*.md")]:
     for link in re.findall(r'\]\(([^ )]+\.md)\)', path.read_text(encoding="utf-8")):
         if "://" not in link:
             assert (path.parent / link).is_file(), (path, link)
-assert len(frame.RECIPES) == 36 and frame.PHOTO_RECIPES == (*frame.RECIPES, "selective")
+assert len(frame.RECIPES) == 37 and frame.PHOTO_RECIPES == (*frame.RECIPES, "selective")
 assert config.DEFAULTS["rich"] is True and config.RICH_PALETTE == "rich-v3"
 assert set(frame.preview_font()[1]) == set(frame.PHOTO_RECIPES)
 assert set(frame.FORMATS) == {"xpan", "univisium", "portrait195", "portrait20"}
-assert len(frame.BRANDS) == 14 and frame.BRANDS.keys() <= frame.RECIPES.keys()
+assert len(frame.BRANDS) == 15 and frame.BRANDS.keys() <= frame.RECIPES.keys()
 assert set(vision.FILES.values()) <= {row[0] for row in config.MODELS["download"]}
 assert frame.recipe_table() in (root / "references/scene-grading.md").read_text(encoding="utf-8")
 

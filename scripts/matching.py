@@ -43,6 +43,7 @@ PROFILES = {
     "fuji_eterna": ("dusk", "warm", .36,.18,.15),
     "fuji_reala": ("street", "hard", .57,.26,.10),
     "print400": ("street", "warm", .55,.22,.12),
+    "film_grit": ("street", "side", .40,.22,.11),
 }
 
 

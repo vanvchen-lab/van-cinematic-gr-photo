@@ -25,25 +25,25 @@ def main():
         src,m,a,b,s = [Path(tmp)/(k+".png") for k in ("input","subject","auto","manual","sheet")]
         im.save(src)
         mask.save(m)
-        opts = ["--subject-original","--subject-mask",m,"--bar-scale",0]
+        opts = ["--subject-original","--subject-mask",m,"--bar-scale",0,"--no-deliver-rotate"]
         assert "recipe=selective" in run(src,a,*opts,"--recipe","auto")
         run(src,b,*opts,"--recipe","selective")
         np.testing.assert_array_equal(Image.open(a),ref)
         np.testing.assert_array_equal(Image.open(b),ref)
         log=run(src,s,"--mode","preview","--subject-original","--subject-mask",m,"--grid","none")
-        assert "recommended=selective " in log and "recipes=37" in log
-        np.testing.assert_array_equal(Image.open(s).crop((0,3464,440,3629)),ref)
+        assert "recommended=selective " in log and "recipes=38" in log
+        np.testing.assert_array_equal(Image.open(s).crop((440,3464,880,3629)),ref)
         with patch("subject_colour.person_mask",return_value=mask):
             log=run(src,s,"--mode","preview","--recipe","selective","--grid","none","--overwrite")
-            assert "recipes=37" in log and "recommended=selective " in log
-            np.testing.assert_array_equal(Image.open(s).crop((0,3464,440,3629)),blended)
+            assert "recipes=38" in log and "recommended=selective " in log
+            np.testing.assert_array_equal(Image.open(s).crop((440,3464,880,3629)),blended)
         assert "overwrite input" in run(src,m,*opts,"--overwrite","--recipe","auto",fail=True)
         for bad in (Image.new("L",(40,30)),Image.new("RGB",im.size),Image.new("L",im.size,255)):
             bad.save(m)
             assert "mask" in run(src,b,*opts,"--recipe","selective","--overwrite",fail=True)
         with patch("subject_colour.person_mask",side_effect=OSError):
             assert "mask" in run(src,b,"--recipe","selective","--overwrite",fail=True)
-    assert len(c.PHOTO_RECIPES)==37 and set(c.COLOUR_FINISH)==set(c.BRANDS)
+    assert len(c.PHOTO_RECIPES)==38 and set(c.COLOUR_FINISH)==set(c.BRANDS)
     try:
         c.grade(im,"selective",spatial=False,subject_mask=mask)
     except ValueError as exc:

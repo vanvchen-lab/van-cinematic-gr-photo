@@ -10,7 +10,7 @@ import numpy as np
 assert list(c.RECIPES)[:21] == "positive negative bleach golden bluehour neon portrait alpine window mono hardmono cross retro flash standard vivid softmono hicontrast hdrtone cinema_yellow cinema_green".split()
 assert set(PROFILES) == set(c.RECIPES)
 assert set(c.PHOTO_RECIPES) == set(c.preview_font()[1]) == set(PROFILES) | {"selective"}
-assert len(PROFILES) == 36
+assert len(PROFILES) == 37
 
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
@@ -20,8 +20,9 @@ from test_audit import run
 root = Path(__file__).resolve().parent
 original = (root/"original21.sha256").read_text(encoding="utf-8").splitlines()
 assert len(original) == 21
-baseline = (root/"original35.sha256").read_text(encoding="utf-8").splitlines()
-assert len(baseline) == 35 and set(original) <= set(baseline)
+baseline = (root/"original37-legacy-20261223.sha256").read_text(encoding="utf-8").splitlines()
+assert len(baseline) == 37
+assert {line.split(maxsplit=1)[1] for line in original} <= {line.split(maxsplit=1)[1] for line in baseline}
 import bake_luts
 with TemporaryDirectory() as tmp, patch.object(bake_luts, "OUT", Path(tmp)):
     bake_luts.bake(original_gamut=True)

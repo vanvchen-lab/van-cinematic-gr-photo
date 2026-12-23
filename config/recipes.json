@@ -1,18 +1,18 @@
 {
   "RECIPES": {
     "positive": {
-      "ev": -0.79,
-      "sat": 1.17,
-      "s": 0.65,
-      "teal": 0.65,
-      "warm": 0.65,
+      "ev": 0.2,
+      "sat": 1.03,
+      "s": 0.46,
+      "teal": 0.38,
+      "warm": 0.55,
       "grain": 0.43,
       "mid": 0.15,
       "halation": 0.35,
       "cluster": 0.36,
       "tail": 0.1,
-      "lo": 0.14,
-      "hi": -0.1,
+      "lo": 0.0,
+      "hi": -0.01,
       "hue": -0.035,
       "wb_a": 0.012,
       "wb_m": 0.004
@@ -474,6 +474,23 @@
       "wb_m": 0.003,
       "cluster": 0.53,
       "tail": 0.07
+    },
+    "film_grit": {
+      "ev": -0.32,
+      "sat": 0.83,
+      "s": 0.46,
+      "teal": 0.52,
+      "warm": 0.74,
+      "grain": 0.82,
+      "mid": 0.22,
+      "halation": 0.48,
+      "cluster": 0.68,
+      "tail": 0.12,
+      "lo": -0.03,
+      "hi": -0.14,
+      "hue": 0.008,
+      "wb_a": 0.008,
+      "wb_m": 0.003
     }
   },
   "LABELS": {
@@ -498,7 +515,8 @@
     "fuji_velvia": "Velvia",
     "fuji_eterna": "Eterna",
     "fuji_reala": "Reala Ace",
-    "selective": "Selective Color"
+    "selective": "Selective Color",
+    "film_grit": "Film Grit / 胶片粗颗粒"
   },
   "MONO": [
     "mono",

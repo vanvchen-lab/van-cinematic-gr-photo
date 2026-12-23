@@ -1117,14 +1117,45 @@
         "body and hand masks",
         "auto selection and strength"
       ]
+    },
+    "van-film_grit.cube": {
+      "recipe": "film_grit",
+      "palette": "rich-v3",
+      "gamut": "soft-v1",
+      "strength": 1.0,
+      "input": "sRGB full 0-1",
+      "output": "sRGB full 0-1",
+      "node_bits": 32,
+      "sampling": "float32",
+      "decimals": 6,
+      "excluded": [
+        "adaptive exposure",
+        "sky mask",
+        "halo",
+        "halation",
+        "bloom tail",
+        "grain",
+        "vignette",
+        "HDF",
+        "DRC",
+        "clarity",
+        "HDR local contrast",
+        "fine detail",
+        "shadow chroma NR",
+        "spatial finish",
+        "masked defocus",
+        "spatial face protection",
+        "body and hand masks",
+        "auto selection and strength"
+      ]
     }
   },
   "spatial_only": {
     "selective": "Requires subject mask; no global LUT"
   },
-  "generation": ".generation-a8t785s_",
+  "generation": ".generation-45uvrux3",
   "files": {
-    "van-positive.cube": "4d0fa057e183190eae02cdf82512caa23836d58fc73442d0caa4445d728ae578",
+    "van-positive.cube": "e28d7ea6420aafb2b399cf16262e9620e95b2823c40a53803f034a0c8e4dd422",
     "van-negative.cube": "5e60557b1d06a22991a6d178b9472c4d5062f1ec870b698e035357bedaee0026",
     "van-bleach.cube": "10f9547d6ad98e9a48a323a69bb76954cb2a82d95581703fef0a04e5c76b6e7b",
     "van-golden.cube": "7a25830c0c5abee4cb5aebdb0b635f800ef3f671c5b18b05d029b1e0dc7cb5b9",
@@ -1159,6 +1190,7 @@
     "van-fuji_velvia.cube": "7670e415c05bf6e8e60e50a7bcaafffdb449857d01ef264cfc94db3da25b5af5",
     "van-fuji_eterna.cube": "0335c5ceb55da961ae4322970312897ef33b9fd45aa1695ec3fa651b75aacb47",
     "van-fuji_reala.cube": "e9d19ef5b85cec979fa7411dd89ef0b4236b5157ddbcd028376cbf047a75f545",
-    "van-print400.cube": "a00d8a7a3e3d4223e57a23b2b0f5d0e566f1c6963d7fb89d8bfccc6037ff3510"
+    "van-print400.cube": "a00d8a7a3e3d4223e57a23b2b0f5d0e566f1c6963d7fb89d8bfccc6037ff3510",
+    "van-film_grit.cube": "2551a1e450fd2640a4b286369e9960793cff433c3fa0eb11cc57ce27fd842e81"
   }
 }

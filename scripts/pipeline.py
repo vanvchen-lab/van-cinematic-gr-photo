@@ -323,12 +323,16 @@ def render(args, p, dest):
     l = (out_im.width - pw) // 2
     t = (out_im.height - ph) // 2
     r, b = out_im.width - pw - l, out_im.height - ph - t
-    if args.presentation == "phone":
+    deliver_rotate = args.presentation == "phone" or (
+        getattr(args, "deliver_rotate", True)
+        and args.format in ("xpan", "univisium")
+    )
+    if deliver_rotate:
         l, t, r, b = b, l, t, r
         out_im = out_im.rotate(-90, expand=True)  # landscape top -> portrait right
     out_im.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
     return (
         f"saved={args.output} size={out_im.size} photo_ratio={pw/ph:.6f} canvas_ratio={box[0]/box[1]:.6f} "
         f"margins_ltrb={(l,t,r,b)} photo_rect={(l,t,out_im.width-r,out_im.height-b)} "
-        f"format={args.format} recipe={args.recipe}"
+        f"format={args.format} recipe={args.recipe} deliver_rotate={'yes' if deliver_rotate else 'no'}"
     )

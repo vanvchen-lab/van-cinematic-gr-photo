@@ -137,7 +137,9 @@ def round_two(d):
         log = run(src, out, "--overwrite", "--mode", mode, "--width", 800, fail=True)
         assert "upscale" in log
     log = run(src, out, "--overwrite", "--fit", "pad", "--width", 800, "--bar-scale", 0)
-    assert Image.open(out).getbbox() == (200, 50, 600, 250)
+    # Delivery rotation is enabled by default for xpan. The content box is
+    # therefore measured in the rotated 301x800 output canvas.
+    assert Image.open(out).getbbox() == (51, 200, 251, 600)
     print("R6 crop refused", log)
     for size, axis, box in [
         ((400, 300), "y", (0, 29, 400, 229)),
@@ -153,8 +155,8 @@ def round_two(d):
     doc = (
         Path(c.__file__).resolve().parents[1] / "references/scene-grading.md"
     ).read_text(encoding="utf-8")
-    assert c.recipe_table() in doc and len(c.RECIPES) == 36
-    print("R8 generated table matches 36 recipes")
+    assert c.recipe_table() in doc and len(c.RECIPES) == 37
+    print("R8 generated table matches 37 recipes")
     with patch.dict(c.os.environ, VAN_CJK_FONT="/missing.ttf"):
         log = run(src, out, "--overwrite", "--mode", "preview")
         assert "WARNING font" in log and all(name + "=" in log for name in c.RECIPES)
@@ -174,6 +176,7 @@ def round_two(d):
             "--overwrite",
             "--strength",
             0.9,
+            "--no-deliver-rotate",
         ]
         run(src, out, *opts, "--mode", "preview")
         sheet = Image.open(out)
@@ -184,7 +187,7 @@ def round_two(d):
             ref = Image.open(one).resize((440, row - 26), Image.LANCZOS)
             x, y = i % 2 * 440, i // 2 * row
             assert np.array_equal(ref, sheet.crop((x, y + 26, x + 440, y + row))), name
-        print("R10", fit, width, "36/36 pixel exact")
+    print("R10", fit, width, "37/37 pixel exact")
 
 
 def suite(d):
@@ -278,7 +281,9 @@ def suite(d):
     # Compare the CLI default and the ordinary-colour override with
     # their corresponding preview modes, keeping the geometry fixed.
     for flags,rich in (((),True),(("--no-rich",),False)):
-        run(d / "s.png", d / "pad.png", "--fit", "pad", "--overwrite", *flags)
+        # Keep the audit geometry in the native landscape frame. Delivery
+        # rotation is covered separately by R6 and test_direction.
+        run(d / "s.png", d / "pad.png", "--fit", "pad", "--overwrite", "--no-deliver-rotate", *flags)
         with Image.open(d / "pad.png") as photo:
             top = (photo.height - 110) // 2
             ref = photo.crop((0, top, photo.width, top + 110)).resize((440, 165), Image.LANCZOS)
@@ -367,7 +372,10 @@ def suite(d):
     print("10 36 isolated pixels vs scene PASS")
     wide = d / "wide.png"
     Image.new("RGB", (2660, 1000), "white").save(wide)
-    for mode, size in [("landscape", (2660, 1124)), ("phone", (1498, 2660))]:
+    # xpan delivery is rotated clockwise by default. The explicit phone
+    # presentation keeps its phone canvas dimensions while adding the same
+    # delivery orientation.
+    for mode, size in [("landscape", (1124, 2660)), ("phone", (1498, 2660))]:
         if skip and mode == "phone":
             continue
         params = [] if mode == "landscape" else ["--presentation", mode]

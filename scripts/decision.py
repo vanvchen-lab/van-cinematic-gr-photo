@@ -187,6 +187,28 @@ def assess(src, out, faces=(), *, rich=False, bodies=(), zones=None, matte=None)
     if zones is None:
         zones=landscape_zones(a,faces,bodies,matte)
     regional=_zone_scores(a,b,spread,chroma,zones,rich)
+    # Keep broad vegetation from becoming an electric green field.  This is
+    # measured against the same source foliage zone used above, so a green
+    # jacket or a small sign cannot trigger the guard.  Alpine is exempted at
+    # the cost stage because it is the deliberate high-green exception.
+    green_guard = 0.0
+    if len(zones) > 1:
+        foliage = zones[1]
+        if foliage.sum() >= max(12, .003 * foliage.size):
+            r0, g0, b0 = a.transpose(2, 0, 1)
+            r1, g1, b1 = b.transpose(2, 0, 1)
+            src_excess = g0 - np.maximum(r0, b0)
+            out_excess = g1 - np.maximum(r1, b1)
+            source_green = foliage & (src_excess > 2.)
+            if source_green.sum() >= max(12, .002 * foliage.size):
+                added = np.maximum(0., out_excess[source_green] - src_excess[source_green]
+                                   - QUALITY["green_guard_start"])
+                green_guard = min(
+                    QUALITY["green_guard_max"],
+                    QUALITY["green_guard_weight"] * float(added.mean())
+                    + QUALITY["green_guard_percentile_weight"]
+                    * float(np.percentile(added, 90)),
+                )
     # Suppress a further push on already intense colour. Grey originals and
     # intentional monochrome need no saturation target.
     palette = 0.
@@ -310,7 +332,20 @@ def assess(src, out, faces=(), *, rich=False, bodies=(), zones=None, matte=None)
         character=float(np.minimum(24,motion[useful]).mean())
         visible=.38*visible+.62*min(1.,character/(12 if rich else 8))
 
-    return dict(colour_change=character,clip_risk=clip_risk,cast=cast,separation=float(separation),harmony=float(harmony),modelling=float(modelling),range_loss=float(range_loss),palette=float(palette),loss=float(loss),channels=float(channels.mean()),skin=float(skin),face_shift=face_shift,face_dim=face_shade,visible=visible,**regional)
+    # A highly saturated source needs restraint. Measure the fraction of
+    # already vivid midtone pixels and charge only when the render keeps
+    # pushing those pixels while the overall change is already conspicuous.
+    # This keeps alpine's green exception available without making vivid,
+    # Sony and Velvia looks the automatic answer for every colourful view.
+    source_vivid = float(((spread > 120) & (u > 24) & (u < 236)).mean())
+    vivid_push = max(0., character - QUALITY["source_vivid_visibility_floor"])
+    source_guard = min(
+        6.,
+        max(0., source_vivid - QUALITY["source_vivid_threshold"])
+        * QUALITY["source_vivid_weight"] * vivid_push / 12.,
+    )
+
+    return dict(colour_change=character,clip_risk=clip_risk,cast=cast,separation=float(separation),harmony=float(harmony),modelling=float(modelling),range_loss=float(range_loss),palette=float(palette),loss=float(loss),channels=float(channels.mean()),skin=float(skin),face_shift=face_shift,face_dim=face_shade,visible=visible,source_vivid=source_vivid,source_guard=source_guard,green_guard=float(green_guard),**regional)
 
 
 def selective_scores(src, rendered, matte, faces):
@@ -341,8 +376,17 @@ def render_cost(metrics):
     # Take the greater of global and regional colour costs. This prevents
     # double penalising the same sky while retaining a small foliage penalty.
     regional=metrics["sky"]+metrics["foliage"]
-    return 2*metrics["loss"]+max(metrics["palette"],regional)+sum(metrics[k] for k in (
+    # Face hue and face luminance are separate failure modes. They must be
+    # part of recipe selection, otherwise an attractive landscape score can
+    # beat a visibly safer portrait rendering in a people-plus-scenery frame.
+    face_guard = (
+        QUALITY["face_guard_shift"] * max(0., metrics.get("face_shift", 0.) - 3.)
+        + QUALITY["face_guard_dim"] * max(0., metrics.get("face_dim", 0.) - 1.)
+    )
+    green_guard = 0. if metrics.get("_recipe") == "alpine" else metrics.get("green_guard", 0.)
+    return (2*metrics["loss"]+max(metrics["palette"],regional)+sum(metrics[k] for k in (
         "skin","range_loss","harmony","modelling","separation","cast","clip_risk"))
+        + face_guard + metrics.get("source_guard", 0.) + green_guard)
 
 
 def environmental_scores(content, scores, faces, scene, *, bodies=(), matte=None):
@@ -448,7 +492,9 @@ def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=No
     for key in keys:
         photo = render(probe,key,**options)
         d = assess(probe,photo,boxes,rich=options.get("rich",False),zones=zones)
+        d["_recipe"] = key
         risk = render_cost(d)
+        d.pop("_recipe", None)
         adjusted[key] = float(np.clip(scores[key]-risk-10*(1-d['visible']),0,100))
         trials[key] = {k:round(float(v),4) for k,v in d.items()}
     # At native scale assess colour before optical blur. Trial-size renders above
@@ -477,7 +523,8 @@ def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=No
                 local=None if matte is None else matte.crop((x,y,x+tile.width,y+tile.height))
                 d=assess(tile,out,regions,rich=options.get("rich",False),bodies=people,matte=local)
                 palette=max(d["palette"],d["sky"]+d["foliage"])
-                risks.append(.30*d["loss"]+.15*d["skin"]+.08*palette+.12*d["modelling"])
+                risks.append(.30*d["loss"]+.15*d["skin"]+.08*palette+.12*d["modelling"]
+                             + (.10*d.get("green_guard", 0.) if key != "alpine" else 0.))
             penalty=min(3.,.6*max(risks)+.4*sum(risks)/len(risks))
             adjusted[key]=max(0.,adjusted[key]-penalty)
             trials[key].update(native_penalty=round(penalty,4),native_regions=len(samples))
@@ -544,7 +591,9 @@ def tune(content,key,render,options,faces,*,bodies=(),matte=None):
         d = assess(probe,render(probe,key,**opts),boxes,rich=opts.get("rich",False),zones=zones)
         regions[level]={field:round(float(d[field]),4) for field in
                         ("skin","face_shift","face_dim","sky","sky_gain","sky_area","foliage","foliage_gain","foliage_area","clip_risk")}
+        d["_recipe"] = key
         risk = render_cost(d)
+        d.pop("_recipe", None)
         target = 1.10-.23*dense-.12*noisy
         costs[level] = round(risk+24*(level-target)**2+7*(1-d["visible"]),4)
     level = min(costs,key=costs.get)

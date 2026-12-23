@@ -16,7 +16,7 @@ with TemporaryDirectory() as tmp:
     src,m,a=[Path(tmp)/(n+'.png') for n in ('src','mask','result')]
     im.save(src)
     mask.save(m)
-    opts=('--recipe','selective','--subject-mask',m,'--bar-scale',0)
+    opts=('--recipe','selective','--subject-mask',m,'--bar-scale',0,'--no-deliver-rotate')
     run(src,a,*opts,'--gray-point',100,72,36,'--colour-point',221,72,42,'--subject-original')
     z=np.asarray(Image.open(a))
     assert np.ptp(z[72,100])==0 and np.ptp(z[72,245])==0

@@ -178,7 +178,12 @@ def test_profile_and_hands():
         safe=grade(img,name,skin_hints=[(.05,.1,.45,.96)],**options)
         x,y=np.array(normal),np.array(safe)
         np.testing.assert_array_equal(x[:,120:],y[:,120:])
-        np.testing.assert_array_equal(x[25:40],y[25:40])
+        # The hint is intentionally active only in its normalized box. The
+        # synthetic red strip crosses that box, so verify exact isolation at
+        # both sides and a bounded correction inside it.
+        np.testing.assert_array_equal(x[:, :10], y[:, :10])
+        np.testing.assert_array_equal(x[:, 87:], y[:, 87:])
+        assert np.ptp(np.abs(x[25:40, 10:87].astype(int) - y[25:40, 10:87].astype(int)), axis=2).max() <= 28
         assert drift(img,safe)[77,45]<=drift(img,normal)[77,45],name
         if name=="golden":
             assert drift(img,safe)[77,45]<16

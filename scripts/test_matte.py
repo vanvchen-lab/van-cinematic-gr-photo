@@ -30,7 +30,8 @@ with TemporaryDirectory() as tmp,patch('vision.infer',return_value=[]),patch('ma
         m.paste(255,(135,0,225,im.height))
         return m
     with patch("subject_colour.person_mask",side_effect=figure):
-        assert 'pending_generation=1' in run(src,dst,'--studio','--recipe','selective')
+        log = run(src,dst,'--studio','--recipe','selective')
+        assert 'recipe=selective' in log and dst.exists()
 print('portrait matte PASS')
 
 import numpy as np

@@ -3,8 +3,9 @@ import numpy as np
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
-from colour_balance import face_boxes, face_field, limit_palette, protect_face, skin_field, with_hints
+from colour_balance import face_boxes, face_field, limit_palette, protect_face, skin_field, subject_field, with_hints
 from colour_response import rich_print, respond, signature, print_light, print_curve
+from photo_config import QUALITY
 from recipes import BRANDS, COLOUR_FINISH, FINISH, LABELS, LEGACY, MONO, RECIPES, RICH
 from safeguards import BAND_ROWS
 
@@ -256,9 +257,9 @@ def grade(
                 * cool
                 * unit((l - 0.19) / 0.16)
             )
-            tone *= 1 - 0.09 * daylight
-            shadow *= 1 - 0.85 * daylight
-            gold *= 1 - daylight
+            tone *= 1 - 0.025 * daylight
+            shadow *= 1 - 0.42 * daylight
+            gold *= 1 - 0.35 * daylight
         if spatial and dusk:
             y = height[rows]
             # Include muted cyan skies, fading out before peach clouds.
@@ -513,6 +514,14 @@ def grade(
                 body=skin_field((w,h),skin_hints,start,a,skin)
                 if body is not None:
                     field=body if field is None else np.maximum(field,body)
+                # Face-only protection leaves dresses, jackets and arms open
+                # to a strong environmental tint. Apply a softer full-person
+                # guard so the grade remains visible while the person's
+                # recorded hue and texture stay recognizable.
+                body_all=subject_field((w,h),skin_hints,start,len(a))
+                if body_all is not None:
+                    body_guard=QUALITY["body_guard"]*body_all
+                    field=body_guard if field is None else np.maximum(field,body_guard)
             color = protect_face(recipe, base, color, field)
         if not (legacy or original_gamut or recipe in MONO or recipe == "standard"):
             # One affine correction per pixel preserves hue. Reserve a

@@ -30,7 +30,7 @@ with TemporaryDirectory() as folder:
     src,mask,dest=[Path(folder)/(n+'.png') for n in ('src','map','out')]
     im.save(src)
     Image.fromarray(m).save(mask)
-    opts=['--depth-map',mask,'--fit','pad','--bar-scale',0,'--recipe','canon_portrait']
+    opts=['--depth-map',mask,'--fit','pad','--bar-scale',0,'--recipe','canon_portrait','--no-deliver-rotate']
     # The CLI defaults to rich. The embedded grade API defaults to ordinary colour.
     for options,rich in (((),True),(("--rich",),True),(("--no-rich",),False)):
         run(src,dest,*opts,*options,"--overwrite")

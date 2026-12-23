@@ -48,7 +48,7 @@ with patch("grading.signature",side_effect=lambda key,rgb,luma,skin,tone,chroma:
         for name,index,expected in [
             ('sony_fl',2,[103,34,151]), ('canon_portrait',1,[209,144,119]),
             ('fuji_chrome',0,[39,81,153]), ('fuji_velvia',0,[19,74,185]),
-            ('positive',0,[3,75,187]), ('negative',1,[197,131,96]),
+            ('positive',0,[28,97,205]), ('negative',1,[197,131,96]),
         ]:
             np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
 
@@ -56,7 +56,7 @@ with patch("grading.signature",side_effect=lambda key,rgb,luma,skin,tone,chroma:
     for name,index,expected in [
         ('sony_fl',2,[104,35,152]), ('canon_portrait',1,[213,148,123]),
         ('fuji_chrome',0,[38,79,148]), ('fuji_velvia',0,[19,73,182]),
-        ('positive',0,[2,72,180]), ('negative',1,[197,131,96]),
+        ('positive',0,[24,94,203]), ('negative',1,[197,131,96]),
     ]:
         np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
 

@@ -224,7 +224,10 @@ def preview_sheet(
     picks=finalists(scores,locked=subject_mask is not None and "mask" not in selection)
     names = list(PHOTO_RECIPES if subject_mask is not None else RECIPES)
     cols = 6 if ratio < 1 else 2
-    rows = (len(names) + cols - 1) // cols
+    # Keep every recipe visible. The source comparison is an additional slot
+    # and must not overwrite the final recipe when selective is present.
+    slots = len(names) + (1 if subject_mask is not None else 0)
+    rows = (slots + cols - 1) // cols
     sheet = Image.new("RGB", budget((cols * thumb_w, rows * (thumb_h + 26))), (18, 18, 18))
     d = ImageDraw.Draw(sheet)
     masks = {}
@@ -298,10 +301,12 @@ def preview_sheet(
         d.text((x+8, y+1), label, fill=(240, 240, 240), font=face)
     if subject_mask is not None:
         # Fill the last comparison slot with the ungraded source.
-        y = (rows-1)*(thumb_h+26)
+        slot = len(names)
+        x = (slot % cols) * thumb_w
+        y = (slot // cols) * (thumb_h+26)
         reference = pad(small,box,14 if ratio==2 else 0)
-        sheet.paste(reference.resize((thumb_w,thumb_h),Image.LANCZOS),(thumb_w,y+26))
-        d.text((thumb_w+8,y+1),"Original",font=font,fill="white")
+        sheet.paste(reference.resize((thumb_w,thumb_h),Image.LANCZOS),(x,y+26))
+        d.text((x+8,y+1),"Original",font=font,fill="white")
     i = names.index(next(iter(scores)))
     score = scores[names[i]]
     for rank_no, candidate in enumerate(picks,1):

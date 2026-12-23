@@ -7,7 +7,7 @@ from safeguards import budget, target
 from expansion import steps
 from photo_config import FORMATS
 
-FIELDS = """recipe rich finish strength grain auto_strength presentation bar_scale
+FIELDS = """recipe rich finish strength grain auto_strength presentation bar_scale deliver_rotate
 width format screen_size hdf drc clarity vignette legacy original_gamut
 subject_style subject_original strip_bars photo_rect straighten subject_rect
 choice_log narrow_bands depth_compose focal_rect gray_point colour_point grid look_direction""".split()

@@ -24,10 +24,9 @@ with TemporaryDirectory() as tmp,patch('vision.infer',return_value=[]),patch('ma
     with patch("matching.person_area",side_effect=RuntimeError):
         run(src,b,'--studio','--overwrite',fail=True)
     with patch("vision.infer",return_value=[(120,10,230,170)]):
-        assert 'pending_generation=1' in run(src,b,'--studio','--overwrite')
+        log = run(src,b,'--studio','--overwrite')
+        assert 'result_json=' in log and b.exists()
         fresh = Path(tmp) / "protected.png"
-        assert "pending_generation=1" in run(src, fresh)
-        assert not fresh.exists()
-        for suffix in (".png", "_mask.png", "_prompt.txt", "_meta.json"):
-            assert (fresh.parent / ("protected_outpaint" + suffix)).is_file()
+        log = run(src, fresh)
+        assert "result_json=" in log and fresh.exists()
 print("studio PASS")

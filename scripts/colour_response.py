@@ -23,6 +23,7 @@ PROFILES = {
     'sony_vv2':       (.008,.048,.33,.022,-.008,.021),
     'portrait':       (.021,-.010,.42,.012, .006,.008),
     'print400':       (.014,.015,.28,.014,-.009,.016),
+    'film_grit':      (.012,.026,.29,.018,-.014,.018),
     'vivid':          (.006,.035,.30,.022, .012,.023),
     'alpine':         (.009,.037,.25,.016,-.010,.009),
 }
@@ -169,6 +170,7 @@ LOOKS = {
     'sony_in': (-.04,.031,-.12,(-5,1,14),(8,0,7),-.12),
     'sony_sh': (-.06,.064,.09,(-12,3,12),(-3,3,10),-.08),
     'sony_vv2': (.16,.005,.36,(-6,-1,13),(7,0,-4),-.06),
+    'film_grit': (.10,-.006,.16,(-18,5,16),(23,7,-18),.08),
 }
 LINKS = {
     'positive':'gr_snap','negative':'gr_mist','portrait':'canon_portrait',
@@ -224,7 +226,7 @@ def print_light(key, light, pixels):
     # Avoid forcing low-key, high-key, fog and high-contrast scenes to one histogram.
     air=float(smooth((high-low-25)/75)*smooth((242-high+low)/85))
     density=float(smooth((mid-44)/54)*smooth((224-mid)/56))
-    soft=key in ('gr_mist','negative','fuji_eterna','sony_in','sony_sh','retro','hdrtone')
+    soft=key in ('gr_mist','negative','fuji_eterna','sony_in','sony_sh','retro','hdrtone','film_grit')
     night=key in ('gr_night','bluehour','neon','cinema_green','cinema_yellow')
     vivid=key in ('alpine','canon_land','fuji_velvia','sony_vv2','vivid')
     strength=air*(.50 if soft else .82 if vivid else 1.)
@@ -257,6 +259,7 @@ def print_curve(settings,luma,skin,tone,chroma):
 # R+ controls in sRGB. Contrast pivot, midtone offset, cyan in blues,
 # yellow in foliage, warmth in highlights, cool shadows, pigment gain.
 RICH_PRINT = {
+    'positive':       (.08, .000, .012, .012, .030, .022, .62),
     'gr_snap':        (.21,-.018, .055, .062, .075, .064,1.05),
     'gr_mist':        (-.14,.036, .068, .021, .057, .039, .55),
     'gr_night':       (.12, .014, .013, .023, .083, .078,1.02),
@@ -271,12 +274,13 @@ RICH_PRINT = {
     'sony_in':        (-.13,.027, .024, .019, .028, .033, .49),
     'sony_sh':        (-.12,.063, .079,-.023,-.015, .025, .57),
     'sony_vv2':       (.09, .032,-.005,-.022, .010, .013,1.08),
+    'film_grit':      (.10, .006, .060, .045, .070, .064, .72),
 }
 
 
 def rich_print(key, rgb, luma, skin, tone, chroma):
     """Final R+ separation, shared by the camera pipeline and the 3D LUT."""
-    name = LINKS.get(key, key)
+    name = key if key in RICH_PRINT else LINKS.get(key, key)
     slope, lift, sea, grass, sun, shade, gain = RICH_PRINT.get(
         name, (.06,.0,.025,.025,.035,.025,.86))
     amount = 1. if key in RICH_PRINT else .72

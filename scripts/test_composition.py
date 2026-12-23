@@ -21,7 +21,7 @@ assert vision.choose(im, 2, [(0,0,10,10)], report=report)[1] == 0
 assert report['review'] and report['suggest'] == 'pad/outpaint'
 assert vision.choose(im, 1, [], report=report) == (0,0,400,400)
 assert report['retained'] == 1 and not report['review']
-assert len(rank(im)) == 36
+assert len(rank(im)) == 37
 
 # CLI must rank the selected, ungraded crop and apply that exact recipe.
 from tempfile import TemporaryDirectory

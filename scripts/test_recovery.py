@@ -23,7 +23,7 @@ with TemporaryDirectory() as tmp,patch("vision.infer",return_value=[]),patch("ma
     m=Image.new("L",(180,180))
     m.paste(255,(64,1,121,177))
     m.save(lock)
-    log=run(src,out,"--choice-log","--subject-original","--recipe","selective","--subject-mask",lock,"--bar-scale",0)
+    log=run(src,out,"--choice-log","--subject-original","--recipe","selective","--subject-mask",lock,"--bar-scale",0,"--no-deliver-rotate")
     assert "pending_generation=1" in log
     path=d/"finish_outpaint_meta.json"
     x=0
@@ -53,7 +53,7 @@ with TemporaryDirectory() as tmp,patch("vision.infer",return_value=[]),patch("ma
     m.save(lock)
     bad=subprocess.run(argv[:-1]+[str(d/"bad.png")],capture_output=True,text=True)
     assert bad.returncode and "changed asset" in bad.stderr and not (d/"bad.png").exists()
-    log=run(src,d/"manual.png","--fit","pad","--recipe","auto")
+    log=run(src,d/"manual.png","--fit","pad","--recipe","auto","--no-deliver-rotate")
     assert decision(log)["recipe"] in log
 print("recovery PASS")
 

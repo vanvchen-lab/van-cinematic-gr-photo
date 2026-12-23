@@ -5,7 +5,7 @@ from PIL import Image
 import cinematic_frame as c
 from matching import PROFILES
 
-assert list(c.RECIPES)[-1] == "print400" and "print400" in PROFILES
+assert list(c.RECIPES)[-1] == "film_grit" and "print400" in PROFILES and "film_grit" in PROFILES
 ramp = np.tile(np.arange(256,dtype=np.uint8),(32,1))
 im = Image.fromarray(ramp).convert("RGB")
 def render(name, **kw):

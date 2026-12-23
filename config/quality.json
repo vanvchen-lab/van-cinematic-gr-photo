@@ -7,5 +7,15 @@
   "tone_growth_percent": 5,
   "local_tone": 0.08,
   "local_channel": 0.18,
-  "max_alignment_mae": 18
+  "max_alignment_mae": 18,
+  "face_guard_shift": 1.15,
+  "face_guard_dim": 0.8,
+  "source_vivid_threshold": 0.18,
+  "source_vivid_weight": 32.0,
+  "source_vivid_visibility_floor": 5.0,
+  "body_guard": 0.52,
+  "green_guard_start": 1.2,
+  "green_guard_weight": 0.52,
+  "green_guard_percentile_weight": 0.16,
+  "green_guard_max": 5.0
 }

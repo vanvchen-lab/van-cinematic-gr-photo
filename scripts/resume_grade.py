@@ -40,6 +40,8 @@ def restore(args, temp, parser):
             continue
         if t.get(key) is not None:
             argv.append("--"+key.replace("_","-")+"="+str(t[key]))
+    if t.get("deliver_rotate") is False:
+        argv.append("--no-deliver-rotate")
     # Older tasks without this flag used the ordinary rendering path.
     argv.append("--rich" if t.get("rich") is True else "--no-rich")
     for key in ("finish","auto_strength","legacy","original_gamut","narrow_bands"):

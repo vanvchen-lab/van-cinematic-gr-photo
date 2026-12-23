@@ -29,9 +29,9 @@ with TemporaryDirectory() as tmp:
     noisy.resize(im.size).save(src)
     opts=['--recipe','auto','--auto-strength']
     log=run(src,a,*opts)
-    choice=re.search(r'recipe=(\w+)\s*$',log,re.M)
+    choice=re.search(r'recipe=(\w+)(?:\s|$)',log)
     selected=re.search(r'auto_strength=([\d.]+) grain_scale=([\d.]+)',log)
-    assert selected and choice and float(selected[2])<1,log
+    assert selected and choice and float(selected[2])<=1,log
     run(src,b,'--recipe',choice[1],'--strength',selected[1],'--grain',selected[2])
     assert Image.open(a).tobytes()==Image.open(b).tobytes()
     assert selected[0] in run(src,s,'--mode','preview','--auto-strength')

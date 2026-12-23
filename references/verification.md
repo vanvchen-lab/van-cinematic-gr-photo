@@ -4,7 +4,7 @@
 
 实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。fresh clone 先在仓库根目录跑 `./setup.sh`（Windows `setup.ps1`）：建 `.venv`、装锁定依赖、下载模型与 CJK 字体、补齐 Linux EGL/GLES，并以 `--self-check` 加冒烟出图验收；`--core` 只装 Pillow+NumPy。解释器优先用仓库 `.venv/bin/python`，其次本机固定 venv，最后才用有 Pillow、NumPy 的 python3。没有环境时先装，不要跳过调色直接交图。
 
-- XPan 默认横版，薄边各 5.5%。明确要旧版旋转横置才用 `--presentation phone`，脚本一次生成各 16.6% 厚边并右转 90°。Univisium 保持四边炭黑框。不要手动再转。
+- XPan 与 Univisium 默认向右旋转90°交付，便于手机竖屏全屏观看。`--no-deliver-rotate` 可保留横向文件，`--presentation phone` 仍表示厚黑边手机呈现。Portrait195 与 Portrait20 默认不旋转。不要在默认交付后手动再转。
 
 ## 智能裁框与接缝实检
 
@@ -64,7 +64,7 @@
 
 - 预览和正片均可用 `--smart-crop --focal-rect L T R B`，按转正、去边、校平后的全图半开像素坐标指定一个软框。先满足人脸与手硬框，只在距最高分不超过总显著量 0.5%（总量最低按 1）的候选内最大化交叠面积，同面积按原评分。缺省沿用旧评分，单一合法框不移动。手动 --focal-x/y 仍是行程比例。软框不能保护全身。
 - `scripts/accept_seams.py` 仅对原片完整图块做离线破坏试验。例：在上述环境用 `"$PY" scripts/accept_seams.py input.jpg 260 680 --tool "$(dirname "$PY")/ssimulacra2"`。中心左右上下各留 160 px，选有纹理的区域。依次输出无损、右半下移 1/2/4 px、双影、局部模糊的分数与原报警。无损应接近 100，受损应低于无损，负分有效。无真值的实景扩图仍走 merge 和人工检查。运行回归前 `export VAN_SSIMULACRA2="$(dirname "$PY")/ssimulacra2"` 可启用合成线缆与建筑夹具，缺省明确跳过外部工具。
-- 36 份 LUT 的输入输出编码、强度、适用配方与排除项按文件名记录于 luts/manifest.json 的 profiles。多尺度颗粒和暖晕宽尾只在照片渲染时计算。单测 `python3 scripts/test_gh2.py` 已并入 run_tests.py。
+- 37 份普通 LUT 与 37 份 rich-v3 LUT 的输入输出编码、强度、适用配方与排除项按文件名记录于各自 luts/manifest.json 的 profiles。多尺度颗粒和暖晕宽尾只在照片渲染时计算。单测 `python3 scripts/test_gh2.py` 已并入 run_tests.py。
 
 
 ## 接缝分级和重扩（2026-12-21）
@@ -91,7 +91,7 @@ merge 在写入前检查。最终 frame 加 `--seam-meta 本轮画布_meta.json`
 
 - `--self-check` 可用于基础安装的诊断。完整工作流运行 `--self-check --strict`，按退出码判断。它检查 CMS、FreeType、中文预览字体，实际调用脸部、手部、YuNet、YOLOX、人物分割。发现 MiDaS 权重时一并推理。测试输入只验证模型可执行，零检测不保证照片里没有人。
 - `--studio` 是初始处理入口。首次裁框时，检测器错误会终止严格模式。用户已指定只裁切时禁止调用生成工具，遇到 pending 状态须说明无法完整容纳主体，保留原图。明确要求加边时使用 `--fit pad`，不同时启用智能裁切。
-- `python scripts/verify_luts.py --rebake` 在临时目录重烘 36 份默认和 36 份丰彩，按文件核对哈希、参数清单与活动快照。输出 inactive 只列出旧版本，不删除文件。发布包只带当前清单指向的快照。变更逐像素参数时先备份，重烘并发布两组，再做一致性核对。仅改空间效果时，临时重烘应与现版逐项相同。
+- `python scripts/verify_luts.py --rebake` 在临时目录重烘 37 份默认和 37 份 rich-v3，按文件核对哈希、参数清单与活动快照。输出 inactive 只列出旧版本，不删除文件。发布包只带当前清单指向的快照。变更逐像素参数时先备份，重烘并发布两组，再做一致性核对。仅改空间效果时，临时重烘应与现版逐项相同。
 - `WARNING local_clip` 以约 12×12 个区域比较新产生的亮度或单通道端点。局部亮度严重剪切比例达到 8% 或任一通道剪切像素达到 18% 时复查。区域有相互重叠的剪切时按像素去重。警告并非自动判定不合格，须对照原片看所涉主体和光源。
 
 ## 人物细节与可选依赖

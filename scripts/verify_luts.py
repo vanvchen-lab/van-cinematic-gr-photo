@@ -20,7 +20,7 @@ def verify(folder,expected=None):
     if active.is_symlink() or (active/'manifest.json').read_bytes()!=manifest:
         raise ValueError('manifest snapshot mismatch')
     files={f'van-{k}.cube' for k in bake_luts.RECIPES}
-    if not (len(files)==36 and set(data['profiles'])==set(data['files'])==files
+    if not (len(files)==len(bake_luts.RECIPES) and set(data['profiles'])==set(data['files'])==files
             and files=={p.name for p in folder.glob('*.cube')}
             and data['size']==33 and 'selective' in data['spatial_only']):
         raise ValueError('invalid LUT inventory')
