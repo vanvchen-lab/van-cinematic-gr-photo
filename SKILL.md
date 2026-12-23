@@ -23,7 +23,7 @@ test -x "$PY" || PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 "$PY" scripts/cinematic_frame.py input.jpg --studio --auto-frame landscape -o result.png
 ```
 
-- **默认开启丰彩 R+（rich-v3）**。自动选配、手选彩色配方、预览和最终出图均沿用 rich。用户要求普通版时，预览与正式图都加 `--no-rich`。黑白、Standard 和人物保色不叠加丰彩。旧任务按已保存设置恢复。`--classic` 默认使用普通版，`--legacy` 和 `--original-gamut` 不启用丰彩。
+- **默认开启丰彩 R+（rich-v3）**。自动选配、手选彩色配方、预览和最终出图均沿用 rich。用户要求普通版时，预览与正式图都加 `--no-rich`。黑白、Standard 和人物保色不叠加丰彩。旧任务按已保存设置恢复。`--classic` 只切换旧流程的默认值并默认使用普通版，显式 `--rich` 仍然优先。`--legacy` 和 `--original-gamut` 不启用丰彩，不能与显式 `--rich` 同时使用。
 - **同框时分别检查人和景。** R+ 保留风景的蓝绿和冷暖分层。人景同框时，让人像与风景配方共同试色。除了蓝天和绿植，还检查阴天远山、橄榄色草木，以及有层次的日落和夜景背景。自动试色、手选和预览都会限制已检测人脸的局部偏色和明暗变化。智能构图还会复用人体与手部范围辅助保护肤色。对仅在构图阶段出现的疑似人脸保留保护框，裁后缺少人脸或同位置人体证据时，不凭这个框优先选择人像。按原尺寸核对唇色、眼周、颈部、手和蓝天。逆光人像还要看脸部背光一侧是否丢失层次。侧脸、遮挡、浓妆及彩灯下尤其要检查漏检。静态 LUT 无法识别人脸。
 - 首次 frame 和 preview 默认开启 `--studio`。指定配方、强度、蒙版、展示方式或增强效果仍会智能构图并严格检查人脸、手部及全身检测器。检测失败先修复环境，零检出仍须目视复核。默认自动选配，未指定强度、颗粒或保色蒙版时自动试调强度。旧批处理用 `--classic` 保留 positive 与中心裁切。手动焦点、pad、扩图、合并和接缝复验不隐式启用智能裁切。
 - 预览和正式图保持同一解释器、宽度、画幅、蒙版和增强选项。示例宽 960 仅供选方向。裁后原生宽度小于 960 时省略 --width，禁止放大。正式图保留原尺寸，若推荐变化就用原尺寸复查，尊重用户选择。复现指定预览时锁定配方及日志中的 `--strength` 和 `--grain`。不要将调过色的预览当原图。
@@ -60,7 +60,7 @@ test -x "$PY" || PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - 原图是横图、主体在中景、上下有可裁空间 → `xpan`。
 - 原图信息上下都重要、风光纵深大、或扩图量受限 → `univisium`。
 - 原图是竖图且交付横幅：优先 `univisium` + 左右扩图；保持全高时新增宽度占比为 max(0, RH/W−1)（R 为目标画幅，2:1 就用 2），背景简单时直接补景，背景复杂时分区小步扩图。
-- 横屏成片 `xpan` 与 `univisium` 默认交付时向右旋转90°，便于手机竖屏全屏观看。使用 `--no-deliver-rotate` 可保留横向文件。竖屏成片 `portrait195` 与 `portrait20` 不旋转。
+- 横屏成片 `xpan` 与 `univisium` 默认交付时向右旋转90°，便于手机竖屏全屏观看。使用 `--no-deliver-rotate` 可保留横向文件。竖屏成片 `portrait195` 与 `portrait20` 不旋转。默认值和格式集合以 `config/defaults.json` 的 `delivery` 为唯一脚本来源，改规则时必须执行同步核对清单。
 
 ## 工作流程
 
@@ -90,3 +90,16 @@ test -x "$PY" || PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 - [人物保色](references/subject-colour.md)允许 auto 在人物证据、蒙版和色差合格时选 selective。物体局部选色须用户明确指定。核对发丝、手指、衣物边缘和背景残色。精确保留原色时遵循专用蒙版规则。
 - [质量检查](references/quality-control.md)覆盖强度、暗部、兼容和返工。静态 LUT 仅供全幅 sRGB 输入，默认和 rich-v3 各 37 份。`selective` 是独立的空间保色模式，不烘入 LUT。人物保色、景深和其他空间效果由脚本处理。
 - [安装和诊断](references/installation.md)列出环境检查与降级边界。历史验收记录见[技术记录](references/verification.md)。同步以当次授权为准，禁止擅自发布、上传原片或改动空间。
+- 修改画幅、交付方向、默认丰彩、配方数量或安装能力时，先读[规则同步核对清单](references/rule-sync-checklist.md)，完成其中的文档、配置、脚本、记忆交接、LUT 和验证项，再交付。
+
+## 规则同步核对清单
+
+规则发生变化时不得只改一处。先更新 `config/defaults.json` 的单一来源，再同步 SKILL、用户规则、技术记录和交接记忆，最后运行：
+
+```bash
+"$PY" scripts/check_rule_sync.py
+"$PY" scripts/cinematic_frame.py --self-check --strict
+"$PY" scripts/test_contract.py
+```
+
+方向规则至少要同时核对 `xpan`、`univisium` 默认向右旋转90°，`portrait195`、`portrait20` 不旋转，`--no-deliver-rotate` 能保留横向文件，以及日志中的 `deliver_rotate=yes|no`。修改任何配方参数后还要按[规则同步核对清单](references/rule-sync-checklist.md)重烘普通和 rich 两套各 37 份 LUT。

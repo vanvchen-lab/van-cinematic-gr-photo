@@ -11,7 +11,12 @@ from colour_io import SRGB_BYTES, working_rgb
 from framing import compose, composition_grid, letterbox, pad, safe_rect, straighten, strip_bars
 from grading import grade
 from pathlib import Path
-from photo_config import FORMATS, QUALITY
+from photo_config import (
+    DELIVERY_ROTATE_DEFAULT,
+    DELIVERY_ROTATE_FORMATS,
+    FORMATS,
+    QUALITY,
+)
 from preview import preview_sheet, recommend
 from protection import StartExpansion, protected_crop
 from quality import tone_review
@@ -324,8 +329,8 @@ def render(args, p, dest):
     t = (out_im.height - ph) // 2
     r, b = out_im.width - pw - l, out_im.height - ph - t
     deliver_rotate = args.presentation == "phone" or (
-        getattr(args, "deliver_rotate", True)
-        and args.format in ("xpan", "univisium")
+        getattr(args, "deliver_rotate", DELIVERY_ROTATE_DEFAULT)
+        and args.format in DELIVERY_ROTATE_FORMATS
     )
     if deliver_rotate:
         l, t, r, b = b, l, t, r

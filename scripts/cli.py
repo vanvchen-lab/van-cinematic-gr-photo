@@ -16,7 +16,7 @@ from environment import check
 from framing import MAX_BAR_SCALE
 from PIL import Image, ImageOps
 from pathlib import Path
-from photo_config import DEFAULTS, FORMATS
+from photo_config import DEFAULTS, DELIVERY_ROTATE_DEFAULT, FORMATS
 from pipeline import publish
 from recipes import PHOTO_RECIPES
 from safeguards import screen_ratio
@@ -105,7 +105,7 @@ def parser():
         "--deliver-rotate",
         dest="deliver_rotate",
         action="store_true",
-        default=True,
+        default=DELIVERY_ROTATE_DEFAULT,
         help="rotate xpan and univisium delivery 90 degrees clockwise for phone viewing (default)",
     )
     delivery.add_argument(

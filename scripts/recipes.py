@@ -5,6 +5,7 @@ from photo_config import load
 _data = load("recipes")
 RECIPES = _data["RECIPES"]
 LABELS = _data["LABELS"]
+DISPLAY_LABELS = _data.get("DISPLAY_LABELS", LABELS)
 MONO = tuple(_data["MONO"])
 LEGACY = _data["LEGACY"]
 _styles = load("brands")

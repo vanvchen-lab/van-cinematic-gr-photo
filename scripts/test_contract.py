@@ -11,6 +11,7 @@ from unittest.mock import patch
 import cinematic_frame as frame
 import photo_config as config
 import vision
+from recipes import DISPLAY_LABELS
 
 root = Path(__file__).resolve().parents[1]
 rules = (root / "references/user-rules.md").read_text(encoding="utf-8")
@@ -21,6 +22,11 @@ for path in [root / "SKILL.md", *(root / "references").glob("*.md")]:
             assert (path.parent / link).is_file(), (path, link)
 assert len(frame.RECIPES) == 37 and frame.PHOTO_RECIPES == (*frame.RECIPES, "selective")
 assert config.DEFAULTS["rich"] is True and config.RICH_PALETTE == "rich-v3"
+assert config.DELIVERY_ROTATE_DEFAULT is True
+assert config.DELIVERY_ROTATION_DEGREES == 90
+assert config.DELIVERY_ROTATE_FORMATS == ("xpan", "univisium")
+assert config.DELIVERY_NO_ROTATE_FORMATS == ("portrait195", "portrait20")
+assert set(DISPLAY_LABELS) == set(frame.RECIPES)
 assert set(frame.preview_font()[1]) == set(frame.PHOTO_RECIPES)
 assert set(frame.FORMATS) == {"xpan", "univisium", "portrait195", "portrait20"}
 assert len(frame.BRANDS) == 15 and frame.BRANDS.keys() <= frame.RECIPES.keys()

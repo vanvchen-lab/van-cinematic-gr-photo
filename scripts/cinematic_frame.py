@@ -38,6 +38,7 @@ from quality import tone_review, verify
 from recipes import (
     BRANDS,
     COLOUR_FINISH,
+    DISPLAY_LABELS,
     FINISH,
     LABELS,
     LEGACY,

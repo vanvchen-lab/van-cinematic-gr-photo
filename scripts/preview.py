@@ -12,7 +12,7 @@ from grading import grade
 from matching import rank, PROFILES
 from pathlib import Path
 from quality import tone_review
-from recipes import BRANDS, LABELS, MONO, PHOTO_RECIPES, RECIPES
+from recipes import BRANDS, DISPLAY_LABELS, MONO, PHOTO_RECIPES, RECIPES
 from safeguards import budget
 
 
@@ -289,7 +289,7 @@ def preview_sheet(
         x = (i % cols) * thumb_w
         y = (i // cols) * (thumb_h + 26)
         sheet.paste(g, (x, y + 26))
-        label = (LABELS.get(name, name) + " " + (ZH[name] if font else "")
+        label = (DISPLAY_LABELS.get(name, name) + " " + (ZH[name] if font else "")
                  + f" fit {score:.1f} tone {tone_score:.0f} comp {comp:.0f}")
         if rich and name not in MONO and name not in ("standard","selective"):
             label = "R+ " + label

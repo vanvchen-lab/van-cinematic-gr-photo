@@ -5,12 +5,12 @@ Creates .venv (Python 3.12), installs the pinned dependencies, downloads the
 MediaPipe / YuNet models and (when no system CJK font exists) Noto Sans SC
 into the venv, restores the Linux EGL/GLES libraries MediaPipe needs on
 headless machines, then verifies everything with --self-check and a smoke
-run (36-recipe preview, print400 frame, smart-crop with protection).
+run (37-recipe preview, print400 frame, smart-crop with protection).
 
 Usage:
-    ./setup.sh                 # full setup incl. acceptance libraries
-    ./setup.sh --no-acceptance # full photo features, skip colour/OCIO suites
-    ./setup.sh --core          # Pillow + NumPy only (grading/framing/LUT)
+    ./setup.sh                 # full photo features, models, fonts and acceptance libraries
+    ./setup.sh --no-acceptance # full photo features, skip colour/OCIO/scikit-image suites
+    ./setup.sh --core          # Pillow + NumPy only for grading/framing/LUT, no models or detectors
     python3 setup_env.py --help
 """
 
@@ -300,9 +300,9 @@ def main() -> int:
     parser.add_argument("--matting", action="store_true", help="install the optional secondary MODNet portrait matte")
     parser.add_argument("--depth",action="store_true",help="also install optional MiDaS small for --depth-map auto")
     parser.add_argument("--core", action="store_true",
-                        help="install Pillow + NumPy only; skip models/font/EGL")
+                        help="install Pillow + NumPy only for grading/framing/LUT; skip models, font, EGL and acceptance")
     parser.add_argument("--no-acceptance", action="store_true",
-                        help="skip colour-science/OpenColorIO/scikit-image suites")
+                        help="install the full photo runtime and detector models, skipping colour-science/OpenColorIO/scikit-image suites")
     parser.add_argument("--font", choices=("auto", "always", "never"), default="auto",
                         help="CJK font for preview labels (default: auto)")
     parser.add_argument("--skip-smoke", action="store_true",
@@ -419,7 +419,7 @@ def main() -> int:
             raise SystemExit(f"setup incomplete, self-check missing: {', '.join(missing)}")
 
     if not args.skip_smoke and not args.core:
-        print("Smoke run (36-recipe preview + print400 frame + smart-crop)")
+        print("Smoke run (37-recipe preview + print400 frame + smart-crop)")
         smoke(python)
 
     print("\nSetup complete.")

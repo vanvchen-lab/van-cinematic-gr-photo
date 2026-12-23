@@ -26,5 +26,11 @@
   "studio_recipe": "auto",
   "rich": true,
   "rich_palette": "rich-v3",
-  "subject_style": "natural"
+  "subject_style": "natural",
+  "delivery": {
+    "rotate_default": true,
+    "rotation_degrees_clockwise": 90,
+    "rotate_formats": ["xpan", "univisium"],
+    "no_rotate_formats": ["portrait195", "portrait20"]
+  }
 }
