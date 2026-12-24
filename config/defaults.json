@@ -26,6 +26,7 @@
   "studio_recipe": "auto",
   "rich": true,
   "rich_palette": "rich-v3",
+  "film_grit_portrait": "body_only",
   "subject_style": "natural",
   "overlay": {
     "default": "clean_first",

@@ -292,6 +292,13 @@ def render(args, p, dest):
         print("selective: neutral background, grade effects bypassed. Use PNG for exact pixels.",file=sys.stderr)
     if args.seam_meta and (focus_mask is not None or depth_map is not None):
         require_seams(content, start, end-start, vertical)
+    body_status = None
+    if (args.recipe=="film_grit" and not (args.legacy or args.original_gamut)
+            and not skin_hints and not args.seam_meta and not args.smart_crop):
+        from protection import print_body_hints
+        skin_hints,body_status=print_body_hints(content,selection)
+        if not body_status or selection.get("print_hand_unavailable"):
+            args.review=True
     report = {}
     graded = grade(
         content,
@@ -304,6 +311,8 @@ def render(args, p, dest):
         drc=args.drc,
         clarity=args.clarity, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
     )
+    if body_status is not None:
+        report["body_detector_available"]=body_status
     args.review = tone_review(content, graded, args.recipe, report=report,
                               bodies=selection.get("review_bodies",())) or getattr(args,"review",False)
     content = graded

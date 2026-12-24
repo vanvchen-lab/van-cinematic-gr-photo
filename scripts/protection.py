@@ -222,3 +222,39 @@ def restored_hints(original, origin, size):
     faces,skin=colour_hints(detected,bodies,rect)
     print(f"restored_protection=1 faces={len(faces)} body_hand={len(skin)}",file=sys.stderr)
     return faces,skin
+
+
+def print_body_hints(content, selection):
+    """Reuse auto detections or collect body evidence on the final crop.
+
+    Return normalized coordinates only. A back or an arm is not a face.
+    A broken optional detector must not turn a manual grade into a crash.
+    """
+    from matching import person_area
+    available=True
+    boxes=selection.get("review_bodies")
+    if boxes is None:
+        boxes=[]
+        try:
+            person_area(content,boxes=boxes)
+        except (ImportError,OSError,RuntimeError) as exc:
+            print(f"WARNING film body detector unavailable: {exc}",file=sys.stderr)
+            boxes=[]
+            available=False
+    _,hints=colour_hints({},boxes,(0,0,*content.size))
+    # A hand may be the only person evidence. Never scan a generated
+    # canvas here or promote a hand to a face. Keep body evidence when
+    # the optional hand model cannot load.
+    import vision
+    try:
+        hands=list(vision.infer(content,"hand"))
+    except (ImportError,OSError,RuntimeError,ValueError) as exc:
+        print(f"WARNING film hand detector unavailable: {exc}",file=sys.stderr)
+        selection["print_hand_unavailable"]=True
+        hands=[]
+    w,h=content.size
+    for l,t,r,b in hands:
+        if max(l,0)<min(r,w) and max(t,0)<min(b,h):
+            dx,dy=(r-l)*.15,(b-t)*.15
+            hints+=((max(0,l-dx)/w,max(0,t-dy)/h,min(w,r+dx)/w,min(h,b+dy)/h),)
+    return hints,available

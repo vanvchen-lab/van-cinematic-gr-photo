@@ -3,10 +3,11 @@ import numpy as np
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
+from stock_response import print_context, print_latitude
 from stock_response import backlit_blue, open_daylight, pigment_support, quiet_fields, stock_finish, film_exposure, film_print, smooth as feather
 from colour_balance import face_boxes, face_field, limit_palette, protect_face, skin_field, subject_field, with_hints
 from colour_response import rich_print, respond, signature, print_light, print_curve
-from photo_config import QUALITY
+from photo_config import DEFAULTS, QUALITY
 from recipes import BRANDS, COLOUR_FINISH, FINISH, LABELS, LEGACY, MONO, RECIPES, RICH
 from safeguards import BAND_ROWS
 
@@ -75,88 +76,122 @@ def film_grain_field(width, start, stop, seed, cluster, *, long_edge=None, guard
         coarse = (2,5)
         neutral = grain_field(width,start,stop,seed+701,cluster,coarse)
     else:
-        scale = float(np.clip((long_edge/1800.)**.40,.70,1.66))
-        coarse = (max(2, round(2.*scale)), max(3, round(4.*scale)))
-        fine = grain_field(width,start,stop,seed+701,0)
-        silver = silver_cloud(width,start,stop,seed,1.01*scale)
-        # A soft shoulder for dense clumps gives occasional silver flecks
-        # without either hard black dots or artificial dust and scratches.
+        # 6000 px (24 MP at 3:2): kernel FWHM ~2.8 and .8 px. The
+        # sampling floor keeps clumps distinct at phone resolution. Energy
+        # weights are cluster**2 and 1-cluster**2, not linear percentages.
+        span = min(1.5, (long_edge/6000.)**.52)
+        sigma = .665+.535*span
+        fine = silver_cloud(width,start,stop,seed+701,.255+.095*span)
+        silver = silver_cloud(width,start,stop,seed,sigma)
+        # Soft aggregation in dense regions, without a hard threshold.
         silver = silver+.105*(silver*silver-1.)
         neutral = np.float32(np.sqrt(1.-cluster**2))*fine+cluster*silver
-    channels = np.stack(
-        [grain_field(width,start,stop,seed+709+17*i,
-                     min(.98,cluster*(.92+.04*i)),coarse)
-         for i in range(3)],axis=2)
+    if long_edge is None:
+        channels = np.stack(
+            [grain_field(width,start,stop,seed+709+17*i,
+                         min(.98,cluster*(.92+.04*i)),coarse)
+             for i in range(3)],axis=2)
+    else:
+        # Finer isotropic dye clouds, with zero weighted luminance.
+        channels = np.stack([silver_cloud(width,start,stop,seed+709+17*i,
+                                          .49+.22*span) for i in range(3)],axis=2)
     chroma = channels-(channels@np.array([.213,.715,.072],np.float32))[...,None]
     if long_edge is None:
         return neutral[...,None]+.12*chroma
     neutral = neutral*1.063/np.sqrt(1.+.043*neutral*neutral)
-    dye = .145 if light is None else .098+.047*feather((light-.08)/.24)
+    dye = .205 if light is None else (.174+.048*feather((light-.085)/.15)
+                                        -.088*feather((light-.47)/.37))
     if guard is None:
         return neutral[...,None]+np.asarray(dye)[...,None]*chroma
     # Keep fine silver texture. Reduce clumps and coloured specks in the
     # same noise field, without filtering the image or smoothing skin.
     fine_weight = np.float32(np.sqrt(1.-cluster**2))
-    core = fine_weight*.83*fine + cluster*.40*silver
+    # Ease fine speckle more on shaded skin. Share the coarse field
+    # with the frame; a new noise sample here makes a visible seam.
+    fine_gain = .70 if light is None else .66+.055*feather((light-.22)/.40)
+    core = fine_weight*fine_gain*fine + cluster*.375*silver
     core = core*1.063/np.sqrt(1.+.043*core*core)
-    return (neutral + guard*(core-neutral))[...,None]+(dye*(1.-.74*guard))[...,None]*chroma
+    return (neutral + guard*(core-neutral))[...,None]+(dye*(1.-.845*guard))[...,None]*chroma
 
 
-def film_head_field(size, boxes, y0, source):
-    """Feather the jaw into neighbouring warm skin without painting a neck.
+def film_support(source, guide):
+    """Measure pigment on the ungraded image, never denoise the photograph.
 
-    Compute in absolute source coordinates so tiles agree exactly. The
-    extension only limits the effect; it cannot introduce a new colour.
+    A local colour estimate stabilizes the weights in compressed shadows.
+    At real edges rely on the recorded pixel, so light from a window or a
+    helmet cannot spread the correction over a jaw. All units are sRGB.
+    """
+    if guide is not None:
+        diff = guide-source
+        close = 1./(1.+180.*np.sum(diff*diff,axis=2))
+        source = source + (.80*close)[...,None]*diff
+    r,g,b = source.transpose(2,0,1)
+    pigment = feather((r-g+.003)/.069)*feather((r-b-.007)/.078)
+    pigment *= feather((g-b+.061)/.07)*feather((.215-g+b)/.096)
+    pigment *= feather((r-.065)/.17)*feather((.55-r+b)/.21)
+    return pigment
+
+
+def film_warm_body(source):
+    """Additional support confined to person proposals in strong warm light.
+
+    In orange light channel spread can exceed ordinary skin thresholds.
+    Use both warm channel gradients; reject pure reds, yellows and silks.
+    This is not used for skin inference on the open background.
+    """
+    r,g,b=source.transpose(2,0,1)
+    rg,gb=r-g,g-b
+    ratio=gb/np.maximum(.04,rg)
+    amber=feather((rg-.15)/.14)*feather((gb-.035)/.095)
+    amber*=feather((ratio-.10)/.25)*feather((1.04-ratio)/.36)
+    return amber*feather((.63-rg)/.19)*feather((b-.04)/.16)
+
+
+def film_head_field(size, boxes, y0, source, *, guide=None, grain=False):
+    """Keep exposure, dye and silver on independent response curves.
+
+    The detector is a location prior, not a cut-out. Preserve the protected
+    centre even in blue light. Feather into nearby complexions below the
+    chin. Work in absolute coordinates so overlapping boxes and strip
+    boundaries cannot accumulate corrections or change the random field.
     """
     mask = face_field(size, boxes, y0, len(source))
     if not len(boxes):
         return mask
+    pigment = None
+    if mask is not None:
+        pigment = film_support(source,guide)
+        # Retain dark glasses, hair and the rim of a helmet in the print.
+        # The centre still gets full exposure protection in mixed light.
+        if not grain:
+            mask *= 1.-.48*(1.-pigment)*(1.-mask)
     for x,y,r,t in boxes:
-        width, height = r-x, t-y
-        if min(width,height) < 8:
-            continue
-        left = max(0,int(x-.14*width))
-        right = min(size[0],int(r+.14*width)+1)
-        top, bottom = max(y0,int(y+.54*height)), min(y0+len(source),int(t+.60*height)+1)
-        if right <= left or bottom <= top:
-            continue
-        if mask is None:
-            mask = np.zeros(source.shape[:2],np.float32)
-        sl = np.s_[top-y0:bottom-y0,left:right]
-        red,green,blue = source[sl].transpose(2,0,1)
-        warm = feather((red-green+.012)/.08)*feather((green-blue+.043)/.105)
-        warm *= feather((red-.065)/.15)
-        u=(np.arange(left,right,dtype=np.float32)+.5-(x+r)*.5)/(.64*width)
-        v=(np.arange(top,bottom,dtype=np.float32)+.5-(y+height*1.05))/(.51*height)
-        shoulder=feather(1.-u*u-(v*v)[:,None])
-        np.maximum(mask[sl],.76*warm*shoulder,out=mask[sl])
-    # A softer, pigment-limited envelope for shaded skin below the face.
-    # Do not treat a warm background, hair, or white clothing as a new face.
-    for x,y,r,t in boxes:
-        width,height = r-x,t-y
-        if min(width,height)<12:
-            continue
-        # Only support the visible area directly below the jaw. Leave
-        # side objects alone and skip a head that fills the height.
-        if size[1]-t < .25*height:
+        width,height=r-x,t-y
+        if min(width,height)<8:
             continue
         left=max(0,int(x-.43*width))
         right=min(size[0],int(r+.43*width)+1)
-        top=max(y0,int(t))
+        top=max(y0,int(y+.16*height))
         bottom=min(y0+len(source),int(t+1.48*height)+1)
         if left>=right or top>=bottom:
             continue
-        sl=np.s_[top-y0:bottom-y0,left:right]
-        red,green,blue=source[sl].transpose(2,0,1)
-        rose=feather((red-green-.026)/.075)*feather((red-blue-.045)/.09)
-        rose*=feather((green-blue+.045)/.055)*feather((.17-green+blue)/.08)
-        rose*=feather((red-.14)/.18)*feather((.85-red)/.23)
-        u=(np.arange(left,right,dtype=np.float32)+.5-(x+r)*.5)/(.93*width)
-        v=(np.arange(top,bottom,dtype=np.float32)+.5-(y+1.74*height))/(.74*height)
-        lower=feather((1.-u*u-(v*v)[:,None])/.76)
         if mask is None:
             mask=np.zeros(source.shape[:2],np.float32)
-        np.maximum(mask[sl],.43*rose*lower,out=mask[sl])
+        if pigment is None:
+            pigment=film_support(source,guide)
+        sl=np.s_[top-y0:bottom-y0,left:right]
+        u=(np.arange(left,right,dtype=np.float32)+.5-(x+r)*.5)/width
+        v=((np.arange(top,bottom,dtype=np.float32)+.5-y)/height)[:,None]
+        jaw=feather((1.-(u/.66)**2-((v-.99)/.83)**2)/.78)
+        sleeve=feather((1.-(u/.93)**2-((v-1.74)/.74)**2)/.82)
+        # The second envelope is weaker and needs credible skin colour.
+        # Its overlap never adds a second layer on the jaw.
+        reach=np.maximum(.935*jaw,.57*sleeve)
+        np.maximum(mask[sl],pigment[sl]*reach,out=mask[sl])
+    if grain and mask is not None:
+        # Do not carve a smooth oval out of hair, glasses or background.
+        # Even very cool faces retain some protection in the core.
+        mask *= .33+.67*pigment
     return mask
 
 
@@ -215,6 +250,7 @@ def grade(
     drc=0.0,
     clarity=0.0,
     masks=None, legacy=False, original_gamut=False, *, report=None, faces=None, face_unavailable=False, face_hints=(), skin_hints=(), rich=False, _lut=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
+    film_portrait=DEFAULTS["film_grit_portrait"],
 ):
     if recipe == "selective":
         if not spatial or _lut:
@@ -264,6 +300,8 @@ def grade(
         # Geometry is for the in-memory review only. Never attach boxes to output files.
         report.update(faces=tuple(map(tuple,faces)), skin_hints=skin_hints, rich=rich,
                       matte=subject_mask)
+        if recipe=="film_grit":
+            report["face_detector_available"]=not face_unavailable
     fallback = None
     if (protect_regions and rich and recipe not in MONO and face_unavailable
             and not len(faces) and not skin_hints):
@@ -272,6 +310,22 @@ def grade(
         from colour_balance import complexion_support
         fallback = shared("complexion", lambda: complexion_support(im))
     current_film = recipe == "film_grit" and not (legacy or original_gamut)
+    if current_film and protect_regions:
+        # The face proposals above belong to the audit, crop and selection.
+        # Never turn them into a second colour or grain layer in body_only.
+        # Keep the original hints and the shared detector cache untouched.
+        if film_portrait not in ("body_only", "body_face"):
+            raise ValueError("unknown film_grit portrait mode")
+        if report is not None:
+            report["film_portrait"]=film_portrait
+            report["body_hand_regions"]=len(skin_hints)
+        if film_portrait=="body_only":
+            faces=()
+    film_guide = None
+    if current_film and protect_regions and len(faces):
+        # Cache source evidence only. Candidate trials can have different boxes.
+        film_guide = shared("film_guide",lambda: im.filter(
+            ImageFilter.GaussianBlur(min(3.,max(1.,min(w,h)/640.)))))
     if spatial:
         light = shared("light", lambda: im.convert("L"))
 
@@ -298,6 +352,9 @@ def grade(
     support = None
     if paper and rich and recipe in ("positive", "gr_snap", "vivid", "gr_night"):
         support = shared("gr_pigments", lambda: pigment_support(src))
+    latitude,cool_field = (0.,0.)
+    if paper and rich and recipe in ("film_grit","gr_snap","fuji_chrome"):
+        latitude,cool_field = shared("print_context",lambda: print_context(src))
     landscape = None
     if paper and rich and recipe in ("gr_snap", "fuji_chrome"):
         air, grass = shared("gr_pigments", lambda: pigment_support(src))
@@ -306,8 +363,15 @@ def grade(
         sky = day*air
         if recipe == "fuji_chrome":
             sky = max(sky,backlit_blue(src))
-        if sky > 0:
-            landscape = (sky, day*air*grass)
+        # A bright overcast landscape has foliage but little blue sky.
+        # Avoid multiplying two weak signals into a near-zero correction.
+        surround = air*grass
+        wider = max(air,grass)*latitude
+        middle = day*(surround+.47*wider*(1.-surround))
+        if recipe=="fuji_chrome":
+            sky=max(sky,latitude*grass*float(feather(air/.15))*.83)
+        if max(sky,middle) > 0:
+            landscape = (max(sky,middle),middle)
     if paper:
         settings = film_exposure(light) if current_film else print_light(recipe,light,src)
     dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1) if spatial else 0.0
@@ -344,7 +408,8 @@ def grade(
         # face field from a trial with different hints in the same cache.
         field = None
         if protect_regions and len(faces):
-            field = (film_head_field((w,h),faces,start,a) if current_film
+            field = (film_head_field((w,h),faces,start,a,
+                                     guide=film_guide[rows].astype(np.float32)/255.) if current_film
                      else face_field((w,h), faces, start, len(a)))
         olive = unit((green - blue) * 10) * unit((green - red + 0.045) * 10)
         cool = unit((blue - red) * 7) * unit((blue - green + 0.04) * 9)
@@ -747,6 +812,11 @@ def grade(
             color += (.74*paint*excess)[...,None]*np.float32([0.,.088,-.912])
         if landscape is not None:
             color = open_daylight(a,color,*landscape,recipe)
+        if current_film and (latitude or cool_field):
+            color = print_latitude(a,color,latitude,cool_field)
+        if recipe=="gr_snap" and cool_field:
+            # Keep GR blacks and the recorded blue; limit only new density.
+            color = print_latitude(a,color,0.,cool_field)
         color = base + strength * (color - base)
         if fallback is not None:
             color = protect_face(recipe,base,color,fallback[rows].astype(np.float32)/255.)
@@ -765,6 +835,8 @@ def grade(
                 # chroma and do so before the final face and hand guard.
                 d = a-color
                 dy = .213*d[...,0]+.715*d[...,1]+.072*d[...,2]
+                amber = .695*body_all*film_warm_body(a)
+                field = amber if field is None else np.maximum(field,amber)
                 amount = QUALITY["body_guard"]*.78*body_all
                 color += amount[...,None]*(d-dy[...,None])
             color = protect_face(recipe,base,color,field)
@@ -865,9 +937,12 @@ def grade(
             if current_film:
                 # Calibrate in display code values. The coarse part survives
                 # downsizing. The last few codes taper only near actual limits.
-                resolution = .80+.20*feather((max(w,h)-360.)/1300.)
+                resolution = .835+.165*feather((max(w,h)-360.)/1300.)
                 amp = ((.0395-.0230*feather((lum-.264)/.575))*r["grain"]
                        *grain_scale*resolution)
+                if cool_field:
+                    # Less clumping over already-dim blue surfaces.
+                    amp *= 1.-.14*cool_field*feather((.48-lum)/.31)
             elif recipe == "film_grit":
                 # The reference stock has an unmistakable coarse grain bed.
                 # Keep the luminance coupling and expose the dye-layer colour
@@ -888,7 +963,8 @@ def grade(
                 cap = .46 if recipe == "film_grit" else .32
                 amp=np.minimum(amp,cap*np.maximum(0,headroom-.003))
             if recipe == "film_grit":
-                head = (film_head_field((w,h),faces,start,src[rows].astype(np.float32)/255.)
+                head = (film_head_field((w,h),faces,start,src[rows].astype(np.float32)/255.,
+                                        guide=film_guide[rows].astype(np.float32)/255.,grain=True)
                         if current_film and len(faces) else None)
                 if current_film and skin_hints:
                     # Reuse source colours. Never infer skin from the grade.
@@ -897,7 +973,14 @@ def grade(
                     warm = feather((r0-g0+.01)/.09)*feather((g0-b0+.025)/.095)
                     hands = skin_field((w,h),skin_hints,start,p,warm)
                     if hands is not None:
+                        support_body = subject_field((w,h),skin_hints,start,len(p))
+                        if support_body is not None:
+                            hands=np.maximum(hands,.55*support_body*film_warm_body(p))
                         head = hands if head is None else np.maximum(head,hands)
+                if current_film and fallback is not None:
+                    # Missing detector: keep conservative, spatially varying
+                    # texture on the same support as the colour fallback.
+                    head = fallback[rows].astype(np.float32)*(.62/255.)
                 field = film_grain_field(w,start,start+len(arr),seed,r["cluster"],
                                          long_edge=max(w,h) if current_film else None,
                                          guard=head,light=lum if current_film else None)

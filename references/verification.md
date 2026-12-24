@@ -122,3 +122,11 @@ quick、full 和 release 都可使用技能目录外的新目录保存每组日�
 ## v21 复验
 
 在含 OpenCV 的标准环境运行 quick、full 和 release，均纳入 overlay-portrait 测试。基础调色无模型降级另测。检查真实白字蒙版和复杂候选、显式保留、真实标识、主体冲突、蒙版外零改动、扩图后原区。检查带头盔、墨镜、逆光侧脸和无人的同色背景。只有真实 audit 日志、源文件清单与退出码齐全才可认定历史验收。test_evidence 用模拟数据检查验收流程。
+
+## v22 安装交接
+
+`scripts/accept_delivery.py` 支持 `--archive ZIP --archive-sha256 HEX --source-manifest SHA256SUMS`。用独立渠道确认的完整 ZIP 摘要和同源样本清单。清单按 SHA-256、两个空格、相对路径记录，文件名必须唯一。三张交接照片分别核对文件名和字节摘要，拒绝重复内容。未传清单不能据此证明同源。检查输出 `summary.json` 中的 `source_manifest_verified`、`archive_members_verified`、`review`、`pending`、`errors`。
+
+待扩图会逐项检查四件套、活动快照、原图区像素与蒙版覆盖。交接脚本的 PASS 仅表示执行路径和已测约束通过。自动补景、接缝检查、人工审美和实际生产加载需要各自的证据。勿把临时画布列为成片。
+
+同一未调色输入按固定裁框、强度和种子复核 `film_grit` 的 `body_only`。检查 `colour_regions` 显示默认模式。有脸框和无脸框复用同一人体、手部证据时，固定参数成片应逐像素相同。保留身体和手部保护，不得用完全关闭人物保护的结果替代。

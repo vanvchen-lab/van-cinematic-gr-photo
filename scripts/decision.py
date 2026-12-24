@@ -557,6 +557,16 @@ def environmental_scores(content, scores, faces, scene, *, bodies=(), matte=None
     return dict(sorted(revised.items(),key=lambda item:-item[1]))
 
 
+def print_options(content, key, options, bodies):
+    """Use the same normalized person evidence at every trial scale."""
+    if (key!="film_grit" or not len(bodies) or options.get("skin_hints") or
+            options.get("legacy") or options.get("original_gamut")):
+        return options
+    from protection import colour_hints
+    _, hints=colour_hints({},bodies,(0,0,*content.size))
+    return dict(options,skin_hints=hints)
+
+
 def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=None, matte=None):
     if next(iter(scores))=='selective':
         return scores
@@ -586,7 +596,7 @@ def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=No
             setting=np.ptp(np.percentile(light,[2,98]))>=36
     keys=_trial_keys(scores,count,zones,scene,people_present,setting=setting)
     for key in keys:
-        photo = render(probe,key,**options)
+        photo = render(probe,key,**print_options(content,key,options,bodies))
         d = assess(probe,photo,boxes,rich=options.get("rich",False),zones=zones)
         if key=="film_grit":
             print_lights(probe,photo,d)
@@ -616,7 +626,7 @@ def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=No
             reviewed.add(key)
             risks=[]
             for tile,regions,geometry,(x,y) in samples:
-                opts=dict(native_options,faces=geometry)
+                opts=dict(print_options(content,key,native_options,bodies),faces=geometry)
                 if opts.get("skin_hints"):
                     opts["skin_hints"]=[tuple((c*content.size[i%2]-(x,y)[i%2])/tile.size[i%2]
                                               for i,c in enumerate(box)) for box in opts["skin_hints"]]
@@ -682,7 +692,7 @@ def tune(content,key,render,options,faces,*,bodies=(),matte=None):
     # detail in each rendered trial, and reserves headroom for actual lights.
     extremes = quality["highlights" if options.get("rich") else "extremes"]
     dense = min(1.,quality["vivid"]*4+extremes*2)
-    opts = dict(options)
+    opts = dict(print_options(content,key,options,bodies))
     grain = float(opts.get("grain_scale",1.))
     if noisy:
         grain = round(grain*(1-.75*noisy),6)

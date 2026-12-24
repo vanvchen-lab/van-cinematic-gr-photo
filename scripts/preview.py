@@ -235,10 +235,16 @@ def preview_sheet(
     masks = {}
     for i, name in enumerate(names):
         report={} if name==next(iter(scores)) else None
+        hints=skin_hints
+        if name=="film_grit" and not (hints or legacy or original_gamut):
+            from protection import print_body_hints
+            hints,available=print_body_hints(small,selection)
+            if report is not None:
+                report["body_detector_available"]=available
         g = grade(
             small,
             name, report=report,
-            face_hints=face_hints, skin_hints=skin_hints, finish=finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, subject_style=subject_style, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
+            face_hints=face_hints, skin_hints=hints, finish=finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, subject_style=subject_style, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,

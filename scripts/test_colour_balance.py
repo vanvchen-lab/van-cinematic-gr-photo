@@ -27,7 +27,10 @@ def drift(src, dst):
 def test_portrait():
     for key in RECIPES:
         for rich,finish in ((True,True),(True,False),(False,False)):
-            opts=dict(rich=rich,finish=finish,grain_scale=0,vignette=0,strength=1.1)
+            # This contract exercises the face layer itself. The default
+            # body-only print is independently checked in test_overlay_portrait.
+            opts=dict(rich=rich,finish=finish,grain_scale=0,vignette=0,strength=1.1,
+                      film_portrait="body_face")
             with patch('vision.infer',return_value=face):
                 graded = np.array(grade(photo,key,**opts))
             with patch('vision.infer',return_value=[]):
@@ -591,7 +594,10 @@ def test_shadow_headroom():
         box=[(48,18,132,128)]
         roi=np.s_[55:90,73:107]
         for k in BALANCE:
-            opts=dict(faces=box,rich=True,strength=1.20,grain_scale=0)
+            # This sweep measures the optional face guard, including its
+            # original shadow limit. Exercise the default print separately.
+            opts=dict(faces=box,rich=True,strength=1.20,grain_scale=0,
+                      film_portrait="body_face")
             out=grade(src,k,**opts)
             diff=np.asarray(src.convert('L'),float)-np.asarray(out.convert('L'),float)
             assert np.median(diff[roi])<=4,(k,warm,np.median(diff[roi]))
@@ -599,6 +605,36 @@ def test_shadow_headroom():
                 with narrow_bands(True):
                     assert out.tobytes()==grade(src,k,**opts).tobytes(),k
 
+
+
+def test_body_only_shadow_review():
+    """Face geometry must still flag shadow losses without changing the print."""
+    import contextlib, io
+    from quality import tone_review
+    box=[(48,18,132,128)]
+    for colour in ((50,36,29),(81,88,111),(104,89,85)):
+        src=Image.new("RGB",(181,147),(58,110,174))
+        src.paste(colour,box[0])
+        for hints in ((),((.2,.1,.8,.99),)):
+            rep={}
+            kw=dict(rich=True,strength=1.20,grain_scale=0,skin_hints=hints)
+            out=grade(src,"film_grit",faces=box,report=rep,**kw)
+            assert rep["film_portrait"]=="body_only"
+            assert rep["faces"]==tuple(box)
+            assert rep["body_hand_regions"]==len(hints)
+            with narrow_bands(True):
+                np.testing.assert_array_equal(out,grade(src,"film_grit",faces=(),**kw))
+            log=io.StringIO()
+            with contextlib.redirect_stderr(log):
+                assert tone_review(src,out,"film_grit",report=rep)
+            checks=log.getvalue().split("check=")[-1].strip().split(",")
+            assert ("no_body_hand_support" in checks)==(not hints),checks
+            if colour[0]!=50:
+                assert "skin" in checks,checks
+            if hints and colour[0]==81:
+                assert "body_unassessed" in checks,checks
+            if hints and colour[0]==104:
+                assert "body_colour" in checks,checks
 
 
 def test_protection_is_not_scene_evidence():
@@ -764,6 +800,7 @@ if __name__=='__main__':
     test_mint_rotation()
     test_protection_is_not_scene_evidence()
     test_shadow_headroom()
+    test_body_only_shadow_review()
     test_portrait()
     test_extremes()
     test_local_cost()

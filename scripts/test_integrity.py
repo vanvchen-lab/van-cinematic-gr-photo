@@ -28,6 +28,51 @@ from workflow import preflight
 
 
 class DeliveryTest(unittest.TestCase):
+    def test_handoff_manifest_rejects_substitutions(self):
+        from accept_delivery import verify_sources,digest
+        with TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            f,g,m=d/"src.jpg",d/"other.jpg",d/"sums"
+            f.write_bytes(b"original")
+            m.write_text(digest(f)+"  photos/src.jpg\n",encoding="utf-8")
+            verify_sources({"portrait":f},m)
+            g.write_bytes(f.read_bytes())
+            with self.assertRaisesRegex(ValueError,"identical bytes"):
+                verify_sources({"portrait":f,"night":g},None)
+            f.write_bytes(b"wrong")
+            with self.assertRaisesRegex(ValueError,"manifest mismatch"):
+                verify_sources({"portrait":f},m)
+            m.write_bytes(m.read_bytes()*2)
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                verify_sources({"portrait":f},m)
+
+    def test_expansion_handoff_snapshot_and_exact_mask(self):
+        from accept_delivery import verify_kit,digest
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            src=folder/"photo.png"
+            Image.new("RGB",(140,89),(200,128,92)).save(src)
+            files=[folder/("canvas"+part) for part in
+                   (".png","_mask.png","_prompt.txt","_meta.json")]
+            run(src,files[0],"--mode","outpaint-canvas","--format","xpan","--target-width","200")
+            result=verify_kit(src,files)
+            self.assertTrue(result["mask_exact"])
+            snap=folder/result["generation"]
+            mask,meta=files[1],files[3]
+            with Image.open(mask) as m:
+                wrong=m.copy()
+            wrong.putpixel((0,0),255-wrong.getpixel((0,0)))
+            wrong.save(mask)
+            with self.assertRaisesRegex(ValueError,"generation|digest"):
+                verify_kit(src,files)
+            (snap/mask.name).write_bytes(mask.read_bytes())
+            data=json.loads(meta.read_text(encoding="utf8"))
+            data["files"][mask.name]=digest(mask)
+            meta.write_text(json.dumps(data),encoding="utf8")
+            (snap/meta.name).write_bytes(meta.read_bytes())
+            with self.assertRaisesRegex(ValueError,"kit mask"):
+                verify_kit(src,files)
+
     def test_four_formats_orientation_and_plan(self):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp)

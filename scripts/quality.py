@@ -6,6 +6,61 @@ from decision import assess, clipped_tiles, resized_trial, selective_scores
 from photo_config import QUALITY
 
 
+def film_review(source, rendered, people):
+    """Assess the print before padding. Report skin evidence separately.
+
+    A matching colour inside a person proposal is a review sample, never
+    proof of identity or a reason to count an additional detected face.
+    """
+    from stock_response import print_context
+    from grading import film_support, film_warm_body
+    a,b=(np.asarray(x,np.float32) for x in (source,rendered))
+    y,z=(np.asarray(x.convert("L"),np.float32) for x in (source,rendered))
+    latitude,cool=print_context(a)
+    kind="cool_mix" if cool>=.4 else ("bright" if latitude>=.25 else "low")
+    data=dict(print_light=kind,body_assessed=False,body_samples=0)
+    risks=[]
+    roi=np.zeros(y.shape,bool)
+    for l,t,r,v in people:
+        roi[max(0,int(t)):max(0,int(np.ceil(v))),max(0,int(l)):max(0,int(np.ceil(r)))]=True
+    if roi.any():
+        warm=np.maximum(film_support(a/255.,None),film_warm_body(a/255.))
+        valid=roi & (warm>.54) & (y>28) & (y<226)
+        data["body_samples"]=int(valid.sum())
+        if valid.sum()>=max(32,.001*y.size):
+            # Median change in channel spread ignores the brightness shift.
+            shift=float(np.median(np.ptp(b[valid]-a[valid],axis=1)))
+            drop=float(np.median(y[valid]-z[valid]))
+            data.update(body_assessed=True,body_dye=round(shift,2),body_drop=round(drop,2))
+            if shift>=QUALITY["print_body_dye"] or drop>=QUALITY["print_body_drop"]:
+                risks.append("body_colour")
+        else:
+            risks.append("body_unassessed")
+    # Check structural contrast on a small scale above the grain scale.
+    # A positive source step that disappeared in print deserves a closer look.
+    def broad(x):
+        return np.asarray(x.convert("L").filter(ImageFilter.GaussianBlur(1.65)),np.float32)
+    u,v=broad(source),broad(rendered)
+    faded_count=total=0
+    for original,printed in ((u,v),(u.T,v.T)):
+        du,dv=(x[:,5:]-x[:,:-5] for x in (original,printed))
+        shadow=(original[:,5:]<96)&(original[:,:-5]<96)&(np.abs(du)>9.)
+        total+=int(shadow.sum())
+        faded_count+=int((np.sign(du[shadow])*dv[shadow] < .35*np.abs(du[shadow])).sum())
+    if total>=max(64,.003*y.size):
+        faded=faded_count/total
+        data["shadow_faded"]=round(faded,4)
+        if faded>QUALITY["print_shadow_faded"]:
+            risks.append("shadow_structure")
+    white=(y>=153)&(y<=238)&(np.ptp(a,axis=2)<48)
+    if white.sum()>=max(32,.008*y.size):
+        loss=float(np.median(y[white]-z[white]))
+        data["paper_drop"]=round(loss,2)
+        if loss>QUALITY["print_white_drop"]:
+            risks.append("diffuse_white")
+    return data,risks
+
+
 def _regional_review(source, graded, name, report, bodies):
     """Evaluate the actual finished pixels before adding bars, without redetection."""
     probe,faces=resized_trial(source,report["faces"],{},512)
@@ -41,15 +96,34 @@ def _regional_review(source, graded, name, report, bodies):
         values.update({k:round(float(metrics[k]),4) for k in
                        ("face_highlight","sky_hue","mean_drop","daylight_drop","green_guard")})
         if name!="film_grit":
-            # Film Grit intentionally compresses daylight as a dense print.
-            # The metrics still appear for visual review of a manual choice.
+            # Film Grit has its own density, mixed-light and sky checks below.
             limits.update(daylight_drop=QUALITY["daylight_drop_percent"],
                           sky_hue=QUALITY["sky_hue_degrees"])
     keys=("skin","face_dim","face_shift","sky","sky_area","sky_gain",
           "foliage","foliage_area","foliage_gain")
     values.update({k:round(float(metrics[k]),4) for k in keys})
-    print("colour_regions="+json.dumps(values),file=sys.stderr)
     risks=[k for k,limit in limits.items() if metrics[k]>=limit]
+    if name=="film_grit":
+        data,alerts=film_review(probe,rendered,people)
+        if "film_portrait" in report:
+            values["film_portrait"]=report["film_portrait"]
+            values["body_hand_regions"]=report.get("body_hand_regions",0)
+            if report["film_portrait"]=="body_only" and len(faces) and not values["body_hand_regions"]:
+                risks.append("no_body_hand_support")
+        values.update(data)
+        risks.extend(alerts)
+        if report.get("body_detector_available") is False:
+            risks.append("body_detector_unavailable")
+        if report.get("face_detector_available") is False and not len(faces):
+            risks.append("face_detector_unavailable")
+        if values["print_light"]=="cool_mix":
+            if metrics["mean_drop"]>=QUALITY["print_cool_drop_percent"]:
+                risks.append("cool_print_density")
+        elif metrics["daylight_drop"]>=QUALITY["print_drop_percent"]:
+            risks.append("print_density")
+        if metrics["sky_hue"]>=QUALITY["print_sky_degrees"]:
+            risks.append("print_sky")
+    print("colour_regions="+json.dumps(values),file=sys.stderr)
     if not len(faces) and (people or name in ("canon_portrait","portrait")):
         risks.append("face_unassessed")
     if risks:

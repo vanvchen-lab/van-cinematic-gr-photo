@@ -334,6 +334,42 @@ def backlit_blue(pixels):
     return area*float(smooth((np.percentile(l,90)-88.)/32.))
 
 
+def print_context(pixels):
+    """Estimate print latitude, not the time of day, on ungraded sRGB."""
+    stride=max(1,max(pixels.shape[:2])//240)
+    a=pixels[::stride,::stride].astype(np.float32)
+    r,g,b=a.transpose(2,0,1)
+    y=.299*r+.587*g+.114*b
+    dark,bright=np.percentile(y,[10,90])
+    blue=smooth((b-r-12.)/27.)*smooth((b-g-3.)/15.)
+    blue*=smooth((y-19.)/30.)*smooth((241.-y)/33.)
+    # A blue sky above snow is not enough. Require a sizeable dark region
+    # and a dominant cool illuminant. Do not lift a dark night on this cue.
+    cool=float(smooth((blue.mean()-.25)/.33)*smooth((64.-dark)/35.)*
+               smooth((bright-95.)/48.)*smooth((238.-bright)/39.))
+    latitude=float(smooth((y.mean()-70.)/35.)*smooth((bright-118.)/42.)*
+                   smooth((bright-dark-34.)/55.))
+    return latitude,cool
+
+
+def print_latitude(source, developed, latitude, cool):
+    """Return part of *added* midtone loss. No relighting or dark toe lift."""
+    if latitude<=0 and cool<=0:
+        return developed
+    y=.299*source[...,0]+.587*source[...,1]+.114*source[...,2]
+    z=.299*developed[...,0]+.587*developed[...,1]+.114*developed[...,2]
+    room=np.maximum(0.,1.-developed.max(2))
+    middle=smooth((y-.092)/.25)*smooth((.978-y)/.16)
+    # Keep the dense print and light falloff. Less additional density on
+    # diffuse bright fabric and in broad blue mixed light.
+    paper=smooth((y-.48)/.29)*smooth((.32-np.ptp(source,axis=2))/.25)
+    gain=latitude*(.415+.22*paper)+.205*cool
+    if cool:
+        middle=np.maximum(middle,.64*cool*smooth((y-.045)/.16)*smooth((.46-y)/.14))
+    excess=np.maximum(0.,y-z-(.113*y+.022))
+    return developed+np.minimum(room,middle*gain*excess)[...,None]
+
+
 def open_daylight(source, developed, air, field, key):
     """Reduce excess print density in daylight with a broad blue field.
 
@@ -359,6 +395,11 @@ def open_daylight(source, developed, air, field, key):
         density = np.minimum(density,np.maximum(0.,1.-developed.max(2)))
         developed += density[...,None]
         z += density
+        # Return pale outdoor neutrals partway to their recorded colour.
+        # Leave lamp warmth and saturated surfaces intact.
+        pale = smooth((y-.53)/.23)*smooth((.20-np.ptp(source,axis=2))/.155)
+        tint = (developed-z[...,None])-raw
+        developed -= (.48*field*pale)[...,None]*tint
     if field <= 0:
         return developed
     mid = smooth((y-.07)/.27)*smooth((.99-y)/.13)

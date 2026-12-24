@@ -61,7 +61,13 @@ def replay(root, out):
                     misses.append((mode,p.name,scene,expected))
                 # The fallback render must not re-enable the face model after the
                 # simulated detector outage used during candidate selection.
-                photo = c.grade(src,key,finish=True,rich=True,subject_mask=selection.get("mask"),
+                hints=()
+                if key=="film_grit" and mode=="model":
+                    from protection import print_body_hints
+                    hints,available=print_body_hints(src,selection)
+                    if not available:
+                        raise RuntimeError((p,"missing body detector"))
+                photo = c.grade(src,key,finish=True,rich=True,skin_hints=hints,subject_mask=selection.get("mask"),
                                 faces=() if mode=="pixels" else None, face_unavailable=mode=="pixels")
                 writer.writerow([p.stem,mode,scene,key,det,*[v for pair in zip(stats(src),stats(photo)) for v in pair]])
                 stream.flush()

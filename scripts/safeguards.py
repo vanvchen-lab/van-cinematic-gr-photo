@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -142,11 +143,24 @@ def prompt(meta):
     return text.format(width=w, height=h, **({"top_px": 0, "bottom_px": 0} | meta))
 
 
+def _file_operation(operation, *args, **kwargs):
+    """Retry only Windows access/sharing/lock failures, for at most 310 ms of sleep."""
+    for delay in (.01, .02, .04, .08, .16, None):
+        try:
+            return operation(*args, **kwargs)
+        except OSError as exc:
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+
+
 @contextmanager
 def staged(targets, overwrite):
     """Keep a per-generation snapshot for multi-file readers. Last target commits."""
     parent = targets[0].parent
-    with tempfile.TemporaryDirectory(dir=parent) as folder:
+    folder = Path(tempfile.mkdtemp(prefix=".van-stage-", dir=parent))
+    retain = False
+    try:
         paths = [Path(folder) / t.name for t in targets]
         yield paths[0]
         snapshot = None
@@ -172,16 +186,30 @@ def staged(targets, overwrite):
                     if dst.exists():
                         backup = Path(folder) / f".old-{i}"
                         shutil.copy2(dst, backup)
-                    os.replace(src, dst)
+                    _file_operation(os.replace, src, dst)
                 else:
-                    os.link(src, dst)
+                    _file_operation(os.link, src, dst)
                 done.append((dst, backup))
-        except BaseException:
+        except BaseException as failure:
+            # Even if one destination stays locked, restore the other files.
+            # Never discard the remaining backups after an incomplete rollback.
+            retain = True
+            errors = []
             for dst, backup in reversed(done):
-                if backup:
-                    os.replace(backup, dst)
-                else:
-                    dst.unlink(missing_ok=True)
+                try:
+                    if backup:
+                        _file_operation(os.replace, backup, dst)
+                    else:
+                        _file_operation(dst.unlink, missing_ok=True)
+                except OSError as exc:
+                    errors.append(f"{dst} (backup={backup}): {exc}")
+            if errors:
+                raise OSError(f"rollback incomplete, recovery directory {folder}: "
+                              + " | ".join(errors)) from failure
+            retain = False
             if snapshot:
-                shutil.rmtree(snapshot)
+                _file_operation(shutil.rmtree, snapshot)
             raise
+    finally:
+        if not retain:
+            _file_operation(shutil.rmtree, folder)

@@ -22,6 +22,16 @@ def main() -> int:
     delivery = defaults.get("delivery")
     if defaults.get("rich") is not True or defaults.get("rich_palette") != "rich-v3":
         fail("rich-v3 is not the default")
+    if defaults.get("film_grit_portrait") != "body_only":
+        fail("film_grit must use body_only by default")
+    import inspect
+    from grading import grade
+    if inspect.signature(grade).parameters["film_portrait"].default != "body_only":
+        fail("film_grit runtime portrait default drifted")
+    for filename in ("SKILL.md","references/quality-control.md","references/verification.md",
+                     "references/rule-sync-checklist.md"):
+        if "body_only" not in (ROOT/filename).read_text(encoding="utf-8"):
+            fail(f"missing body_only rule in {filename}")
     if len(recipes.get("RECIPES", {})) != 37:
         fail("recipe count is not 37")
     if set(recipes.get("DISPLAY_LABELS", {})) != set(recipes.get("RECIPES", {})):

@@ -296,6 +296,28 @@ def choose(im, ratio, boxes, focal=None, *, report=None, faces=(), direction=Non
             if (starts[old] not in (0,travel)
                     and all(f[old] >= .10 for f in coverage)):
                 score += .055*norm*gain*keep
+    # Final review of a near-tie: if the winning crop cuts a busy
+    # edge, try a nearby clean candidate. Do not erase a layer, lose
+    # headroom or turn a one-sided cut into a two-sided one. All starts
+    # already respect hard locks. Never rerank a user-specified focus.
+    if focal is None and len(starts)>1 and integral[-1]>0:
+        old=int(score.argmax())
+        if peak[old]>1.6:
+            margin=abs(starts-starts[old])
+            valid=(safe & (peak<=1.56) & (peak<=peak[old]-.15)
+                   & (margin<=.045*span) & (retained>=retained[old]-.005)
+                   & (score>=score[old]-.018*integral[-1]))
+            if starts[old] in (0,travel):
+                valid &= (starts==0)|(starts==travel)
+            for fraction in coverage:
+                valid &= fraction>=min(.15,fraction[old])
+            if boxes:
+                valid &= balance>=min(.065,balance[old])
+            if boxes and faces and axis==1:
+                valid &= abs(height-eye_line)<=abs(height[old]-eye_line)+.012
+            if boxes and direction and axis==0:
+                valid &= abs(location-target)<=abs(location[old]-target)
+            score += .019*integral[-1]*valid
     if focal is not None:
         # Allow at most 0.5% of total saliency loss. Break coverage ties by score.
         eligible = score >= score.max() - .005 * max(1, integral[-1])

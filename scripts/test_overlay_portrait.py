@@ -204,5 +204,120 @@ class PortraitTest(unittest.TestCase):
             np.testing.assert_array_equal(open_daylight(a,a*.67,0.,0.,name),a*.67)
 
 
+class PrintPipelineTest(unittest.TestCase):
+    def test_body_only_records_faces_without_applying_a_face_layer(self):
+        from grading import grade
+        from safeguards import narrow_bands
+        im=Image.new("RGB",(196,139),(192,143,109))
+        im.paste((60,69,81),(62,37,130,59))
+        face=((60,20,137,94),)
+        body=((.16,.01,.88,.98),)
+        cache={}
+        for rich in (True,False):
+            for grain in (0.,1.):
+                opts=dict(rich=rich,grain_scale=grain,vignette=0)
+                report={}
+                expected=grade(im,"film_grit",faces=(),skin_hints=body,**opts)
+                with patch("grading.film_head_field",side_effect=AssertionError("masked face")):
+                    done=grade(im,"film_grit",faces=face,report=report,skin_hints=body,**opts)
+                    with narrow_bands(True),patch("grading.face_boxes",return_value=face):
+                        hinted=grade(im,"film_grit",face_hints=((.1,.1,.35,.5),),
+                                     skin_hints=body,masks=cache,**opts)
+                self.assertEqual(report["faces"],face)
+                self.assertEqual(report["film_portrait"],"body_only")
+                self.assertEqual(report["body_hand_regions"],1)
+                np.testing.assert_array_equal(done,expected)
+                np.testing.assert_array_equal(hinted,expected)
+                self.assertNotEqual(done.tobytes(),grade(im,"film_grit",faces=face,**opts).tobytes())
+                with_face=grade(im,"film_grit",faces=face,skin_hints=body,
+                                film_portrait="body_face",**opts)
+                self.assertNotEqual(done.tobytes(),with_face.tobytes())
+        a=grade(im,"canon_portrait",faces=face,rich=True)
+        b=grade(im,"canon_portrait",faces=(),rich=True)
+        self.assertNotEqual(a.tobytes(),b.tobytes())
+        with self.assertRaises(ValueError):
+            grade(im,"film_grit",faces=face,film_portrait="unknown")
+
+    def test_no_body_warning_without_automatic_face_replacement(self):
+        from grading import grade
+        im=Image.new("RGB",(124,80),(170,122,99))
+        report={}
+        im2=grade(im,"film_grit",faces=[(12,20,68,70)],report=report,rich=True)
+        np.testing.assert_array_equal(im2,grade(im,"film_grit",faces=(),rich=True))
+        log=io.StringIO()
+        with contextlib.redirect_stderr(log):
+            self.assertTrue(tone_review(im,im2,"film_grit",report=report))
+        self.assertIn("no_body_hand_support",log.getvalue())
+        self.assertIn('"face_assessed": true',log.getvalue())
+
+    def test_silver_energy_seed_and_seams(self):
+        weights=np.float32([.213,.715,.072])
+        for edge in (600,2400,6000):
+            def field(a,b):
+                return film_grain_field(224,a,b,7,.76,long_edge=edge,
+                            light=np.full((b-a,224),.34,np.float32))
+            f=field(0,160)
+            np.testing.assert_array_equal(f,np.concatenate([field(0,39),field(39,160)]))
+            y=f@weights
+            ratio=(f-y[...,None]).std()/y.std()
+            self.assertTrue(.16<ratio<.26)
+            self.assertTrue(.96<y.std()<1.06)
+            h=np.corrcoef(y[:,1:].ravel(),y[:,:-1].ravel())[0,1]
+            v=np.corrcoef(y[1:].ravel(),y[:-1].ravel())[0,1]
+            self.assertLess(abs(h-v),.04)
+            self.assertTrue(.32<h<.60)
+
+    def test_print_body_and_hand_paths(self):
+        from decision import print_options
+        from protection import print_body_hints
+        src=Image.new("RGB",(200,100),(171,93,69))
+        people=[(20,10,120,90)]
+        with patch("matching.person_area") as model, patch("vision.infer",return_value=[]):
+            got,ok=print_body_hints(src,{"review_bodies":people})
+            model.assert_not_called()
+            self.assertTrue(ok)
+            self.assertEqual(got,((.1,.1,.6,.9),))
+        opts={"rich":True}
+        self.assertEqual(print_options(src,"film_grit",opts,people)["skin_hints"],got)
+        self.assertIs(print_options(src,"gr_snap",opts,people),opts)
+        self.assertNotIn("skin_hints",opts)
+        with patch("matching.person_area",side_effect=OSError("offline")),patch(
+                "vision.infer",return_value=[(126,42,158,65)]),contextlib.redirect_stderr(io.StringIO()):
+            hands,ok=print_body_hints(src,{})
+            self.assertFalse(ok)
+            self.assertEqual(len(hands),1)
+            self.assertLess(hands[0][0],126/200)
+        with patch("vision.infer",side_effect=ImportError),contextlib.redirect_stderr(io.StringIO()):
+            selection={"review_bodies":people}
+            self.assertEqual(print_body_hints(src,selection),(got,True))
+            self.assertTrue(selection["print_hand_unavailable"])
+
+    def test_structure_both_axes_and_body_review(self):
+        from quality import film_review
+        source=Image.new("RGB",(120,120),(27,27,27))
+        source.paste((89,89,89),(0,48,120,96))
+        blank=Image.new("RGB",source.size,(36,36,36))
+        for im in (source,source.transpose(Image.Transpose.TRANSPOSE)):
+            val,risks=film_review(im,blank,[])
+            self.assertIn("shadow_structure",risks)
+            self.assertEqual(val["shadow_faded"],1.)
+            self.assertFalse(val["body_assessed"])
+            self.assertNotIn("shadow_structure",film_review(im,im,[])[1])
+        skin=Image.new("RGB",(120,120),(162,108,91))
+        data,risk=film_review(skin,blank,[(10,10,110,110)])
+        self.assertTrue(data["body_assessed"])
+        self.assertIn("body_colour",risk)
+        self.assertIn("body_unassessed",film_review(source,blank,[(2,2,109,109)])[1])
+
+    def test_print_grade_not_exempt_from_review(self):
+        a=Image.new("RGB",(130,130),(176,186,220))
+        b=Image.new("RGB",a.size,(52,47,35))
+        report=dict(faces=(),skin_hints=(),rich=True,body_detector_available=False)
+        log=io.StringIO()
+        with contextlib.redirect_stderr(log):
+            self.assertTrue(tone_review(a,b,"film_grit",report=report))
+        for key in ("print_density","diffuse_white","body_detector_unavailable"):
+            self.assertIn(key,log.getvalue())
+
 if __name__=="__main__":
     unittest.main()

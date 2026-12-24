@@ -244,6 +244,46 @@ class Revision(unittest.TestCase):
                 (self.d / f).read_bytes(), (self.d / m["generation"] / f).read_bytes()
             )
 
+    def test_rollback_transient_and_persistent_windows_locks(self):
+        original = os.replace
+        files = [self.out, self.canvas, self.meta]
+        for persistent in (False, True):
+            for f in files:
+                f.write_bytes(b"original")
+            retries = 0
+
+            def locked(src, dst):
+                nonlocal retries
+                if dst == self.meta:
+                    raise OSError("manifest rejected")
+                if Path(src).name == ".old-1" and (persistent or retries < 2):
+                    retries += 1
+                    exc = PermissionError("sharing violation")
+                    exc.winerror = 5 if persistent else 32
+                    raise exc
+                return original(src, dst)
+
+            reason = "rollback incomplete" if persistent else "manifest rejected"
+            with (patch.object(os, "replace", locked),
+                  patch.object(safeguards.time, "sleep"),
+                  self.assertRaisesRegex(OSError, reason) as error):
+                with safeguards.staged(files, True) as first:
+                    for f in files:
+                        (first.parent / f.name).write_bytes(b"{}")
+            self.assertEqual(self.out.read_bytes(), b"original")
+            self.assertEqual(self.meta.read_bytes(), b"original")
+            if persistent:
+                self.assertEqual(retries, 6)
+                self.assertIn("manifest rejected", str(error.exception.__cause__))
+                self.assertIn(str(first.parent), str(error.exception))
+                self.assertEqual((first.parent / ".old-1").read_bytes(), b"original")
+                self.assertEqual(self.canvas.read_bytes(), b"{}")
+            else:
+                self.assertEqual(retries, 2)
+                self.assertEqual(self.canvas.read_bytes(), b"original")
+                self.assertFalse(first.parent.exists())
+                self.assertFalse(list(self.d.glob(".generation-*")))
+
     def test11_tiles(self):
         im = Image.fromarray(
             np.random.default_rng(7).integers(256, size=(531, 155, 3), dtype=np.uint8)

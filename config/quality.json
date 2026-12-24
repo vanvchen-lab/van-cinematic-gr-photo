@@ -27,5 +27,12 @@
   "face_highlight_change": 8.0,
   "sky_hue_degrees": 10.0,
   "sky_blue_area": 0.035,
-  "sky_min_chroma": 0.026
+  "sky_min_chroma": 0.026,
+  "print_drop_percent": 24.0,
+  "print_cool_drop_percent": 22.0,
+  "print_sky_degrees": 16.0,
+  "print_shadow_faded": 0.32,
+  "print_white_drop": 40.0,
+  "print_body_dye": 12.0,
+  "print_body_drop": 19.0
 }

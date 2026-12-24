@@ -204,7 +204,8 @@ class SpatialTest(unittest.TestCase):
         masks = {}
         with patch("grading.face_boxes", return_value=()):
             def draw(x, cache):
-                return frame(source, face_hints=((x, .2, x+.25, .8),),
+                # Exercise the opt-in face layer and its trial cache.
+                return frame(source, film_portrait="body_face", face_hints=((x, .2, x+.25, .8),),
                              masks=cache, grain_scale=0, vignette=0)
             left = draw(.125, masks)
             right = draw(.625, masks)

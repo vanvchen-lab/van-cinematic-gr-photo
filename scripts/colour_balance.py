@@ -529,8 +529,11 @@ def protect_face(key, base, colour, mask):
         # existing pigment more room along the grade while bounding hue turn.
         tolerance = .064
         if key == "film_grit":
-            mix = .54 + .17*pigment
-            budget = budget * (1.20 + .24*pigment)
+            # Keep the original dye direction on a face. Allow the
+            # longitudinal (saturation) component a little more travel,
+            # without enlarging the angular budget for hue rotation.
+            mix = .66 + .22*pigment
+            budget = budget * (1.32 + .40*pigment)
             tolerance = .081
         scale=mix/np.sqrt(1+(mix*255/budget*drift)**2+(mix*turn/tolerance)**2)
         chroma = (delta-dy[...,None])*scale[...,None]
