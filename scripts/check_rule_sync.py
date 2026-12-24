@@ -74,6 +74,26 @@ def main() -> int:
             border_pixels((2660, 1000), "xpan", 1) != (0, 249)):
         fail("XPan borders drifted")
 
+    expected_overlay = dict(default="clean_first", remove=["platform","nickname","icon"],
+                            exclude=["sign","scene","subtitle"], preserve_composition=True,
+                            keep_on_request=True)
+    if defaults.get("overlay") != expected_overlay:
+        fail("overlay policy drifted")
+    from clean_overlay import action
+    for kind in expected_overlay["remove"]:
+        if action(kind) != "clean_first" or action(kind,True) != "keep":
+            fail("overlay cleanup order or explicit keep drifted")
+    if any(action(k)!="keep" for k in expected_overlay["exclude"]+["none"]):
+        fail("real lettering must remain untouched")
+    overlay_rule = "原片带平台水印、昵称或小图标，默认先局部清理并保留构图，再调色或扩图。只有用户明确要求保留时才保留。真实招牌、场景文字和字幕不属于水印。"
+    for name in ("SKILL.md","references/user-rules.md","references/repair-checks.md",
+                 "references/quality-control.md","references/rule-sync-checklist.md"):
+        doc=(ROOT/name).read_text(encoding="utf-8")
+        if overlay_rule not in doc or any(t in doc for t in (
+                "若用户要求去水印","用户要求去水印时","原片已带字时按用户要求处理",
+                "仅应用户要求去水印","默认保留平台水印")):
+            fail(name+" overlay rules disagree")
+
     docs = [
         ROOT / "SKILL.md",
         ROOT / "references" / "user-rules.md",

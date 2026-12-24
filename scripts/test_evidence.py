@@ -27,6 +27,8 @@ print("evidence PASS")
 
 from unittest.mock import patch
 from run_tests import main
+from contextlib import redirect_stdout
+from io import StringIO
 with TemporaryDirectory() as tmp, patch('run_tests.identity',return_value='release'), patch('run_tests.subprocess.run') as runner:
     names=[]
     def completed(*args,**kwargs):
@@ -39,9 +41,14 @@ with TemporaryDirectory() as tmp, patch('run_tests.identity',return_value='relea
     runner.side_effect=completed
     with patch('sys.argv',['test','--level','release','--batch',tmp,'--fixtures',tmp,
                           '--venv-python','python','--evidence',tmp+'/logs']):
-        assert main()==0
+        # This uses a simulated batch. Do not leak synthetic PASS records
+        # into the operator's real acceptance stream.
+        stream = StringIO()
+        with redirect_stdout(stream):
+            assert main()==0
+        assert "REAL_BATCH PASS ran=24 missing=0" in stream.getvalue()
     assert len(names)==len(set(names))
-print('unique release evidence PASS')
+print('unique release evidence PASS (simulation only, no real photographs)')
 
 from run_tests import active_snapshots
 import json

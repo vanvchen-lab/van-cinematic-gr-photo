@@ -80,6 +80,10 @@ def film_print(rgb, luma, skin, tone, chroma, rich_gain, low_key):
     u, v = a/denom, b/denom
     leaf = _sector(u, v, -.7431, .6691, .48)
     blue = _sector(u, v, -.5, -.8660, .30)
+    # A positive a and negative b describe an existing violet/pink sky.
+    # Protect its hue without widening the cyan sector into violet.
+    violet = smooth((a-.009)/.036)*smooth((-b-.006)/.035)
+    blue *= 1.-.78*violet
     red = _sector(u, v, .8660, .5, .84)
     amber = _sector(u, v, .4226, .9063, .83)
     # A warm costume, sunset or lamp is not itself evidence of a face.
@@ -98,7 +102,7 @@ def film_print(rgb, luma, skin, tone, chroma, rich_gain, low_key):
     # matte toe but avoid flattening the entire surround into grey.
     toe = .114-.023*low_key
     squared = curve*curve
-    tone = toe+(.901-toe)*(curve+.80*(squared*squared)*(1.-curve))
+    tone = toe+(.915-toe)*(curve+.80*(squared*squared)*(1.-curve))
     # Separate light from the surrounding midtones without raising the
     # print ceiling. The last slope remains positive for specular detail.
     tone += (.105+.018*low_key)*smooth((base-.57)/.28)*(1.-smooth((base-.828)/.172))
@@ -107,8 +111,8 @@ def film_print(rgb, luma, skin, tone, chroma, rich_gain, low_key):
     # light, lifts someone out of silhouette or relights a detected face.
     body = smooth((base-.065)/.31)*(1.-smooth((base-.47)/.26))
     pool = smooth((base-.20)/.38)*(1.-smooth((base-.68)/.22))
-    tone -= (.024-.016*low_key)*body
-    tone += low_key*.058*pool
+    tone -= (.016-.010*low_key)*body
+    tone += (.006+low_key*.060)*pool
     mid = 4.*luma*(1.-luma)
     tone += mid*(.021*flesh+.040*lamp-.023*leaf)*ink
 
@@ -142,6 +146,7 @@ def film_print(rgb, luma, skin, tone, chroma, rich_gain, low_key):
     developed = .91*dye+.09*_centred(chroma)
     # Neutral-axis chromaticity is defined by the original illumination.
     original = rgb-luma[..., None]
+    developed += (.32*violet)[...,None]*(original-developed)
     # Fade the dye smoothly towards the original illuminant in pale
     # highlights. Tiny RGB differences in paper white must stay tiny.
     paper = smooth((luma-.75)/.20)*smooth((.16-span)/.12)
@@ -307,6 +312,61 @@ def pigment_support(pixels):
     leaf = usable & (g>b+.040) & (g>r-.008)
     return (float(smooth((air.mean()-.028)/.175)),
             float(smooth((leaf.mean()-.025)/.16)))
+
+
+def backlit_blue(pixels):
+    """Look for a broad, lit blue surface above a dark foreground.
+
+    Require both absolute brightness and spatial coverage. A small blue
+    lamp, dim night or a blue object low in the frame must not qualify.
+    """
+    h, w = pixels.shape[:2]
+    step = max(1, max(h,w)//192)
+    top = pixels[:max(1,(h+1)//2):step,::step].astype(np.float32)
+    r,g,b = top.transpose(2,0,1)
+    l = .299*r+.587*g+.114*b
+    blue = smooth((b-g-4.)/9.)*smooth((g-r-6.)/10.)
+    # Count lit blue pixels themselves. A white sign next to a dark
+    # blue wall must not turn that wall into a daylight source. The
+    # response reaches full strength around sRGB middle grey (120/255).
+    lit = smooth((l-88.)/32.)*smooth((237.-l)/22.)
+    area = float(smooth(((blue*lit).mean()-.035)/.115))
+    return area*float(smooth((np.percentile(l,90)-88.)/32.))
+
+
+def open_daylight(source, developed, air, field, key):
+    """Reduce excess print density in daylight with a broad blue field.
+
+    A dark scene, narrow blue object or flat sky alone cannot lift black.
+    Keep the print's chroma density and move only the blue hue toward the
+    source in Classic Chrome, where cyan can overwhelm the sky.
+    """
+    if air <= 0:
+        return developed
+    r,g,b = source.transpose(2,0,1)
+    y = .299*r+.587*g+.114*b
+    z = .299*developed[...,0]+.587*developed[...,1]+.114*developed[...,2]
+    if key == "fuji_chrome":
+        sky = smooth((b-g-.007)/.040)*smooth((g-r-.010)/.044)
+        sky *= air*smooth((y-.155)/.16)*smooth((.98-y)/.12)
+        raw = source-y[...,None]
+        ink = developed-z[...,None]
+        ratio = np.minimum(1.10,np.ptp(ink,axis=2)/np.maximum(.035,np.ptp(raw,axis=2)))
+        developed = developed + (.90*sky)[...,None]*(raw*ratio[...,None]-ink)
+        # Keep some density in backlit skies. Correcting their blue angle
+        # alone can leave an almost black band across a bright horizon.
+        density = .42*sky*np.maximum(0.,y-z-.08)
+        density = np.minimum(density,np.maximum(0.,1.-developed.max(2)))
+        developed += density[...,None]
+        z += density
+    if field <= 0:
+        return developed
+    mid = smooth((y-.07)/.27)*smooth((.99-y)/.13)
+    loss = np.maximum(0.,y-z-.045*y)
+    weight = .78 if key=="fuji_chrome" else .66
+    lift = (field*weight*mid)*loss
+    room = np.maximum(0.,1.-developed.max(2))
+    return developed + np.minimum(lift,room)[...,None]
 
 
 def quiet_fields(source, developed, coverage, key):

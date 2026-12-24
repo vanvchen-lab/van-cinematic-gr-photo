@@ -317,13 +317,29 @@ def with_hints(boxes, hints, size):
 
 
 def find_faces(view):
-    """Try the other orientation for dark scenes with an empty YuNet pass."""
+    """Retry empty YuNet results at a second scale in the same coordinate frame."""
     import vision
     from PIL import ImageStat
     faces=list(vision.infer(view,"yunet"))
     if not faces and min(view.size)>=32 and ImageStat.Stat(view.convert("L")).mean[0]<.39*255:
         reverse=view.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         faces=reflect_boxes(vision.infer(reverse,"yunet"),view.width)
+    # A side-lit head can fall between detector scales. Preserve every native
+    # detection. A second, smaller image costs less than a second full pass.
+    # Retry only a missed image, never relax the model score threshold.
+    if not faces and max(view.size) >= 360 and min(view.size) >= 100:
+        w, h = view.size
+        small = view.resize((round(w*.75), round(h*.75)), Image.Resampling.LANCZOS)
+        sx, sy = w / small.width, h / small.height
+        try:
+            retry = list(vision.infer(small, "yunet"))
+        except (OSError, RuntimeError, ValueError):
+            # A valid first pass is still available. Do not replace it
+            # with the detector-unavailable approximation.
+            import sys
+            print("WARNING secondary face scale unavailable", file=sys.stderr)
+            return faces
+        faces = [(l*sx,t*sy,r*sx,b*sy) for l,t,r,b in retry]
     return faces
 
 
@@ -509,14 +525,21 @@ def protect_face(key, base, colour, mask):
         bg=base[...,2]-base[...,1]
         cross=rg*(delta[...,2]-delta[...,1])-bg*(delta[...,0]-delta[...,1])
         turn=cross/(rg*rg+bg*bg+.0016)
-        scale=mix/np.sqrt(1+(mix*255/budget*drift)**2+(mix*turn/.064)**2)
+        # Film print and skin must share the same dye direction. Give an
+        # existing pigment more room along the grade while bounding hue turn.
+        tolerance = .064
+        if key == "film_grit":
+            mix = .54 + .17*pigment
+            budget = budget * (1.20 + .24*pigment)
+            tolerance = .081
+        scale=mix/np.sqrt(1+(mix*255/budget*drift)**2+(mix*turn/tolerance)**2)
         chroma = (delta-dy[...,None])*scale[...,None]
     if key not in MONO_LIGHT:
         light = min(light,6.5 if key=="film_grit" else 11)
         if key == "film_grit":
-            # Keep coverage at the edge of a small cheek, without changing
-            # the oval size or drawing a bright outline on the background.
-            mask = mask + .60*mask*(1.-mask)
+            # Feather the transition into the print without expanding the
+            # high-protection core over hair, sunglasses or sky.
+            mask = mask + .14*mask*(1.-mask)
     step = (light/255)*np.tanh(dy*(255/light))
     guarded = base + step[...,None] + chroma
     if key not in MONO_LIGHT:

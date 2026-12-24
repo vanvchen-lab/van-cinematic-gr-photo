@@ -15,7 +15,7 @@ from recipes import DISPLAY_LABELS
 
 root = Path(__file__).resolve().parents[1]
 rules = (root / "references/user-rules.md").read_text(encoding="utf-8")
-assert hashlib.sha256(rules.encode()).hexdigest() == "7ec613e03957a0e3c8caa88234bd918b61f18b53dfa2cdaed47fb3f5f9b02603"
+assert hashlib.sha256(rules.encode()).hexdigest() == "e505264d443b82404ae9a46fa6ba998e157fa4d14504aa98195d76690c1d3af8"
 for path in [root / "SKILL.md", *(root / "references").glob("*.md")]:
     for link in re.findall(r'\]\(([^ )]+\.md)\)', path.read_text(encoding="utf-8")):
         if "://" not in link:

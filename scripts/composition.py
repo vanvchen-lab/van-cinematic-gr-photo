@@ -44,6 +44,14 @@ def _attention(thumb, length):
     contrast=np.maximum(vivid-np.ptp(broad,axis=2),0)
     rarity=np.clip(1.-(vivid>88).mean()/.35,0,1)
     energy += .22*rarity*contrast*np.clip((vivid-48)/80,0,1)
+    # Real highlights in a low-key scene can have very soft boundaries.
+    # Count positive contrast at two radii only; no pixels are relit.
+    light = .299*fine[...,0]+.587*fine[...,1]+.114*fine[...,2]
+    dark = float(np.clip((90.-np.median(light))/48.,0.,1.))
+    if dark:
+        surround = .299*broad[...,0]+.587*broad[...,1]+.114*broad[...,2]
+        contrast = np.clip(light-surround-4.,0.,44.)
+        energy += .23*dark*contrast*np.clip((light-76.)/92.,0.,1.)
     mass = energy.sum(1, dtype=float)
     # Measure overlap on opposite sides, excluding the original outer edges.
     n = len(mass)
@@ -186,6 +194,18 @@ def choose(im, ratio, boxes, focal=None, *, report=None, faces=(), direction=Non
             anchor = ((left+right)/2-starts)/span
             deviation = np.minimum(abs(anchor-1/3),abs(anchor-2/3))
             score += .025*norm*np.exp(-(deviation/.12)**2)
+            if axis==0 and not direction and right-left < .25*span:
+                # Distinguish quiet space from busy partial objects. This
+                # only orders already feasible crops; hard boxes still win.
+                clutter = np.abs(np.diff(np.asarray(thumb.convert("L"),dtype=float),axis=0))
+                if clutter.size:
+                    density = np.minimum(1.,clutter.mean(1)/15.)
+                    quiet = np.r_[0.,np.cumsum(1.-density)]
+                    xs = np.linspace(0,length,len(quiet))
+                    air = lambda a,b: (np.interp(b,xs,quiet)-np.interp(a,xs,quiet))
+                    wing = np.maximum(air(starts,left),air(right,starts+span))
+                    weight = np.clip(wing*length/(len(density)*span),0.,.62)
+                    score += .036*norm*weight*np.exp(-(deviation/.16)**2)
     if faces and boxes and axis==1:
         eye = np.median(eyes or [t+.43*(b-t) for l,t,r,b in faces])
         height = (eye-starts)/span

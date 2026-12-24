@@ -3,7 +3,7 @@ import numpy as np
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
-from stock_response import pigment_support, quiet_fields, stock_finish, film_exposure, film_print, smooth as feather
+from stock_response import backlit_blue, open_daylight, pigment_support, quiet_fields, stock_finish, film_exposure, film_print, smooth as feather
 from colour_balance import face_boxes, face_field, limit_palette, protect_face, skin_field, subject_field, with_hints
 from colour_response import rich_print, respond, signature, print_light, print_curve
 from photo_config import QUALITY
@@ -69,7 +69,7 @@ def silver_cloud(width, start, stop, seed, sigma):
     return plane
 
 
-def film_grain_field(width, start, stop, seed, cluster, *, long_edge=None, guard=None):
+def film_grain_field(width, start, stop, seed, cluster, *, long_edge=None, guard=None, light=None):
     """Silver clumps and a restrained dye layer. Keep the historical grid."""
     if long_edge is None:
         coarse = (2,5)
@@ -91,9 +91,73 @@ def film_grain_field(width, start, stop, seed, cluster, *, long_edge=None, guard
     if long_edge is None:
         return neutral[...,None]+.12*chroma
     neutral = neutral*1.063/np.sqrt(1.+.043*neutral*neutral)
+    dye = .145 if light is None else .098+.047*feather((light-.08)/.24)
     if guard is None:
-        return neutral[...,None]+.177*chroma
-    return (neutral*(1.-.32*guard))[...,None]+(.177-.13*guard)[...,None]*chroma
+        return neutral[...,None]+np.asarray(dye)[...,None]*chroma
+    # Keep fine silver texture. Reduce clumps and coloured specks in the
+    # same noise field, without filtering the image or smoothing skin.
+    fine_weight = np.float32(np.sqrt(1.-cluster**2))
+    core = fine_weight*.83*fine + cluster*.40*silver
+    core = core*1.063/np.sqrt(1.+.043*core*core)
+    return (neutral + guard*(core-neutral))[...,None]+(dye*(1.-.74*guard))[...,None]*chroma
+
+
+def film_head_field(size, boxes, y0, source):
+    """Feather the jaw into neighbouring warm skin without painting a neck.
+
+    Compute in absolute source coordinates so tiles agree exactly. The
+    extension only limits the effect; it cannot introduce a new colour.
+    """
+    mask = face_field(size, boxes, y0, len(source))
+    if not len(boxes):
+        return mask
+    for x,y,r,t in boxes:
+        width, height = r-x, t-y
+        if min(width,height) < 8:
+            continue
+        left = max(0,int(x-.14*width))
+        right = min(size[0],int(r+.14*width)+1)
+        top, bottom = max(y0,int(y+.54*height)), min(y0+len(source),int(t+.60*height)+1)
+        if right <= left or bottom <= top:
+            continue
+        if mask is None:
+            mask = np.zeros(source.shape[:2],np.float32)
+        sl = np.s_[top-y0:bottom-y0,left:right]
+        red,green,blue = source[sl].transpose(2,0,1)
+        warm = feather((red-green+.012)/.08)*feather((green-blue+.043)/.105)
+        warm *= feather((red-.065)/.15)
+        u=(np.arange(left,right,dtype=np.float32)+.5-(x+r)*.5)/(.64*width)
+        v=(np.arange(top,bottom,dtype=np.float32)+.5-(y+height*1.05))/(.51*height)
+        shoulder=feather(1.-u*u-(v*v)[:,None])
+        np.maximum(mask[sl],.76*warm*shoulder,out=mask[sl])
+    # A softer, pigment-limited envelope for shaded skin below the face.
+    # Do not treat a warm background, hair, or white clothing as a new face.
+    for x,y,r,t in boxes:
+        width,height = r-x,t-y
+        if min(width,height)<12:
+            continue
+        # Only support the visible area directly below the jaw. Leave
+        # side objects alone and skip a head that fills the height.
+        if size[1]-t < .25*height:
+            continue
+        left=max(0,int(x-.43*width))
+        right=min(size[0],int(r+.43*width)+1)
+        top=max(y0,int(t))
+        bottom=min(y0+len(source),int(t+1.48*height)+1)
+        if left>=right or top>=bottom:
+            continue
+        sl=np.s_[top-y0:bottom-y0,left:right]
+        red,green,blue=source[sl].transpose(2,0,1)
+        rose=feather((red-green-.026)/.075)*feather((red-blue-.045)/.09)
+        rose*=feather((green-blue+.045)/.055)*feather((.17-green+blue)/.08)
+        rose*=feather((red-.14)/.18)*feather((.85-red)/.23)
+        u=(np.arange(left,right,dtype=np.float32)+.5-(x+r)*.5)/(.93*width)
+        v=(np.arange(top,bottom,dtype=np.float32)+.5-(y+1.74*height))/(.74*height)
+        lower=feather((1.-u*u-(v*v)[:,None])/.76)
+        if mask is None:
+            mask=np.zeros(source.shape[:2],np.float32)
+        np.maximum(mask[sl],.43*rose*lower,out=mask[sl])
+    return mask
 
 
 def film_lights(light, long_edge):
@@ -234,6 +298,16 @@ def grade(
     support = None
     if paper and rich and recipe in ("positive", "gr_snap", "vivid", "gr_night"):
         support = shared("gr_pigments", lambda: pigment_support(src))
+    landscape = None
+    if paper and rich and recipe in ("gr_snap", "fuji_chrome"):
+        air, grass = shared("gr_pigments", lambda: pigment_support(src))
+        stride = max(1,max(w,h)//256)
+        day = float(feather((float(light[::stride,::stride].mean())-76.)/35.))
+        sky = day*air
+        if recipe == "fuji_chrome":
+            sky = max(sky,backlit_blue(src))
+        if sky > 0:
+            landscape = (sky, day*air*grass)
     if paper:
         settings = film_exposure(light) if current_film else print_light(recipe,light,src)
     dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1) if spatial else 0.0
@@ -270,7 +344,8 @@ def grade(
         # face field from a trial with different hints in the same cache.
         field = None
         if protect_regions and len(faces):
-            field = face_field((w,h), faces, start, len(a))
+            field = (film_head_field((w,h),faces,start,a) if current_film
+                     else face_field((w,h), faces, start, len(a)))
         olive = unit((green - blue) * 10) * unit((green - red + 0.045) * 10)
         cool = unit((blue - red) * 7) * unit((blue - green + 0.04) * 9)
         accent = unit((red - np.maximum(green, blue)) * 6)
@@ -663,6 +738,15 @@ def grade(
         base = (
             np.repeat(l[..., None], 3, axis=2) if recipe in MONO else a
         )
+        if paper and rich and recipe=="sony_fl":
+            # In saturated red paint and lamps, limit only a new blue-over-
+            # green excess. Keep original magentas, luma and skin intact.
+            paint = feather((red-green-.18)/.24)*feather((red-blue-.16)/.26)
+            paint *= feather((green-blue+.075)/.075)*(1.-.82*skin)
+            excess = np.maximum(0.,color[...,2]-color[...,1]-np.maximum(0.,blue-green)-.012)
+            color += (.74*paint*excess)[...,None]*np.float32([0.,.088,-.912])
+        if landscape is not None:
+            color = open_daylight(a,color,*landscape,recipe)
         color = base + strength * (color - base)
         if fallback is not None:
             color = protect_face(recipe,base,color,fallback[rows].astype(np.float32)/255.)
@@ -804,7 +888,7 @@ def grade(
                 cap = .46 if recipe == "film_grit" else .32
                 amp=np.minimum(amp,cap*np.maximum(0,headroom-.003))
             if recipe == "film_grit":
-                head = (face_field((w,h),faces,start,len(arr))
+                head = (film_head_field((w,h),faces,start,src[rows].astype(np.float32)/255.)
                         if current_film and len(faces) else None)
                 if current_film and skin_hints:
                     # Reuse source colours. Never infer skin from the grade.
@@ -816,7 +900,7 @@ def grade(
                         head = hands if head is None else np.maximum(head,hands)
                 field = film_grain_field(w,start,start+len(arr),seed,r["cluster"],
                                          long_edge=max(w,h) if current_film else None,
-                                         guard=head)
+                                         guard=head,light=lum if current_film else None)
             else:
                 field = grain_field(w,start,start+len(arr),seed,
                                     cluster if finish else r["cluster"])[...,None]

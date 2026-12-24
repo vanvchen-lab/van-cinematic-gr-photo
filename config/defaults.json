@@ -27,6 +27,13 @@
   "rich": true,
   "rich_palette": "rich-v3",
   "subject_style": "natural",
+  "overlay": {
+    "default": "clean_first",
+    "remove": ["platform", "nickname", "icon"],
+    "exclude": ["sign", "scene", "subtitle"],
+    "preserve_composition": true,
+    "keep_on_request": true
+  },
   "delivery": {
     "rotate_default": true,
     "rotation_degrees_clockwise": 90,

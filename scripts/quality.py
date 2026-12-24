@@ -14,7 +14,7 @@ def _regional_review(source, graded, name, report, bodies):
             for box in bodies]
     people.extend(tuple(c*probe.size[i%2] for i,c in enumerate(box))
                   for box in report["skin_hints"])
-    values={"faces":len(faces)}
+    values={"faces":len(faces), "face_assessed":bool(len(faces))}
     limits={"skin":4.}
     if name=="selective":
         # A hand-painted matte can deliberately exclude a second face. Only
@@ -50,6 +50,8 @@ def _regional_review(source, graded, name, report, bodies):
     values.update({k:round(float(metrics[k]),4) for k in keys})
     print("colour_regions="+json.dumps(values),file=sys.stderr)
     risks=[k for k,limit in limits.items() if metrics[k]>=limit]
+    if not len(faces) and (people or name in ("canon_portrait","portrait")):
+        risks.append("face_unassessed")
     if risks:
         print(f"WARNING colour recipe={name} check={','.join(risks)}",file=sys.stderr)
     return bool(risks)
