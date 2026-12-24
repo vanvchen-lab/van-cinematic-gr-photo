@@ -13,7 +13,7 @@ from safeguards import BAND_ROWS
 EFFECT_ROWS = 256
 
 
-def grain_field(width, start, stop, seed, cluster):
+def grain_field(width, start, stop, seed, cluster, coarse_steps=(3, 7)):
     """Unit variance, independent rows of random knots in absolute coordinates."""
     def layer(step):
         def knots(row):
@@ -39,8 +39,38 @@ def grain_field(width, start, stop, seed, cluster):
     fine = layer(1)
     if not cluster:
         return fine
+    step_a, step_b = coarse_steps
     return (np.float32((1-cluster**2)**.5)*fine
-            + cluster*(.8*layer(3)+.6*layer(7)))
+            + cluster*(.8*layer(step_a)+.6*layer(step_b)))
+
+
+def film_grain_field(width, start, stop, seed, cluster):
+    """Photochemical-looking neutral grain with a restrained colour component.
+
+    Film grain is mostly a density fluctuation, with a smaller independent
+    colour response from the three dye layers. Keeping the luminance component
+    separate preserves the recorded hue while making the texture visible in
+    otherwise flat midtones.
+    """
+    # Keep the coarse bed visible at phone size without creating the broad
+    # column-like blobs that appeared in the first moodboard pass. The
+    # reference grain is rough, but its dominant structure is still a small
+    # silver-halide texture with a restrained larger layer.
+    # The reference portraits show a visible medium/coarse silver-halide bed
+    # at phone scale.  Keep a fine carrier for texture, then add two larger
+    # layers without creating repeating blobs.
+    coarse = (2, 5)
+    neutral = grain_field(width, start, stop, seed + 701, cluster, coarse)
+    channels = np.stack(
+        [grain_field(width, start, stop, seed + 709 + 17 * i,
+                     min(.98, cluster * (.92 + .04 * i)), coarse)
+         for i in range(3)], axis=2
+    )
+    chroma = channels - (channels @ np.array([.213, .715, .072], dtype=np.float32))[..., None]
+    # Dye-layer variation is present in the reference, although density grain
+    # remains the visual carrier. A lower chroma contribution keeps faces,
+    # sky and foliage from turning into coloured digital noise.
+    return neutral[..., None] + .12 * chroma
 
 
 def defocus(photo, mask, radius):
@@ -116,6 +146,16 @@ def grade(
         # Geometry is for the in-memory review only. Never attach boxes to output files.
         report.update(faces=tuple(map(tuple,faces)), skin_hints=skin_hints, rich=rich,
                       matte=subject_mask)
+    # A detected face must remain protected even when the recorded light makes
+    # the RGB skin heuristic inconclusive.  The old path relied on the colour
+    # locus alone, which is fragile under blue shade, backlight and low exposure
+    # and was the reason some reference-like portraits lost their complexion.
+    # Keep this mask limited to Film Grit so the established recipes retain
+    # their existing protection budgets and contract behaviour.
+    face_guard = None
+    if spatial and recipe == "film_grit" and len(faces):
+        face_guard = shared("film_grit_face_guard",
+                            lambda: face_field((w, h), faces, 0, h))
     if spatial:
         light = shared("light", lambda: im.convert("L"))
 
@@ -131,7 +171,7 @@ def grade(
         if recipe == "hdrtone":
             local = shared("local", lambda: im.convert("L").filter(
                 ImageFilter.GaussianBlur(max(3, min(w, h)/45))))
-        if recipe not in MONO and recipe not in LABELS:
+        if recipe not in MONO and (recipe not in LABELS or recipe == "film_grit"):
             halo = shared("halo", lambda: blur(180, max(2, w / 180)))
             tail = shared("tail", lambda: blur(205, max(9, w / 36)))
             halation = shared("halation", lambda: blur(205, max(3, w / 110)))
@@ -168,10 +208,31 @@ def grade(
             * unit((0.34 - l) * 8)
             * unit((0.22 - red + green) * 10),
         )
+        if face_guard is not None:
+            # Do not turn black hair or a face-shaped background halo into a
+            # skin sample.  The luminance gate is intentionally soft so a
+            # shadowed face still receives the same hue and density guard.
+            detected_face = (
+                face_guard[rows]
+                * unit((l - 0.025) / 0.18)
+                * unit((0.92 - l) / 0.32)
+            )
+            # Night and backlit faces often fail the RGB skin locus. Keep the
+            # detector-backed protection strong enough to preserve their
+            # recorded hue while still allowing the surrounding stock colour.
+            skin = np.maximum(skin, 0.84 * detected_face)
         olive = unit((green - blue) * 10) * unit((green - red + 0.045) * 10)
         cool = unit((blue - red) * 7) * unit((blue - green + 0.04) * 9)
         accent = unit((red - np.maximum(green, blue)) * 6)
         neutral = unit(1 - (a.max(2) - a.min(2)) / 0.18)
+        # Film Grit separates an existing colour field.  It must not paint a
+        # copper/teal cast onto nearly neutral grey, white fabric or mist.  A
+        # soft chroma gate keeps the reference palette visible in real colour
+        # while preserving the neutral-axis contract used by all recipes.
+        film_colour_gate = (
+            unit((a.max(2) - a.min(2) - 0.045) / 0.100)
+            if recipe == "film_grit" else 1.0
+        )
         white = neutral * unit((l - 0.61) / 0.26)
         if recipe == "alpine":
             olive *= 0.34
@@ -207,6 +268,9 @@ def grade(
             * (1 - 0.88 * cool)
         )
         gold *= 1 - 0.85 * white
+        if recipe == "film_grit":
+            shadow *= film_colour_gate
+            gold *= film_colour_gate
         if recipe == "alpine":
             tone += 0.54 * white * (l - tone)
             shadow *= 1 - 0.65 * neutral
@@ -357,6 +421,8 @@ def grade(
         mid_mask = (
             unit(1 - np.abs(l - 0.48) / 0.34) * (1 - 0.8 * skin) * (1 - 0.7 * cool)
         )
+        if recipe == "film_grit":
+            mid_mask *= film_colour_gate
         if recipe not in MONO:
             chroma += tint(mid_mask * r.get("mid", 0), (0.052, 0.016, -0.046))
         if recipe == "negative":
@@ -402,9 +468,11 @@ def grade(
             # Approximate hue rotation around the grey axis, then two WB axes.
             if "hue" in r:
                 turn = np.stack((blue-green, red-blue, green-red), axis=-1)
-                chroma += turn * (r["hue"]*(1-skin))[..., None]
+                hue_gate = film_colour_gate if recipe == "film_grit" else 1.0
+                chroma += turn * (r["hue"]*(1-skin)*hue_gate)[..., None]
             amber, magenta = r["wb_a"], r["wb_m"]
-            chroma += tint(4*l*(1-l)*(1-.8*skin), (amber, -magenta, -amber))
+            wb_gate = film_colour_gate if recipe == "film_grit" else 1.0
+            chroma += tint(4*l*(1-l)*(1-.8*skin)*wb_gate, (amber, -magenta, -amber))
         if finish:
             red_gain, leaf_turn, blue_turn, skin_return = COLOUR_FINISH[recipe]
             value = unit((l-.07)/.21)*unit((.96-l)/.24)
@@ -466,12 +534,14 @@ def grade(
         color = tone[..., None] + chroma * scale[..., None]
         if rich and recipe not in MONO and recipe != "standard":
             color = limit_palette(recipe,a,l,color)
-        if spatial and recipe not in MONO and recipe not in LABELS:
-            color += tint(halo[rows] / np.float32(75), (0.095, 0.069, 0.044)) * (
+        if spatial and recipe not in MONO and (recipe not in LABELS or recipe == "film_grit"):
+            halo_gain = 1.35 if recipe == "film_grit" else 1.0
+            halation_gain = 1.65 if recipe == "film_grit" else 1.0
+            color += tint(halo_gain * halo[rows] / np.float32(75), (0.095, 0.069, 0.044)) * (
                 1 - color
             )
             color += tint(
-                (halation[rows] + np.float32(r["tail"])*(1-.5*hdf)*tail[rows]) / np.float32(50) * r.get("halation", 0) * 0.16,
+                (halation_gain * halation[rows] + np.float32(r["tail"])*(1-.5*hdf)*tail[rows]) / np.float32(50) * r.get("halation", 0) * (0.26 if recipe == "film_grit" else 0.16),
                 (0.30, 0.055, 0.012),
             ) * (1 - color)
         edge = ((x2 + y2[rows, None]) * 0.5) ** 2
@@ -510,19 +580,54 @@ def grade(
         color = base + strength * (color - base)
         if protect_regions and (len(faces) or skin_hints):
             field = face_field((w,h), faces, start, len(a))
+            body_all = None
             if skin_hints:
                 body=skin_field((w,h),skin_hints,start,a,skin)
                 if body is not None:
                     field=body if field is None else np.maximum(field,body)
-                # Face-only protection leaves dresses, jackets and arms open
-                # to a strong environmental tint. Apply a softer full-person
-                # guard so the grade remains visible while the person's
-                # recorded hue and texture stay recognizable.
+                # Keep a separate full-person field. Film Grit protects the
+                # chromaticity of clothing and hair while allowing its
+                # luminance to enter the dense print curve. The earlier
+                # merged guard preserved the whole body at source exposure,
+                # which made bright shirts and jackets look like untouched
+                # phone captures beside the darker reference portraits.
                 body_all=subject_field((w,h),skin_hints,start,len(a))
-                if body_all is not None:
-                    body_guard=QUALITY["body_guard"]*body_all
+                if body_all is not None and recipe != "film_grit":
+                    body_guard=QUALITY["body_guard"]*(1.45 if recipe == "film_grit" else 1.0)*body_all
                     field=body_guard if field is None else np.maximum(field,body_guard)
             color = protect_face(recipe, base, color, field)
+            if recipe == "film_grit" and body_all is not None:
+                # Body guard is chroma-only. It prevents cyan/olive surround
+                # colour from swallowing fabric, hair and skin-bearing arms,
+                # while retaining the exposure and local contrast of the
+                # cinematic stock. Face protection above remains stronger.
+                weights=np.array([.213,.715,.072],dtype=np.float32)
+                source_luma=a@weights
+                output_luma=color@weights
+                source_chroma=a-source_luma[...,None]
+                output_chroma=color-output_luma[...,None]
+                body_strength=QUALITY["body_guard"]*1.10*body_all
+                color += body_strength[...,None]*(source_chroma-output_chroma)
+                # The moodboard keeps the coat, hair and lower body denser
+                # than the face. Preserve their recorded chromaticity and
+                # texture while allowing the detected silhouette to sit in
+                # the low-key print. The mask is soft and detector-derived,
+                # so this remains a general portrait rule.
+                face_overlap = field if field is not None else 0.
+                body_density = (
+                    .042 * body_all * (1-.82*face_overlap)
+                    * unit((source_luma-.12)/.48)
+                    * unit((.96-source_luma)/.36)
+                )
+                color -= body_density[...,None]
+            if recipe == "film_grit" and field is not None:
+                # The moodboard keeps a small warm print bias on faces and
+                # hands even when the surrounding light is cyan or olive.
+                # Apply it only inside the detected protection field so the
+                # environment still carries the cool/warm separation.
+                color += (0.72*field)[..., None] * np.array(
+                    (0.010, -0.003, -0.006), dtype=np.float32
+                )
         if not (legacy or original_gamut or recipe in MONO or recipe == "standard"):
             # One affine correction per pixel preserves hue. Reserve a
             # soft margin only where the source channel still has detail.
@@ -537,6 +642,12 @@ def grade(
             lift = margin(base, color)
             trim = margin(1-base, 1-color)
             color += (lift*(1-color)-trim*color)*min(1.,strength)
+        if recipe == "film_grit":
+            # Keep the last printable shadow code after the dense print curve.
+            # A zero created by gamut compression is a dead black and loses
+            # the texture that the reference stock retains in dark clothing,
+            # hair and night backgrounds.
+            color = np.maximum(color, 1.0 / 255.0)
         result[rows] = unit(color) if _lut else np.rint(unit(color) * 255).astype(np.uint8)
     if _lut:
         return result
@@ -611,6 +722,11 @@ def grade(
                 * grain_scale
                 * (0.30 + 2.1 * lum * (1 - lum) + 0.55 * (1 - lum) ** 2)
             )
+            if recipe == "film_grit":
+                # The reference stock has an unmistakable coarse grain bed.
+                # Keep the luminance coupling and expose the dye-layer colour
+                # variation without turning skin or foliage into chroma noise.
+                amp *= 1.72
             if protect:
                 # Grain should not overwhelm the first few recorded shadow levels.
                 amp *= .12 + .88*unit((lum-.018)/.085)
@@ -623,9 +739,14 @@ def grade(
             if paper:
                 # Keep grain within recorded channel headroom.
                 headroom=np.minimum(arr.min(2),1-arr.max(2))
-                amp=np.minimum(amp,.32*np.maximum(0,headroom-.005))
-            arr += (grain_field(w, start, start+len(arr), seed, cluster if finish else r["cluster"]) * amp)[..., None]
-            if recipe not in MONO:
+                cap = .46 if recipe == "film_grit" else .32
+                amp=np.minimum(amp,cap*np.maximum(0,headroom-.003))
+            field = (film_grain_field(w, start, start+len(arr), seed,
+                                      r["cluster"]) if recipe == "film_grit" else
+                     grain_field(w, start, start+len(arr), seed,
+                                 cluster if finish else r["cluster"])[..., None])
+            arr += field * amp[..., None]
+            if recipe not in MONO and recipe != "film_grit":
                 arr += (
                     rng.standard_normal(arr.shape).astype(np.float32)
                     * (amp * 0.14)[..., None]
@@ -633,3 +754,4 @@ def grade(
             result[rows] = np.rint(unit(arr) * 255).astype(np.uint8)
         out = Image.fromarray(result)
     return out
+

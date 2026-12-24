@@ -48,7 +48,11 @@ BALANCE = {
     "print400":          (44, 37, 40, 44, 10, 13),
     # Film Grit keeps a visible split and coarse grain while keeping the
     # face budget close to the safer print recipes.
-    "film_grit":         (46, 38, 41, 46, 10, 13),
+    # The reference stock keeps faces in their recorded colour locus even
+    # under cyan shade and practical amber. Use a tighter face-chroma budget
+    # than the environmental split so the background can carry the look while
+    # skin, lips and facial texture remain recognisable.
+    "film_grit":         (46, 38, 41, 46, 8, 13),
 }
 
 # Keep high contrast monochrome punch away from the face without introducing

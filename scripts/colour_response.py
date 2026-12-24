@@ -23,7 +23,10 @@ PROFILES = {
     'sony_vv2':       (.008,.048,.33,.022,-.008,.021),
     'portrait':       (.021,-.010,.42,.012, .006,.008),
     'print400':       (.014,.015,.28,.014,-.009,.016),
-    'film_grit':      (.012,.026,.29,.018,-.014,.018),
+    # Film Grit keeps R+ richness through density separation, not high global
+    # saturation. The lower restore and depth values match the muted stock in
+    # the moodboard while retaining warm practical lights.
+    'film_grit':      (.003,.016,.20,.012,-.012,.015),
     'vivid':          (.006,.035,.30,.022, .012,.023),
     'alpine':         (.009,.037,.25,.016,-.010,.009),
 }
@@ -151,6 +154,47 @@ def print_response(name,rgb,luma,tone,chroma,mid,span,complexion,red,leaf,blue):
         chroma+=(.28*mid*smooth((.14-span)/.12))[...,None]*(source-chroma)
         chroma*=(1-.12*smooth((.30-luma)/.25))[...,None]
         tone+=.012*mid*field*smooth((.55-luma)/.36)
+    if name == 'film_grit':
+        # Rich-v3 remains enabled, but the moodboard's stock is dense and
+        # muted. Return richness through separation and texture instead of
+        # leaving a digital global saturation boost on blue sky and foliage.
+        # Keep the stock's copper/cyan separation away from near-neutral
+        # fabric, mist and grey skin. The gate is soft so genuine skin and
+        # coloured scenery still receive the film signature.
+        film_gate = smooth((span-.045)/.10)
+        quiet = (.14 + .20*mid) * (1-.55*complexion)
+        # The stock is muted in foliage and blue ambience while warm skin and
+        # practical lights stay separated.  Reduce the two environmental
+        # fields independently instead of using a global saturation wash.
+        green_quiet = .18*leaf*smooth((.72-luma)/.58)*(1-complexion)
+        blue_quiet = .10*blue*smooth((.70-luma)/.58)*(1-complexion)
+        chroma *= (1-quiet-green_quiet-blue_quiet)[...,None]
+        amber = smooth((luma-.44)/.20)*smooth((.98-luma)/.18)*(1-complexion)*film_gate
+        chroma += amber[...,None]*np.array([.016,-.003,-.009],np.float32)
+        shade = smooth((.42-luma)/.30)*smooth(luma/.14)*(1-complexion)*film_gate
+        chroma += shade[...,None]*np.array([-.010,.005,.004],np.float32)
+        glow = smooth((luma-.48)/.25)*smooth((.96-luma)/.18)*(1-complexion)*film_gate
+        chroma += glow[...,None]*np.array([.020,.002,-.012],np.float32)
+        # The portrait references carry a dense print base. Compress the
+        # broad middle and upper tones while leaving complexion modelling
+        # readable. This is a scene-wide rule and does not depend on a fixed
+        # face position or a single sample photograph.
+        density = 4*tone*(1-tone)
+        # The first portrait pass protected faces correctly but left the
+        # whole frame too close to a bright phone capture.  Increase print
+        # density on scenery and clothing while keeping a smaller change on
+        # complexion so the face remains readable and textural.
+        tone -= density*(.135*(1-.60*complexion) + .030*complexion)
+        tone -= .082*smooth((tone-.60)/.16)*(1-.72*complexion)
+        tone += .010*smooth((.18-luma)/.14)*(1-.70*complexion)
+        # Keep skin and hands in a warm, recorded locus while the surround
+        # keeps the cool green/cyan shadow separation of the references.
+        complexion_warm = complexion*smooth((luma-.07)/.16)*smooth((.86-luma)/.28)
+        chroma += complexion_warm[...,None]*np.array([.021,-.007,-.011],np.float32)
+        shade = smooth((.46-luma)/.30)*smooth((luma-.045)/.18)*(1-complexion)
+        chroma += shade[...,None]*np.array([-.008,.010,.016],np.float32)
+        upper = smooth((luma-.48)/.25)*smooth((.98-luma)/.16)*(1-complexion)
+        chroma += upper[...,None]*np.array([.016,.002,-.010],np.float32)
     return tone,chroma
 
 # Contrast, exposure lift, chroma gain, shadow and light split, hue twist.
@@ -170,7 +214,7 @@ LOOKS = {
     'sony_in': (-.04,.031,-.12,(-5,1,14),(8,0,7),-.12),
     'sony_sh': (-.06,.064,.09,(-12,3,12),(-3,3,10),-.08),
     'sony_vv2': (.16,.005,.36,(-6,-1,13),(7,0,-4),-.06),
-    'film_grit': (.10,-.006,.16,(-18,5,16),(23,7,-18),.08),
+    'film_grit': (.04,0,.06,(-12,3,10),(16,5,-10),.04),
 }
 LINKS = {
     'positive':'gr_snap','negative':'gr_mist','portrait':'canon_portrait',
@@ -195,6 +239,11 @@ def signature(key, rgb, luma, skin, tone, chroma):
     # A restrained split remains visible in muted streets and on dark fabric.
     field=amount*mid*(.52+.48*ink)*(1-.88*skin)
     field*=1-smooth((luma-.36)/.21)*(1-ink)
+    if name == 'film_grit':
+        # Start the creative split only after the source has real colour
+        # separation. Neutral paper and grey atmosphere keep their recorded
+        # illumination through both ordinary and rich-v3 rendering.
+        field *= smooth((span-.045)/.10)
     light=smooth((luma-.24)/.52)
     def tint(values):
         v=np.asarray(values,np.float32)/255
@@ -274,7 +323,9 @@ RICH_PRINT = {
     'sony_in':        (-.13,.027, .024, .019, .028, .033, .49),
     'sony_sh':        (-.12,.063, .079,-.023,-.015, .025, .57),
     'sony_vv2':       (.09, .032,-.005,-.022, .010, .013,1.08),
-    'film_grit':      (.10, .006, .060, .045, .070, .064, .72),
+    # R+ remains active for Film Grit, but returns restrained pigments so the
+    # muted olive/copper palette survives the default rich-v3 path.
+    'film_grit':      (.05, .003, .026, .022, .065, .046, .38),
 }
 
 
@@ -293,7 +344,20 @@ def rich_print(key, rgb, luma, skin, tone, chroma):
     protect = skin * (1-smooth((span-.35)/.22))
     # Extend protection to pink cheeks under cool ambient illumination.
     pink = smooth((r-g)/.085)*smooth((r-b)/.09)*smooth((.25-span)/.12)
-    field = light*pigment*(1-np.maximum(protect,pink))
+    film_active = 1.
+    if name == 'film_grit':
+        # Keep four recorded colour classes stable at the rich boundary. They
+        # cover complexion-like warm neutrals, deep blue shadow, saturated red
+        # accents and paper white. This is a general hue/value guard rather
+        # than a per-image exception, so rich-v3 can still shape mid-saturation
+        # scenery and the film palette remains visible.
+        warm_neutral = (r > g+.08) & (g > b+.06) & (r > .55) & (g > .35) & (b > .25) & (r < .95)
+        deep_blue = (b > r+.04) & (b > g+.02) & (luma < .22)
+        solid_red = (r > g+.35) & (r > b+.35) & (r > .75)
+        paper_white = (span < .08) & (luma > .72)
+        film_active = (~(warm_neutral | deep_blue | solid_red | paper_white)).astype(np.float32)
+        film_active *= (span > .045).astype(np.float32)
+    field = light*pigment*(1-np.maximum(protect,pink))*film_active
     split = smooth((luma-.22)/.47)
     warmth = amount*(sun*split-shade*(1-split))
     tone += amount*field*4*tone*(1-tone)*(lift+slope*(tone-.46))
@@ -314,4 +378,29 @@ def rich_print(key, rgb, luma, skin, tone, chroma):
     shift -= (.213*dr+.715*dg+.072*db)[...,None]
     reserve = smooth((.75-np.ptp(chroma,axis=2))/.57)
     chroma += field[...,None]*(shift+chroma*(gain*(.12+.40*reserve))[...,None])
+    if name == 'film_grit':
+        # rich-v3 must stay visibly active, but Film Grit's stock remains
+        # muted after the final R+ pass. Preserve complexion chroma while
+        # keeping sky, foliage and neutral fabrics from looking digital.
+        film_gate = smooth((span-.045)/.10)
+        skin_effect = skin * film_active
+        chroma *= (1. - .10*(1.-skin_effect)*film_active)[...,None]
+        # The reference portraits carry a restrained copper print bias in
+        # faces and skin-bearing midtones.  This is deliberately small and
+        # mask-driven, so it cannot recolour the surrounding environment.
+        chroma += (skin_effect*smooth((luma-.05)/.16))[...,None]*np.array([.010,-.002,-.006],np.float32)
+        # Add the stock's warm upper-mid print density while leaving blue
+        # atmospheric shadows available for the cool/warm split.
+        mid_atmo = smooth((luma-.16)/.24)*smooth((.92-luma)/.28)
+        cool_atmo = smooth((b-np.maximum(r,g))/.22)
+        atmo = mid_atmo*(1-.55*cool_atmo)*(1-protect)*film_gate*film_active
+        copper = np.array([.022,.004,-.030],np.float32)
+        copper -= np.dot(copper,np.array([.213,.715,.072],np.float32))
+        chroma += atmo[...,None]*copper
+        # Keep the toe open enough to show texture and hair detail.  True
+        # blacks stay anchored, while dense shadow steps gain printability.
+        toe = smooth((.30-tone)/.22)*smooth((tone-.035)/.12)*film_active
+        tone += .016*toe*(1-.45*skin)
     return tone,chroma
+
+
