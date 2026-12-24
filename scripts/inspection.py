@@ -84,7 +84,100 @@ if __name__=='__main__':
     main()
 
 
-def relative_displacement(a,b):
+def detail_displacement(a, b):
+    """Confirm a shift from local texture when broad colour is uninformative.
+
+    Require matching slopes on both sides and a distinct cross-boundary
+    peak at two widths. A single edge or weak flat-field noise is not
+    enough. Never move any pixels or accept a previously rejected join.
+    """
+    if len(a) < 240 or min(a.shape[1], b.shape[1]) < 2:
+        return None
+
+    def detail(pair):
+        light = pair.mean(2)
+        delta = light[2:] - light[:-2]
+        return delta / np.sqrt(36. + delta*delta)
+
+    def curve(x, y):
+        rows = np.lib.stride_tricks.sliding_window_view(y, 17)
+        core = x[8:-8]
+        norm = np.sqrt((core*core).sum() * (rows*rows).sum(0))
+        return (core[:, None]*rows).sum(0) / np.maximum(4., norm)
+
+    left = detail(a[:, -2:])
+    right = detail(b[:, :2])
+    x, y = left[:, 1], right[:, 0]
+    if min(x@x, y@y) < 10:
+        return None
+    across = curve(x, y)
+    peak = int(across.argmax())
+    if abs(peak-8) < 3 or across[peak] < max(.14, 5.5 / np.sqrt(len(x)-16)):
+        return None
+    before = curve(left[:, 0], x)
+    after = curve(y, right[:, 1])
+    l, r = int(before.argmax()), int(after.argmax())
+    if max(abs(l-8), abs(r-8), abs(l-r)) > 1 or min(before[l], after[r]) < .12:
+        return None
+    expected = int((before+after).argmax())
+    if abs(expected-8) > 1 or abs(peak-expected) < 4:
+        return None
+    near = across[expected-1:expected+2].max()
+    if across[peak]-near < .06:
+        return None
+    wide = curve(left.mean(1), right.mean(1))
+    if abs(int(wide.argmax())-peak) > 1 or wide.max() < .08:
+        return None
+    return peak-expected, float((1.-near)/max(.001, 1.-across[peak]))
+
+
+
+def _perspective_motion(a, b, pair, expected):
+    """Check a disputed shift against the observed four-column parallax.
+
+    Use an independent long baseline on each side, then compare the
+    actual cross-edge match against the common slope. On an oblique
+    roofline the local minimum can flip between zero and the true slope.
+    """
+    if len(a)<240 or min(a.shape[1],b.shape[1])<5:
+        return None
+    # Only pay for the extra test on an ambiguous, low-texture join.
+    if min(pair)>4. or abs(expected-8)>1:
+        return None
+    def long_motion(x,y,projected=None):
+        x=x.mean(1)[32:-32]
+        y=y.mean(1)
+        # Capped differences retain contours without letting one pixel
+        # determine the common angle of the whole structure.
+        def score(k):
+            return np.minimum(np.abs(x-y[32+k:len(y)-32+k]),24).mean()
+        if projected is not None:
+            top=min(range(projected-2,projected+3),key=score)
+            return top if score(top)<score(0) else 0
+        coarse=min(range(-28,29,4),key=score)
+        if abs(coarse)<8:
+            return 0
+        target=min(range(coarse-2,coarse+3),key=score)
+        return target if score(target)<.99*score(0) else 0
+    left=long_motion(a[:,-5], a[:,-1])
+    if abs(left)<10:
+        return None
+    right=long_motion(b[:,0],b[:,4])
+    if abs(left-right)>2:
+        return None
+    offset=int(np.rint((left+right)/8.))
+    if abs(offset)>7:
+        return None
+    # Reject curvature and repeating details. A second baseline on
+    # either side has to predict the same slope at a different scale.
+    for x,y in ((a[:,-4],a[:,-1]),(b[:,0],b[:,3])):
+        shorter=long_motion(x,y,round(.375*(left+right)))
+        if abs(shorter-.375*(left+right))>1.5:
+            return None
+    return 8+offset
+
+
+def relative_displacement(a,b,*,explain=False):
     """Compare cross-boundary motion to both local slopes in textured photographs."""
     if len(a)<240 or min(a.shape[1],b.shape[1])<2:
         return None
@@ -103,6 +196,19 @@ def relative_displacement(a,b):
     near=pair[max(0,expected-1):expected+2].min()
     # Small improvements on a flat field are not evidence of translation.
     floor=max(.75,pair[best],local[expected])
-    if abs(delta)>=3 and near>floor*1.06 and near-floor>.16:
-        return delta,float(near/floor)
+    detected = abs(delta)>=3 and near>floor*1.06 and near-floor>.16
+    # A long, shallow line can give mutually inconsistent one-column
+    # minima. Require agreement over four columns on *both* sides. A
+    # change of slope alone cannot explain an independent displacement.
+    if detected or (pair[best] < 4 and abs(delta)<=1):
+        geometry = _perspective_motion(a,b,pair,expected)
+        if geometry is not None:
+            projected = pair[geometry-1:geometry+2].min()
+            if detected and abs(best-geometry)<=1:
+                return (delta,float(near/floor),True) if explain else None
+            if abs(best-geometry)>=4 and projected>floor*1.10 and projected-floor>.23:
+                delta,near,detected=int(best-geometry),projected,True
+    if detected:
+        result=delta,float(near/floor)
+        return (*result,False) if explain else result
     return None

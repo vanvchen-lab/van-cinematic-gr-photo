@@ -22,7 +22,8 @@ def crown(im):
     # Keep vertical overlap across small gaps in a roof or a flag.
     hot=(error>34)&clear[:,None]
     hot[round(.65*h):]=False
-    import cv2
+    from native_runtime import opencv
+    cv2 = opencv()
     gap=max(2,round(.018*h))
     joined=cv2.morphologyEx(hot.astype('uint8'),cv2.MORPH_CLOSE,
                             np.ones((gap,3),np.uint8))

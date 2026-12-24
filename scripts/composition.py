@@ -63,6 +63,30 @@ def _attention(thumb, length):
     return mass, crossing, _bands(rgb, length)
 
 
+def _subject_context(starts, span, length, left, right, edges, integral):
+    """Evaluate both sides of a subject, in the coordinate system of its locks.
+
+    Give an occupied narrow margin enough room for a contour or a prop.
+    The target shrinks when the locks leave little room. A full-width
+    subject or an existing source edge never demands artificial padding.
+    """
+    space = max(0., span-(right-left))
+    target = min(.115*span, .43*space)
+    if target < 2:
+        return np.zeros(len(starts))
+    def margin(distance, available, sign, anchor):
+        goal = min(target, available)
+        if goal < 2:
+            return np.ones(len(starts))
+        area = abs(np.interp(anchor+sign*goal, edges, integral) -
+                   np.interp(anchor, edges, integral))
+        typical = max(1., integral[-1]*goal/length)
+        need = goal*(.76+.24*np.clip(area/typical,0.,1.))
+        return np.clip(distance/need, 0., 1.)
+    return np.minimum(margin(left-starts, left, -1, left),
+                      margin(starts+span-right, length-right, 1, right))
+
+
 def mirror_quality(thumb, starts, length, span):
     """Paired lanes around each feasible centre, independent of travel axis."""
     # Compare low-frequency shapes, not individual leaves, grain or JPEG noise.
@@ -228,6 +252,30 @@ def choose(im, ratio, boxes, focal=None, *, report=None, faces=(), direction=Non
         if boxes:
             valid &= balance>=min(.065,balance[old])
         score += .024*integral[-1]*quieter*valid
+        if boxes and integral[-1] and span*len(edges)/length >= 32:
+            # Rerank nearby crops only after all hard boxes fit. A new
+            # margin must not sacrifice an existing layer or leading room.
+            old = int(score.argmax())
+            context = _subject_context(starts,span,length,left,right,edges,integral)
+            gain = context-context[old]
+            keep = (safe & (gain > .075) & (np.abs(starts-starts[old]) <= .082*span)
+                    & (retained >= max(min(.55,retained[old]),retained[old]-.010)) & (peak <= min(max(1.6,peak[old]),peak[old]+.020))
+                    & (score >= score[old]-.042*norm))
+            for fraction in coverage:
+                keep &= fraction >= min(.15,fraction[old])
+            if axis==1:
+                # A top edge may contain small lettering, a raised hand or
+                # a skyline. Never take extra headroom away to pad the feet.
+                keep &= starts <= starts[old]
+            if faces and axis==1:
+                keep &= abs(height-eye_line) <= abs(height[old]-eye_line)+.022
+            if direction and axis==0:
+                keep &= abs(location-target) <= abs(location[old]-target)
+            # Do not create a second cut if the previous crop used an
+            # original outer margin, or move when a layer is already missing.
+            if (starts[old] not in (0,travel)
+                    and all(f[old] >= .10 for f in coverage)):
+                score += .055*norm*gain*keep
     if focal is not None:
         # Allow at most 0.5% of total saliency loss. Break coverage ties by score.
         eligible = score >= score.max() - .005 * max(1, integral[-1])

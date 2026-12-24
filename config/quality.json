@@ -17,5 +17,15 @@
   "green_guard_start": 1.2,
   "green_guard_weight": 0.52,
   "green_guard_percentile_weight": 0.16,
-  "green_guard_max": 5.0
+  "green_guard_max": 5.0,
+  "daylight_mean": 75.0,
+  "daylight_bright": 145.0,
+  "daylight_fraction": 0.1,
+  "daylight_drop_percent": 15.0,
+  "face_highlight_min": 150.0,
+  "face_highlight_max": 239.0,
+  "face_highlight_change": 8.0,
+  "sky_hue_degrees": 10.0,
+  "sky_blue_area": 0.035,
+  "sky_min_chroma": 0.026
 }

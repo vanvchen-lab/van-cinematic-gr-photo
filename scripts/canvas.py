@@ -1,4 +1,5 @@
 import expansion
+import sys
 import json
 import numpy as np
 from PIL import Image
@@ -11,12 +12,7 @@ from seams import check_alignment, seam_guard
 
 def merge(args, p, dest, im, ratio):
     require_seams = seam_guard(args)
-    if args.meta.stat().st_size > 65536:
-        p.error("oversized metadata")
-    try:
-        meta = json.loads(args.meta.read_text(encoding="utf-8"))
-    except RecursionError:
-        p.error("invalid nested metadata")
+    meta = expansion.read(args.meta)
     with Image.open(args.generated) as raw:
         generated = working_rgb(raw, p)
     x = validate(
@@ -62,6 +58,25 @@ def merge(args, p, dest, im, ratio):
     return f"merged={args.output} status={state}"
 
 
+def show_area(args, size, final, plan):
+    from workflow import expansion_area
+    report=expansion_area(size,final,args.format)
+    # Previous tasks may contain the area of a different working canvas.
+    plan.pop("alternative",None)
+    plan.update(report)
+    args.expansion_area=report
+    print("expansion_area="+json.dumps(report),file=sys.stderr)
+    if report["expansive"]:
+        args.review=True
+        alternative=report.get("alternative")
+        peer=(f" {alternative['format']} would add {alternative['added_ratio']:.1%}."
+              if alternative else "")
+        print(f"WARNING large expansion adds {report['added_ratio']:.1%} of source area, "
+              f"{report['generated_share']:.1%} of the final picture.{peer} "
+              "Preserve the requested format and subject. A different ratio, "
+              "a subject-safe crop or padding requires an explicit choice.",file=sys.stderr)
+
+
 def outpaint(args, p, dest, im, ratio):
     require_seams = seam_guard(args)
     automatic = hasattr(args, "expansion_source")
@@ -76,6 +91,12 @@ def outpaint(args, p, dest, im, ratio):
     if not plan:
         plan = preflight(im.size,ratio,args)
     fw, fh = target(im.size, ratio)
+    # Read old plans too. Never trust a saved review flag or use it to
+    # change the target. Measure cumulative growth from the first frame.
+    source_size=im.size
+    if not previous:
+        show_area(args, source_size, (fw,fh), plan)
+
     vertical = fh > im.height
     # Preserve explicit horizontal-canvas CLI refusal for already wide photos.
     # Smart framing and an explicit height request can extend them vertically.
@@ -84,6 +105,7 @@ def outpaint(args, p, dest, im, ratio):
         for child,parent,px,py in expansion.chain(im,previous,FORMATS):
             v=child.height!=parent.height
             require_seams(child,py if v else px,parent.height if v else parent.width,v)
+        show_area(args, parent.size, (fw,fh), plan)
         fraction=previous.get("fraction",.5)
         if type(fraction) not in (float,int) or not 0<=fraction<=1:
             p.error("invalid expansion fraction")
@@ -148,8 +170,8 @@ def outpaint(args, p, dest, im, ratio):
     meta.update(task=settings or task(args), plan=plan, state="pending_generation",fraction=args.top_frac if vertical else args.left_frac,
                 remaining=expansion.steps(th,fh) if vertical else expansion.steps(tw,fw),
                 history=expansion.append(previous) if previous else [])
-    prompt_path.write_text(prompt(meta), encoding="utf-8")
-    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    prompt_path.write_text(prompt(meta), encoding="utf-8", newline="\n")
+    meta_path.write_text(json.dumps(meta), encoding="utf-8", newline="\n")
     return (
         f"canvas={args.output} {canvas.size} mask={mask_path.name} prompt={prompt_path.name} meta={meta_path.name} "
         f"expand_px={dw+dh} left={x} right={dw-x} top={top} bottom={dh-top} "

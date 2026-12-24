@@ -116,6 +116,8 @@ def _recommend(content,context,selection,subject_mask,auto_strength,**options):
     optics_requested = any(options.get(k) is not None for k in ("depth_map","focus_mask"))
     scores = rank(content,subject_mask=subject_mask,selection=None if optics_requested else selection,
                   evidence=local,quiet=True,face_hints=options.pop("face_hints",()))
+    if local.get("detector") in ("pixels", "yolox"):
+        options["face_unavailable"] = True
     scene_faces=local.get("scene_faces",local["faces"])
     if local.get("bodies"):
         selection["review_bodies"]=local["bodies"]
@@ -182,7 +184,7 @@ def _recommend(content,context,selection,subject_mask,auto_strength,**options):
     gap=round(float(scores[picks[0]]-scores[picks[1]]),3) if len(picks)>1 else None
     print("decision_json="+json.dumps(dict(scene=scene,crop_scene=local["scene"],light=local["light"],
           detector=local["detector"],face_count=len(local["faces"]),scene_face_count=len(scene_faces),
-          top3=picks,recipe=key,score_gap=gap,
+          top3=picks,recipe=key,score_gap=gap,low_key_lights=bool(local.get("low_key_lights")),
           rich=bool(options.get("rich")),finish=bool(options.get("finish")),
           strength=selection.get("strength",options.get("strength",1.)),
           grain=selection.get("grain_scale",options.get("grain_scale",1.)))),file=sys.stderr)

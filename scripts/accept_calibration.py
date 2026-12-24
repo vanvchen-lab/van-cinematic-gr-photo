@@ -19,7 +19,8 @@ def check(im, x, width, vertical=False):
 
 def main(folder):
     import colour
-    import cv2
+    from native_runtime import opencv
+    cv2 = opencv()
     cv2.setNumThreads(2)
     samples = []
     parser = argparse.ArgumentParser()

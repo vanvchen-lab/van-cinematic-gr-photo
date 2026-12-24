@@ -162,7 +162,7 @@ def staged(targets, overwrite):
                     p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in paths[:-1]
                 }
-                paths[-1].write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+                paths[-1].write_text(json.dumps(manifest, indent=2), encoding="utf-8", newline="\n")
                 shutil.copyfile(paths[-1], snapshot / paths[-1].name)
             for i, (src, dst) in enumerate(zip(paths, targets)):
                 backup = None

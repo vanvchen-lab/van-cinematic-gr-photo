@@ -18,15 +18,34 @@ def steps(start,stop):
     return result
 
 
+def _unique(pairs):
+    obj=dict(pairs)
+    if len(obj)!=len(pairs):
+        raise ValueError("duplicate expansion metadata key")
+    return obj
+
+
 def read(path):
     if path.stat().st_size>65536:
         raise ValueError("oversized expansion metadata")
     try:
-        data=json.loads(path.read_text(encoding="utf-8"))
+        data=json.loads(path.read_text(encoding="utf-8"),object_pairs_hook=_unique)
     except RecursionError as exc:
         raise ValueError("nested expansion metadata") from exc
     if not isinstance(data,dict):
         raise ValueError("expected expansion metadata")
+    # Earlier jobs omitted the task, the plan, or individual flags.
+    # A malformed present flag must never silently disable protection.
+    for name in ("plan", "task"):
+        if name in data and not isinstance(data[name], dict):
+            raise ValueError("invalid expansion " + name)
+    settings=data.get("task", {})
+    for key in ("protect_source", "deliver_rotate", "rich", "legacy",
+                "original_gamut", "auto_strength", "narrow_bands", "finish"):
+        if key in settings and type(settings[key]) is not bool:
+            raise ValueError("invalid expansion option " + key)
+    if "assets" in settings and not isinstance(settings["assets"], dict):
+        raise ValueError("invalid expansion assets")
     return data
 
 

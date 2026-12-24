@@ -29,3 +29,25 @@ MODELS = load("models")
 QUALITY = load("quality")
 PROTECTION = load("protection")
 COMPOSITION = load("composition")
+
+
+def rotate_delivery(args):
+    """Only landscape formats rotate. Presentation selects the border, never orientation."""
+    return (getattr(args, "deliver_rotate", DELIVERY_ROTATE_DEFAULT)
+            and args.format in DELIVERY_ROTATE_FORMATS)
+
+
+def presentation_scale(args):
+    if args.bar_scale is not None:
+        return args.bar_scale
+    return 1.0 if args.presentation == "phone" else 0.25
+
+
+def border_pixels(size, fmt, scale):
+    """One rounding path for expansion planning and the rendered canvas."""
+    f = FORMATS[fmt]
+    w, h = size
+    bar = f["bar"]
+    if f["matte"]:
+        return round(w * bar / (1 - 2 * bar)), round(h * bar / (1 - 2 * bar))
+    return 0, round(h * bar / (1 - 2 * bar) * scale)

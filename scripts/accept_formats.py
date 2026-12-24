@@ -6,6 +6,7 @@ import io
 import json
 import hashlib
 import tempfile
+import os
 from pathlib import Path
 from unittest.mock import patch
 from collections import Counter
@@ -19,7 +20,18 @@ from accept_finish import EXTRA
 class RowCache:
     """One atomic record per image and format, tied to the test inputs."""
     def __init__(self, folder, signature):
-        self.folder=folder/signature
+        # Keep both full SHA-256 identifiers. Use the Windows long-path
+        # namespace for the temporary file and the atomic rename together,
+        # without requiring a machine-wide LongPathsEnabled policy.
+        if os.name == "nt":
+            absolute = os.path.abspath(folder)
+            if not absolute.startswith(("\\\\?\\", "\\\\.\\")):
+                if absolute.startswith("\\\\"):
+                    absolute = "\\\\?\\UNC\\" + absolute[2:]
+                else:
+                    absolute = "\\\\?\\" + absolute
+            folder = Path(absolute)
+        self.folder = folder / signature
         self.folder.mkdir(parents=True,exist_ok=True)
         self.signature=signature
 
@@ -47,18 +59,23 @@ class RowCache:
             item.replace(self.path(row[:3]))
 
 
-def measure(src, f):
+def measure(src, f, *, rich=True):
     rect = vision.choose(src,f['ratio'],[])
     with contextlib.redirect_stdout(io.StringIO()) as log,contextlib.redirect_stderr(io.StringIO()) as detail:
         im,_ = c.compose(src,f['ratio'],'crop',min(480,rect[2]-rect[0]),.5,.5,rect)
-        scores = c.recommend(im,src,{})
+        selection = {}
+        scores = c.recommend(im,src,selection,rich=rich)
     key = next(iter(scores))
+    if key == "selective" or "mask" in selection:
+        raise RuntimeError("pixel-only replay unexpectedly used a subject model")
     info = dict(word.split('=',1) for word in log.getvalue().split())
+    if info.get("detector") != "pixels":
+        raise RuntimeError("pixel-only replay unexpectedly used a detector")
     trial = json.loads(detail.getvalue().split('trials=')[1].splitlines()[0])
     return [info['scene'],info['crop_scene'],key,matching.PROFILES[key][0],trial[key]['loss']]
 
 
-def replay(root,checkpoint=None):
+def replay(root,checkpoint=None,no_rich=False):
     cache=None
     reused=0
     if checkpoint:
@@ -66,7 +83,7 @@ def replay(root,checkpoint=None):
         if checkpoint.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
             raise ValueError("keep checkpoints outside the skill")
         signature=identity(argparse.Namespace(batch=root,fixtures=None,venv_python=None,
-                                              level="formats",strict_batch=True))
+                                              level="formats-ordinary" if no_rich else "formats-rich",strict_batch=True))
         cache=RowCache(checkpoint,signature)
     labels = json.loads(Path(__file__).with_name('brand_cases.json').read_text(encoding="utf-8"))
     counts = Counter()
@@ -84,7 +101,7 @@ def replay(root,checkpoint=None):
                     if src is None:
                         with Image.open(root/file) as raw:
                             src=c.working_rgb(raw,argparse.ArgumentParser())
-                    row=prefix+measure(src,f)
+                    row=prefix+measure(src,f,rich=not no_rich)
                     if cache:
                         cache.save(row)
                 else:
@@ -107,4 +124,5 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('root',type=Path)
     parser.add_argument('--checkpoint',type=Path,help='reuse verified image/format results outside skill')
+    parser.add_argument("--no-rich", action="store_true")
     replay(**vars(parser.parse_args()))

@@ -186,17 +186,39 @@ def protected_crop(args, p, im, ratio, subject_mask):
         args.expansion_source = digest(im)
         raise StartExpansion
     args.review = getattr(args,"review",False) or bool(composition.get("review"))
-    # Keep unpadded geometry through subsequent resizing. Crop safety margins
-    # describe composition and must never broaden the colour adjustment.
+    args.face_hints,args.skin_hints=colour_hints(detected,bodies,rect)
+    print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
+    return rect
+
+
+def colour_hints(detected,bodies,rect):
+    """Map original unpadded evidence into an arbitrary crop or extension."""
+    l,t,r,b=rect
     def relative(boxes):
         return tuple(((x-l)/(r-l),(y-t)/(b-t),(u-l)/(r-l),(v-t)/(b-t))
                      for x,y,u,v in boxes)
-    args.face_hints=relative(box for res in detected.values() for box in getattr(res,"raw_faces",()))
+    faces=relative(box for res in detected.values() for box in getattr(res,"raw_faces",()))
     # YOLOX supplies many overlapping boxes. Only collapse near-duplicates
     # for the colour mask, never for the conservative composition lock.
     from colour_balance import with_hints
     ordered=sorted(bodies,key=lambda a:(a[2]-a[0])*(a[3]-a[1]),reverse=True)
     people=with_hints((),relative(ordered),(1,1))
-    args.skin_hints=people+relative(getattr(detected.get("hand"),"boxes",()))
-    print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
-    return rect
+    return faces,people+relative(getattr(detected.get("hand"),"boxes",()))
+
+
+def restored_hints(original, origin, size):
+    """Re-establish studio protection on the losslessly verified original."""
+    import vision
+    from matching import person_area
+    detected=vision.detect(original)
+    vision.protected(detected,True)
+    bodies=[]
+    try:
+        person_area(original,boxes=bodies)
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise ValueError(f"body detector required for studio recovery: {exc}") from exc
+    x,y=origin
+    rect=(-x,-y,size[0]-x,size[1]-y)
+    faces,skin=colour_hints(detected,bodies,rect)
+    print(f"restored_protection=1 faces={len(faces)} body_hand={len(skin)}",file=sys.stderr)
+    return faces,skin

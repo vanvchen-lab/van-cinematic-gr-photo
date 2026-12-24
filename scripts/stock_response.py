@@ -1,0 +1,330 @@
+"""Reference-guided print colour. All functions operate on float32 strips.
+
+Luma controls print density. Perceptual hue and chroma use the D65 Oklab
+matrices (https://bottosson.github.io/posts/oklab/). The ICC boundary and
+the LUT domain remain sRGB. No detector or image statistics in static LUTs.
+"""
+import numpy as np
+
+
+def smooth(x):
+    x = np.clip(x, 0., 1.)
+    return x*x*(3.-2.*x)
+
+
+# The float32 libm kernels differ between operating systems. Evaluate
+# the non-polynomial functions in double precision, then round once to
+# the working dtype. Use the same path for photos, previews and cubes.
+def _power(x, exponent):
+    return np.power(x, exponent, dtype=np.float64).astype(x.dtype)
+
+
+def _root(x):
+    return np.cbrt(x, dtype=np.float64).astype(x.dtype)
+
+
+def _linear(x):
+    return np.where(x <= .04045, x/12.92, _power((x+.055)/1.055, 2.4))
+
+
+def _display(x):
+    return np.where(x <= .0031308, 12.92*x,
+                    1.055*_power(np.maximum(x, 0.), 1./2.4)-.055)
+
+
+def lab(rgb):
+    r, g, b = _linear(rgb).transpose(2, 0, 1)
+    l = _root(.4122214708*r + .5363325363*g + .0514459929*b)
+    m = _root(.2119034982*r + .6806995451*g + .1073969566*b)
+    s = _root(.0883024619*r + .2817188376*g + .6299787005*b)
+    return (.2104542553*l+.793617785*m-.0040720468*s,
+            1.9779984951*l-2.428592205*m+.4505937099*s,
+            .0259040371*l+.7827717662*m-.808675766*s)
+
+
+def display(L, a, b):
+    def cube(x):
+        return x*x*x
+    l = cube(L+.3963377774*a+.2158037573*b)
+    m = cube(L-.1055613458*a-.0638541728*b)
+    s = cube(L-.0894841775*a-1.2914855480*b)
+    return _display(np.stack((4.0767416621*l-3.3077115913*m+.2309699292*s,
+                              -1.2684380046*l+2.6097574011*m-.3413193965*s,
+                              -.0041960863*l-.7034186147*m+1.707614701*s), axis=2))
+
+
+def _centred(rgb):
+    y = .213*rgb[..., 0]+.715*rgb[..., 1]+.072*rgb[..., 2]
+    return rgb-y[..., None]
+
+
+def _sector(x, y, ca, sa, width):
+    """Feathered angular response, continuous across the hue wrap."""
+    return smooth((x*ca+y*sa-width)/(1.-width))
+
+
+def film_exposure(light):
+    """Ease the midtone curve for existing dark scenes, never for high key."""
+    stride = max(1, max(light.shape)//320)
+    mid = np.percentile(light[::stride, ::stride], 50)
+    return float(smooth((105.-mid)/76.))
+
+
+def film_print(rgb, luma, skin, tone, chroma, rich_gain, low_key):
+    """A single toe and shoulder, with colour density decoupled from exposure."""
+    span = np.ptp(rgb, axis=2)
+    ink = smooth((span-.012)/.075)
+    L, a, b = lab(rgb)
+    C = np.hypot(a, b, dtype=np.float64).astype(a.dtype)
+    denom = np.maximum(C, .0001)
+    u, v = a/denom, b/denom
+    leaf = _sector(u, v, -.7431, .6691, .48)
+    blue = _sector(u, v, -.5, -.8660, .30)
+    red = _sector(u, v, .8660, .5, .84)
+    amber = _sector(u, v, .4226, .9063, .83)
+    # A warm costume, sunset or lamp is not itself evidence of a face.
+    flesh = skin*smooth((.49-span)/.21)*smooth((luma-.045)/.19)
+    lamp = amber*smooth((luma-.36)/.32)
+    # The toe is a slope, never a clamp. The shoulder leaves visible detail
+    # in windows and lamps. Ease density on a scene already in low light.
+    base = np.clip(.83*luma+.17*tone, 0., 1.)
+    # Stronger midtone density for daylight. Keep detail in existing
+    # pools of low light without changing the toe from image to image.
+    curve = base/(1.+(2.54-1.09*low_key)*(1.-base))
+    # A shallow toe with nonzero slope, a denser midtone and a rounded
+    # shoulder. Raise bright sources relative to their surround, not whites
+    # across the whole frame. The derivative stays positive at the endpoints.
+    # A deep night scene already has broad black fields. Keep the
+    # matte toe but avoid flattening the entire surround into grey.
+    toe = .114-.023*low_key
+    squared = curve*curve
+    tone = toe+(.901-toe)*(curve+.80*(squared*squared)*(1.-curve))
+    # Separate light from the surrounding midtones without raising the
+    # print ceiling. The last slope remains positive for specular detail.
+    tone += (.105+.018*low_key)*smooth((base-.57)/.28)*(1.-smooth((base-.828)/.172))
+    # Separate the lit side from shaded clothing in the print itself.
+    # This is a global monotone response. It never invents a local key
+    # light, lifts someone out of silhouette or relights a detected face.
+    body = smooth((base-.065)/.31)*(1.-smooth((base-.47)/.26))
+    pool = smooth((base-.20)/.38)*(1.-smooth((base-.68)/.22))
+    tone -= (.024-.016*low_key)*body
+    tone += low_key*.058*pool
+    mid = 4.*luma*(1.-luma)
+    tone += mid*(.021*flesh+.040*lamp-.023*leaf)*ink
+
+    # Rotate only observed pigments. Avoid hard RGB gates, which caused
+    # false edges around a face and unstable interpolation between LUT nodes.
+    foliage = .62*leaf*(1.-flesh)
+    air = .43*blue*(1.-flesh)
+    flame = .38*lamp*(1.-flesh)
+    a += foliage*(-.530*C-a)+air*(-.819*C-a)+flame*(.423*C-a)
+    b += foliage*(.848*C-b)+air*(-.574*C-b)+flame*(.906*C-b)
+    density = .464-.114*blue-.091*leaf+.278*red+.185*amber
+    density += (.845-density)*flesh
+    density *= 1.-.22*smooth((C-.082)/.14)*(1.-.75*red)*(1.-.72*flesh)
+    if rich_gain is not None:
+        # The grain stock has just one R+ pass. The four coefficients are
+        # the same recipe controls used by the other stocks.
+        general, green_gain, sky_gain, red_gain = rich_gain
+        field = (smooth((span-.055)/.12)*smooth((.90-span)/.22)
+                 *smooth((luma-.16)/.20)*smooth((.89-luma)/.22)*(1.-skin))
+        density += field*4.4*(general+green_gain*leaf+sky_gain*blue+red_gain*red)
+    shadow = smooth((.50-luma)/.36)
+    high = smooth((luma-.42)/.42)
+    split = (1.-.82*flesh)*(1.-.46*red)
+    # An olive base in coloured shade, never a tint over the gray ramp.
+    # Preserve cool window light and the original light on the face.
+    a = density*a+split*(-.0066*shadow+.0040*high)
+    # Colour belongs to the exposure: a warm practical can glow while
+    # overcast skies, cool shirts and sunlit white fabric remain distinct.
+    b = density*b+split*(.019*shadow+.057*high*(1.-.93*blue))
+    dye = _centred(display(L, a, b))
+    developed = .91*dye+.09*_centred(chroma)
+    # Neutral-axis chromaticity is defined by the original illumination.
+    original = rgb-luma[..., None]
+    # Fade the dye smoothly towards the original illuminant in pale
+    # highlights. Tiny RGB differences in paper white must stay tiny.
+    paper = smooth((luma-.75)/.20)*smooth((.16-span)/.12)
+    return tone, original+(ink*(1.-.70*paper))[..., None]*(developed-original)
+
+
+def camera_print(key, rgb, luma, skin, tone, chroma):
+    """Pigment separation at the camera signature stage, before R+."""
+    gr = key in ('positive', 'vivid', 'gr_snap', 'gr_night')
+    if not gr and key not in ('sony_fl','sony_vv2','canon_portrait','canon_land',
+                              'fuji_chrome','fuji_velvia','fuji_reala'):
+        return tone, chroma
+    r,g,b = rgb.transpose(2,0,1)
+    span = np.ptp(rgb,axis=2)
+    colour = smooth((span-.085)/.17)
+    density = colour*smooth((luma-.055)/.18)*smooth((.96-luma)/.21)
+    warm = smooth((r-g-.04)/.19)*smooth((r-b-.06)/.17)
+    paint = warm*(1.-skin*smooth((.54-span)/.22))
+    green = smooth((g-b-.02)/.17)*smooth((g-r+.055)/.19)*(1.-skin)
+    sky = smooth((b-r-.035)/.24)*smooth((b-g+.015)/.11)*smooth((g-r)/.15)
+    original = rgb-luma[...,None]
+    if gr:
+        # Reduce coloured haze in deep shade. Keep reds dense and separate
+        # small red-orange pigments from complexions and white lettering.
+        shade = smooth((.33-luma)/.29)*(1.-.85*skin)
+        chroma += (.36*shade)[...,None]*(original-chroma)
+        strength = {'gr_snap':1.,'positive':.85,'vivid':.65,'gr_night':.74}[key]
+        field = density*strength
+        tone -= field*(.014*paint+.008*green)
+        # Open an already saturated sky before the gamut knee. It keeps
+        # blue gradients out of the hard red-channel toe, retaining clouds.
+        cobalt = sky*smooth((span-.23)/.32)*field
+        tone += .058*cobalt*smooth((.82-luma)/.42)
+        chroma *= (1.-.070*cobalt)[..., None]
+        red = field*paint
+        chroma += red[...,None]*(.085*original+np.float32([.016,-.004,-.010]))
+        chroma += (field*green)[...,None]*(np.float32([.015,.001,-.012])-.052*chroma)
+        # Keep the sky between cyan and violet with a smooth hue limiter.
+        chroma += (.17*field*sky)[...,None]*(original-chroma)
+    elif key.startswith('sony_'):
+        # Keep sunlight blue on FL, retaining the cyan cast in water.
+        clear = sky*smooth((b-g-.028)/.13)
+        strength = .34 if key=='sony_fl' else .17
+        chroma += (strength*density*clear)[...,None]*(original-chroma)
+        chroma *= (1.-.045*green*density)[...,None]
+    elif key.startswith('canon_'):
+        lit = skin*smooth((luma-.30)/.28)*smooth((.58-span)/.29)
+        chroma += (.30*lit)[...,None]*(original-chroma)
+        tone += .010*lit*(luma-tone)
+        if key=='canon_land':
+            chroma += (density*green)[...,None]*np.float32([.012,.001,-.009])
+    else:
+        depth = {'fuji_chrome':1.,'fuji_velvia':.76,'fuji_reala':.48}[key]
+        ink = density*depth
+        tone -= ink*(.011*paint+.006*green)
+        chroma += (ink*green)[...,None]*(np.float32([.012,.002,-.008])-.062*chroma)
+        chroma += (.06*ink*paint)[...,None]*original
+    return np.clip(tone,0,1),chroma
+
+def stock_finish(key, rgb, y, skin, tone, chroma, rich, night_delta=None):
+    '''Guard the final print, after R+ can no longer amplify a hue turn.
+
+    Only compare a channel's relative position within its own colour.
+    A common change in display luma is not a hue error. Foliage, blue
+    sky and cyan water therefore have different limits.
+    '''
+    gr = key in ('gr_snap','gr_night','positive','vivid','flash')
+    soft = key in ('print400','negative','gr_mist','retro')
+    if not (gr or soft or key in ('sony_fl','sony_vv2','fuji_chrome','fuji_velvia',
+                                   'fuji_reala','canon_land','canon_portrait')):
+        return tone, chroma
+    r,g,b = rgb.transpose(2,0,1)
+    span = np.ptp(rgb,axis=2)
+    original = rgb-y[...,None]
+    colour = smooth((span-.042)/.145)
+    space = smooth((y-.05)/.17)*smooth((.965-y)/.17)
+    protect = skin*smooth((.54-span)/.26)
+    pigment = colour*space*(1.-protect)
+    if soft:
+        # Keep the brown base of Negative, the brighter whites of Print
+        # and the lower contrast of Mist. No second Film Grit toe or grain.
+        amount = {'print400':1.,'negative':.82,'gr_mist':.64,'retro':.58}[key]
+        dark = smooth((.38-y)/.32)
+        bright = smooth((y-.69)/.29)
+        tone += amount*(.012*dark-.014*bright)*(1.-.68*protect)
+        dye = pigment*amount
+        shade = dark*dye
+        amber = bright*dye*smooth((r-b+.10)/.24)
+        chroma = chroma*(1.-.061*dye)[...,None]
+        chroma += shade[...,None]*np.float32([-.003,.003,-.012])
+        chroma += amber[...,None]*np.float32([.013,-.002,-.018])
+        return np.clip(tone,0,1), chroma
+    if gr:
+        # Keep the dark response of GR without allowing silver paint and
+        # dark cloth to take on the same blue as a lit street sign.
+        shade = smooth((.38-y)/.26)*(1.-.78*skin)
+        pull = shade*(.30+.50*smooth((.24-span)/.18))
+        # Restoring the raw shadow colour here would also put the noise
+        # removed by GR Night back into the image. The edge-aware residual
+        # contains chroma only and is absent from static LUT sampling.
+        shade_reference = original if night_delta is None else original+night_delta
+        chroma += pull[...,None]*(shade_reference-chroma)
+        # Recover the luminosity lost when a red primary hits the gamut
+        # limit. Raising saturation alone makes a clipped red even darker.
+        ink = smooth((r-g-.13)/.28)*smooth((r-b-.19)/.32)
+        ink *= smooth((g-b+.15)/.20)*pigment
+        weight = {'gr_snap':1.,'positive':.80,'gr_night':.75,'flash':.55,'vivid':.65}[key]
+        ink *= weight
+        tone += ink*(.53*np.maximum(0.,y-tone)+.009)
+        target = 1.16*original+np.float32([.026,.004,-.045])
+        chroma += (.57*ink)[...,None]*(target-chroma)
+    if key == 'canon_portrait':
+        # Leave reflected light on skin. Paper white and colourless coats
+        # have no pigment for the warm portrait rendering to amplify.
+        pale = smooth((y-.60)/.23)*smooth((.17-span)/.12)
+        chroma += (.34*pale)[...,None]*(original-chroma)
+        # Portrait needs a quieter backdrop than Landscape. Damp only
+        # added green dye in coloured leaves, leaving the skin locus alone.
+        leafy = smooth((g-b-.025)/.15)*smooth((g-r+.012)/.10)*pigment
+        chroma += (.61*leafy)[...,None]*(original-chroma)
+        return tone,chroma
+    if key not in ('flash','fuji_chrome','fuji_reala'):
+        # A sky can be cyan in the source. Cap only the newly introduced
+        # rotation, so a blue gradient doesn't acquire a cyan or violet rim.
+        sky = smooth((b-g-.035)/.16)*smooth((g-r-.017)/.15)*pigment
+        if key in ('positive','vivid') and not rich:
+            sky *= .11
+        cr,cg,cb = chroma.transpose(2,0,1)
+        size = np.maximum(0.,cb-cr)
+        position = (g-r)/np.maximum(.02,b-r)
+        error = (cg-cr)-size*position
+        slack = .038*size
+        excess = np.maximum(0.,np.abs(error)-slack)
+        fix = sky*np.sign(error)*excess*excess/(excess+.015)
+        chroma += (.80*fix)[...,None]*np.float32([.715,-.285,.715])
+    # Prevent ochre grass in hard sunlight and neon green in the shade.
+    # Restrict the correction to true yellow-green. Keep aqua separate.
+    green = smooth((g-b-.04)/.16)*smooth((g-r+.014)/.095)
+    green *= smooth((r-b+.10)/.14)*pigment
+    if key in ('sony_fl','sony_vv2','canon_land','fuji_velvia'):
+        weight = .13
+    elif gr:
+        weight = .18
+    else:
+        weight = .11
+    cr,cg,cb = chroma.transpose(2,0,1)
+    extent = np.maximum(0.,cg-cb)
+    desired = np.minimum(.64,(g-r)/np.maximum(.02,g-b))*extent
+    yellow = np.maximum(0.,desired-(cg-cr)-.05*extent)
+    shift = .77*green*yellow*yellow/(.014+yellow)
+    chroma += shift[...,None]*np.float32([-.787,.213,.213])
+    chroma *= (1.-weight*green*smooth((extent-.205)/.29))[...,None]
+    return np.clip(tone,0,1), chroma
+
+def pigment_support(pixels):
+    """Coverage of cool surfaces, measured once before any grading."""
+    step = max(1, max(pixels.shape[:2])//240)
+    sample = pixels[::step, ::step].astype(np.float32)/255.
+    r,g,b = sample.transpose(2,0,1)
+    t = .213*r+.715*g+.072*b
+    usable = (t>.16) & (t<.87)
+    air = usable & (b>g+.024) & (g>r+.02)
+    leaf = usable & (g>b+.040) & (g>r-.008)
+    return (float(smooth((air.mean()-.028)/.175)),
+            float(smooth((leaf.mean()-.025)/.16)))
+
+
+def quiet_fields(source, developed, coverage, key):
+    """Reserve pigment density for warm accents on the rich GR print.
+
+    Only expansive foliage or blue fields have a surround effect. A small
+    fabric patch should keep its colour and a grey sky should stay grey.
+    Shrink distance to the developed neutral axis, leaving luma unchanged.
+    """
+    air, leaf = coverage
+    if not (air or leaf):
+        return developed
+    r,g,b = source.transpose(2,0,1)
+    blue = smooth((b-g-.005)/.060)*smooth((g-r+.012)/.069)
+    turf = smooth((g-b-.022)/.084)*smooth((g-r+.034)/.095)
+    level = .213*developed[...,0]+.715*developed[...,1]+.072*developed[...,2]
+    density = smooth((np.ptp(developed,axis=2)-.100)/.180)
+    usable = smooth((level-.064)/.18)*smooth((.97-level)/.15)
+    factor = {"positive":.88, "gr_snap":1., "vivid":.64, "gr_night":.45}[key]
+    amount = factor*usable*density*np.maximum(air*.145*blue, leaf*.180*turf)
+    return developed+amount[...,None]*(level[...,None]-developed)

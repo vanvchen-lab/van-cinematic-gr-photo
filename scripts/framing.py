@@ -2,7 +2,7 @@ import math
 import numpy as np
 import sys
 from PIL import Image
-from photo_config import FORMATS
+from photo_config import FORMATS, border_pixels
 from safeguards import budget
 
 
@@ -64,19 +64,11 @@ def crop_to_ratio(im, ratio, focal_y=0.5, focal_x=0.5):
 
 
 def letterbox(content, fmt, bar_scale=1.0):
-    f = FORMATS[fmt]
     w, h = content.size
-    if f["matte"]:
-        # 2:1 canvas, border ~5.5% each side; content ratio already 2:1
-        bw = round(w * f["bar"] / (1-2*f["bar"]))
-        bh = round(h * f["bar"] / (1-2*f["bar"]))  # border = 5.5% of canvas
-        canvas = Image.new("RGB", budget((w + 2 * bw, h + 2 * bh)), (14, 14, 14))
-        canvas.paste(content, (bw, bh))
-        return canvas
-    # Phone uses 16.6% per bar. Landscape defaults to 0.25 of that thickness (~5.55%).
-    bar = round(h * f["bar"] / (1 - 2 * f["bar"]) * bar_scale)
-    canvas = Image.new("RGB", budget((w, h + 2 * bar)), (0, 0, 0))
-    canvas.paste(content, (0, bar))
+    bw, bh = border_pixels(content.size, fmt, bar_scale)
+    shade = 14 if FORMATS[fmt]["matte"] else 0
+    canvas = Image.new("RGB", budget((w + 2 * bw, h + 2 * bh)), (shade,) * 3)
+    canvas.paste(content, (bw, bh))
     return canvas
 
 
@@ -150,6 +142,9 @@ def composition_grid(im, kind="thirds"):
 def compose(im, ratio, fit, width, fy, fx, rect=None):
     if fit == "crop":
         photo = im.crop(rect) if rect is not None else crop_to_ratio(im, ratio, fy, fx)
+        if im.mode=="RGB":
+            loss=1.-photo.width*photo.height/(im.width*im.height)
+            print(f"crop_loss={loss:.6f}",file=sys.stderr)
         if width > photo.width:
             raise ValueError(f"--width would upscale crop beyond {photo.width}px")
         if width and width != photo.width:

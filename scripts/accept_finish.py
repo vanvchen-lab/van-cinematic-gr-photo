@@ -21,7 +21,8 @@ EXTRA = {
 
 
 def replay(root, out):
-    import cv2
+    from native_runtime import opencv
+    cv2 = opencv()
     cv2.setNumThreads(1)
     labels = json.loads(Path(__file__).with_name("brand_cases.json").read_text(encoding="utf-8"))
     paths = sorted(root.glob("in-*.jpg"))
@@ -61,7 +62,7 @@ def replay(root, out):
                 # The fallback render must not re-enable the face model after the
                 # simulated detector outage used during candidate selection.
                 photo = c.grade(src,key,finish=True,rich=True,subject_mask=selection.get("mask"),
-                                faces=() if mode=="pixels" else None)
+                                faces=() if mode=="pixels" else None, face_unavailable=mode=="pixels")
                 writer.writerow([p.stem,mode,scene,key,det,*[v for pair in zip(stats(src),stats(photo)) for v in pair]])
                 stream.flush()
                 photo.save(out/f"{p.stem}-{mode}.png")

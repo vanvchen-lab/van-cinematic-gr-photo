@@ -101,23 +101,32 @@ def prominent(size,candidates):
     return tuple(fn(b[i] for b in same) for i,fn in enumerate([min,min,max,max]))
 
 
+def _checked_detector(path, digest, load):
+    """Only pass the bytes that matched the packaged detector's digest."""
+    from pathlib import Path
+    import hashlib
+    blob = Path(path).read_bytes()
+    if hashlib.sha256(blob).hexdigest() != digest:
+        raise RuntimeError("YOLOX digest mismatch")
+    return load(blob)
+
+
 def person_area(im, *, boxes=None, props=None, objects=None):
     """Largest confident COCO person, relative to unpadded image area."""
     from pathlib import Path
-    import cv2
-    model = Path(__file__).resolve().parents[1]/"models/object_detection_yolox_2022nov.onnx"
+    from native_runtime import opencv
+    cv2 = opencv()
+    from photo_config import MODELS
+    filename, digest = MODELS["bundled_yolox"]
+    model = Path(__file__).resolve().parents[1]/"models"/filename
     if not model.is_file():
         raise RuntimeError("YOLOX model missing")
     try:
         # OpenCV's Windows ONNX reader has the same non-ASCII path limitation
         # as MediaPipe.  Cache by the file identity, while loading bytes into
         # the native reader so the skill works from Unicode directories.
-        stat = model.stat()
-        key = (os.getpid(), model, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-        if getattr(_net_state, "key", None) != key:
-            _net_state.net = cv2.dnn.readNetFromONNX(model.read_bytes())
-            _net_state.key = key
-        net = _net_state.net
+        net = _person_net(model, lambda p: _checked_detector(
+            p, digest, cv2.dnn.readNetFromONNX))
     except cv2.error as exc:
         raise RuntimeError("YOLOX unavailable") from exc
     scale = 640/max(im.size)
@@ -204,6 +213,37 @@ def _visible_area(people, indices, stride, size):
     lo,hi = _bounds(people,indices,stride,size)
     extent = hi-lo
     return float(extent.prod(axis=1).max() / (size[0]*size[1]))
+
+
+def _low_key_lights(y, person):
+    """Small bright clusters in a dark environment, not an entire sky."""
+    if person > .19 or y.mean() > .305 or (y < .26).mean() < .56:
+        return False
+    lights = y > .76
+    if not .001 <= lights.mean() <= .052:
+        return False
+    # Require support across adjacent pixels and dark surrounding zones.
+    support = (lights[1:,:]&lights[:-1,:]).sum() + (lights[:,1:]&lights[:,:-1]).sum()
+    if support < .50*lights.sum():
+        return False
+    patches = y.reshape(9,10,12,10).transpose(0,2,1,3)
+    return bool(((patches.max((2,3)) > .76)&(patches.mean((2,3)) < .40)).sum() >= 2)
+
+
+def _practical_fit(y, r, b, person):
+    """Affinity for small warm practicals rather than a luminous sky.
+
+    A large bright swath, saturated flood or an almost black frame is
+    weak evidence. A small figure can support the story, never create it.
+    """
+    hot=y>.76
+    if not hot.any():
+        return 0.
+    warmth = float(np.median((r-b)[hot]))
+    lift = float(np.clip((warmth+.03)/.20,0.,1.))
+    spread = float(np.clip((.235-(y>.45).mean())/.13,0.,1.))
+    room = float(np.clip((y.mean()-.045)/.055,0.,1.))
+    return lift*spread*room*(.72+.28*float(np.clip(person/.045,0.,1.)))
 
 
 def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False, face_hints=()):
@@ -337,6 +377,15 @@ def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False, f
     blocks=spread.reshape(9,10,12,10).mean((1,3))
     accent=blocks.max()>.25 and sat<.052
     neutral=spread.max()==0 or (sat<.012 and blocks.max()<.025 and not night)
+    if detector=="pixels" and sat<.052 and not neutral:
+        # A small patch of actual warm colour in a nearly monochrome
+        # scene can be a person. Keep colour as an automatic alternative,
+        # without registering a synthetic face or changing a manual look.
+        flesh = (r-g>.026) & (r-b>.048) & (g-b>-.033) & (g-b<.17)
+        flesh &= (y>.12) & (y<.95) & (spread<.48)
+        skin_blocks = flesh.reshape(9,10,12,10).mean((1,3))
+        if flesh.mean()>.007 and skin_blocks.max()>.34:
+            accent=True
     if neutral:
         scene="gray"
     elif (face and mean>.14) or (isolated and not night) or ((subject or skin_hint) and not (sunset or dawn)):
@@ -397,6 +446,17 @@ def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False, f
         if name == "hicontrast" and scene == "gray":
             penalty += min(16., 80*max(0., ((y>.02) & (y<.214)).mean()-.10))
         scores[name] = max(0.,100-penalty-32*abs(mean-m)-55*abs(std-c)-42*abs(sat-s))
+    story = scene in ("night","street","portrait","backlit") and _low_key_lights(y,person)
+    if story:
+        # Compete in trials, never override scene classification, the winning
+        # profile, an explicit recipe, or a subject-colour mask.
+        floor = sorted(scores.values(),reverse=True)[3]
+        ceiling = max(scores.values())-.5
+        affinity = _practical_fit(y,r,b,person)
+        for key,offset in (("film_grit",.28),("negative",.12)):
+            base = min(ceiling,floor+offset)
+            weight = affinity if key=="film_grit" else .48*affinity
+            scores[key] = max(scores[key],base+weight*(ceiling-base))
     ordered = dict(sorted(scores.items(), key=lambda item:-item[1]))
     if (selection is not None and subject_mask is None and scene=="portrait"
             and light!="spot" and (face or person>.22) and sat>.05):
@@ -416,7 +476,7 @@ def rank(im, *, subject_mask=None, selection=None, evidence=None, quiet=False, f
         def project(boxes):
             return [tuple(c*im.size[i%2]/thumb.size[i%2] for i,c in enumerate(box))
                     for box in boxes]
-        evidence.update(scene=scene,light=light,detector=detector,
+        evidence.update(scene=scene,light=light,detector=detector,low_key_lights=story,
                         faces=project(faces),bodies=project(bodies),
                         scene_faces=project(scene_faces))
     if quiet:

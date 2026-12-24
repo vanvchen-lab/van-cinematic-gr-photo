@@ -37,7 +37,14 @@ def _regional_review(source, graded, name, report, bodies):
         limits["background_chroma"]=6.
     else:
         metrics=assess(probe,rendered,faces,rich=report["rich"],bodies=people,matte=report.get("matte"))
-        limits.update(sky=3.,foliage=3.)
+        limits.update(sky=3.,foliage=3., face_highlight=QUALITY["face_highlight_change"])
+        values.update({k:round(float(metrics[k]),4) for k in
+                       ("face_highlight","sky_hue","mean_drop","daylight_drop","green_guard")})
+        if name!="film_grit":
+            # Film Grit intentionally compresses daylight as a dense print.
+            # The metrics still appear for visual review of a manual choice.
+            limits.update(daylight_drop=QUALITY["daylight_drop_percent"],
+                          sky_hue=QUALITY["sky_hue_degrees"])
     keys=("skin","face_dim","face_shift","sky","sky_area","sky_gain",
           "foliage","foliage_area","foliage_gain")
     values.update({k:round(float(metrics[k]),4) for k in keys})

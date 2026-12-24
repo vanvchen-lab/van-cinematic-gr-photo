@@ -37,6 +37,7 @@
 - merge 生成图尺寸必须与 meta 画布完全一致：生成时缩小过画布（如 2656×998），merge 前先把生成图放大回 meta 的 canvas 尺寸再 merge，否则报 invalid dimensions 直接拒绝（2026-12-21 实测）。
 - merge 使用同一输入及相同去边、校正参数。检查尺寸、坐标、原区 SHA-256 和亮度对齐，全图、两侧各 32 列及紧邻接缝的 8 列按结构搜索最多 ±16 px，拒绝明显错位。低纹理或结构不确定时依 manual review 提示人工对齐。整块贴回并回读，changed_pixels 和 max_delta 必须同时为零。接缝各取最多 16 列，逐行 RGB 均值的平均绝对差大于 24 或横纵梯度强度差大于 12 打印 WARNING。跨缝跳变超过 36 且超过邻域中位梯度四倍、三列内回落并连续至少 8 行也报警，stripe_rows 为最长连续行数。按下文分级处置，未报警也要在 100% 和 200% 检查几何、重影和主体。
 - DRC 限制黑位抬升，清晰度以当前亮度和邻域极值限幅，最后统一加粒。黑白配方以灰度混合。LUT 固定曝光适配，跳过空间操作。烘焙先逐节点验证乱序不变与文件回读。
+- 配方族影调单独验收。GR/Positive 族检查扎实黑位、红橙密度和天空防偏紫，`film_grit` 检查抬黑、压高光、墨绿暗部、琥珀高光和粗颗粒可见度。人物复核优先看脸、颈部、手、发丝与服装纹理，不能只看全局统计。
 - 在 skill 目录依次运行 `python3 scripts/bake_luts.py`、`python3 scripts/test_cinematic_frame.py`、`python3 scripts/test_audit.py`。最后一条可追加审计批次目录，按 scripts/batch.json 逐张检查，缺失及未列样本单报。固定图集按种子 7 和规则生成，无需另存原片。
 
 
@@ -107,3 +108,13 @@ merge 在写入前检查。最终 frame 加 `--seam-meta 本轮画布_meta.json`
 ## 测试断点续跑
 
 quick、full 和 release 都可使用技能目录外的新目录保存每组日志与校验。先运行 `python scripts/run_tests.py --level quick --evidence ../van-quick-01`，中断后用原命令追加 `--resume`。运行环境、脚本、活动 LUT、测试素材或模型变化后，另建目录复测。恢复时仅复用退出码为零且日志校验匹配的项目。失败、缺失和损坏的记录重新执行。此前未保存证据的运行无法追加恢复。完整发布测试还要传入原图、模型测试素材、解释器路径，并为证据和中间图预留空间。
+
+## v20 验收补充
+
+- 安装与三张实拍回放见[安装与诊断](installation.md)。`scripts/check_rule_sync.py` 核对包内规则与运行时默认值，外部交接和记忆由人对照[核对清单](rule-sync-checklist.md)。
+- 普通与 rich-v3 各含 37 张全局静态表，`selective` 依赖蒙版。当前 33³ 表用 float32 节点、六位小数、LF 换行。预览和成片直接运行脚本。渲染中的遮罩、亮度自适应、胶片光晕和颗粒无法放入静态表。旧 `original-gamut` 字节验证沿用历史格式。
+- 开发时普通和 rich 均运行 `bake_luts.py`，再运行 `verify_luts.py --rebake`，在临时目录复烘并比对。分发时保留两个 manifest 分别指向的隐藏 `.generation-*` 目录。对解压包运行 `verify_luts.py --distribution`，该模式拒绝多余的历史快照。使用全新目录接收，不要把不同版本合并。
+- 日间整体压暗、亮脸变化与有效蓝天色相按 `config/quality.json` 判定。运行时天空检查使用 Oklab。CIELAB 色相与 ΔE00 可作离线补充，两种色相角不能共用结论。遇到 `strength_review` 请查 `strength_regions` 和原图，处理后再交付。
+- 接缝检查分别考虑纹理错位、整体曝光台阶、局部黑白条、连续边线及自然焦点过渡。小面积位移、沿真实亮边的局部曝光异常可能漏检，仍须人工检查。扩图日志 `added_ratio` 以原图面积为分母，`generated_share` 以扩后画布面积为分母。
+- 统计回放须区分无需模型的像素裁切与严格保护的 Studio。后者的 `pending_generation` 只表示补景任务已生成。完整旧批次需要 `scripts/batch.json` 中的 15 张合成图、3 张夜景原片、6 张历史手机成片。缺少任意一张时不能签为完整通过。
+- Windows 的 `accept_formats.py --checkpoint` 支持深层中文目录。临时记录和目标文件使用同一长路径，缓存继续核对输入与行内容的完整摘要。将证据目录放在 Skill 外。普通与 rich 回放分开记录，不混用。

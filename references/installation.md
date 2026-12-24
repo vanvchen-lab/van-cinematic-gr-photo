@@ -1,11 +1,40 @@
-# 安装和诊断
+# 安装与诊断
 
-在技能根目录运行。基础调色依赖 Pillow 和 NumPy。智能流程使用完整环境。完整安装时加 `--matting --depth` 安装 MODNet 和 MiDaS，默认安装可省略这两个可选模型。
+使用 Python 3.12 64 位，解压到全新目录。在包含 SKILL.md 的根目录运行。安装器创建独立环境，核对模型、字体、依赖和随包 LUT，再进行推理、严格自检与出图。不要移植其他操作系统或旧版本的虚拟环境。既有解释器可用 `--venv` 指定，先用 `--inspect` 检查。遇到已安装的不同 OpenCV 发行包时改用新的环境目录。
 
-Linux 或 macOS 使用 `./setup.sh --matting --depth`，Windows PowerShell 使用 `python setup_env.py --matting --depth`。新环境的解释器通常在 .venv/bin/python 或 .venv/Scripts/python.exe。本机使用 ~/.venvs/van-cinematic-gr-photo/bin/python。手动指定环境时给安装器传 `--venv`，之后始终使用同一解释器。
+## Linux
 
-运行 `python scripts/cinematic_frame.py --self-check --strict --full-models` 验证两种增强模型和标准检测器。标准环境去掉 `--full-models`，缺少可选模型时会明确提示。推理失败先检查解释器、VAN_MODEL_DIR、依赖和权重校验，再重试。禁止静默切换到中心裁切。基础安装仅适用于显式选择的手动流程。
+```bash
+PYTHON=python3.12 ./setup.sh --matting --depth
+PY=.venv/bin/python
+"$PY" -B scripts/cinematic_frame.py --self-check --strict --full-models
+"$PY" -B scripts/verify_luts.py --distribution
+"$PY" -B scripts/check_rule_sync.py
+```
 
-保护人物、扩图和交付仍须复核原片。模型推理通过只说明能调用。平台安装细节、版本和历史复测见[技术记录](verification.md)。
+如果解压工具丢掉了脚本执行位，可用 `PYTHON=python3.12 sh setup.sh --matting --depth`。通过 `VAN_ASSET_CACHE` 可指定已下载并核验的同名权重、许可、字体和 Linux 库包。pip 依赖另需下载或平台对应的离线 wheel。使用默认设置时不需要参考图库、开发用脚本或 GitHub 项目路径。安装可能需要网络，完成后本地调色与构图不向外发送照片。
 
-已有安装可运行 `python setup_env.py --inspect --venv ~/.venvs/van-cinematic-gr-photo` 查看目标解释器、环境和资源，再用目标 Python 做严格推理检查。quick 用于快速检查，full 为常规测试。完整发布检查用 `python scripts/run_tests.py --level release --batch 原图目录 --fixtures 测试素材目录 --venv-python 目标解释器 --evidence 新证据目录`。需要历史回归素材和外部质量工具。缺失或跳过的项目单独列出。
+## Windows PowerShell
+
+在目标盘解压，用该盘上的独立虚拟环境，临时目录和下载缓存也可放在同一盘。直接运行 `python setup_env.py --matting --depth`，或调用 `./setup.ps1 --matting --depth`。使用 `$env:PYTHON` 指定启动解释器。安装后执行 `& .\.venv\Scripts\python.exe -B scripts/cinematic_frame.py --self-check --strict --full-models`。其他命令只需替换解释器。
+
+## 能力与故障处理
+
+- 默认模式提供基础与智能流程、验收依赖。`--no-acceptance` 省去仅用于色彩和图像质量验收的附加库，保留照片运行环境。两者均可选装 `--matting` 的 MODNet 和 `--depth` 的 MiDaS。两项均装好才加 `--full-models`。默认环境使用 `--self-check --strict`。
+- `--core` 仅装 Pillow 与 NumPy，可显式 `--classic --rich` 作手动试色与取景，不能代替 Studio 严格主体保护。检测不可用时的像素保护不能定位整张脸、手或饰物。若严格检测失败，请修复环境后再运行。
+- `--inspect` 检查已有环境，例如 `PYTHON=python3.12 ./setup.sh --venv .venv --inspect --matting --depth`。先核实目标解释器、`VAN_MODEL_DIR`、`VAN_CJK_FONT` 与模型哈希。外部模型目录按只读处理。中文路径下的 YuNet、YOLOX 使用内存加载。安装器首先尝试系统库，在受支持的 Linux x86_64 环境按需校验、提取缺少的动态库到当前 venv。其他架构或不兼容系统按诊断安装原生库。
+- 画布、蒙版与任务文件由脚本产生。补景需独立图像编辑工具或已生成的背景，须合并复验后才能算成片。
+
+## 接收方实拍回放
+
+在技能目录下运行，替换路径并使用技能目录以外的全新输出目录。若未装增强模型，去掉 `--full-models` 并明确说明安装档位。
+
+```bash
+"$PY" -B scripts/accept_delivery.py --archive /path/skill.zip --full-models \
+  --portrait /path/portrait.jpg --night /path/night.jpg \
+  --landscape /path/landscape.jpg --out /path/new-review
+```
+
+脚本检查压缩包文件与安装位置是否一致、规则、LUT 和实际推理，输出四种画幅的同源方向对照、品牌和胶片样图、三次独立 Studio 处理。固定样图使用 pad 保全内容，Studio 使用默认智能取景。读 `summary.json` 查看每步命令、退出码和日志，区分 `pending` 与 `review`。脚本通过只表示检查成立，成片仍需按原尺寸核对。脚本不会上传文件。反馈时附必要的原图和输出、版本与错误记录，先确认日志路径和照片的分享范围。
+
+常规维护可运行 `scripts/run_tests.py --level quick` 或 `--level full`。完整发布检查用 `scripts/run_tests.py --level release --batch 原图及旧样本目录 --fixtures 测试素材目录 --venv-python 目标解释器 --evidence 新证据目录`。该档还需要完整历史批次、验收依赖和 ssimulacra2。缺失、跳过和不通过分别记录。

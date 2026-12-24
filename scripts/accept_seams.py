@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import io
 import math
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -71,7 +72,7 @@ if __name__ == "__main__":
     parser.add_argument("image")
     parser.add_argument("x", type=int)
     parser.add_argument("y", type=int)
-    parser.add_argument("--tool", default="ssimulacra2")
+    parser.add_argument("--tool", default=os.getenv("VAN_SSIMULACRA2") or "ssimulacra2")
     args = parser.parse_args()
     with Image.open(args.image) as raw:
         im = working_rgb(raw, parser)

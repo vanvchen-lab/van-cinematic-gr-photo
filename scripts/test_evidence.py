@@ -70,3 +70,28 @@ with TemporaryDirectory() as tmp:
     cache.save(row)
     assert cache.load(row[:3])==row
 print("format checkpoint PASS")
+
+
+# A production evidence directory with a 64-character signature and a full
+# row digest exceeds legacy MAX_PATH even under a normal project directory.
+with TemporaryDirectory() as tmp:
+    checkpoint = Path(tmp) / ("长路径-" + "r" * max(4, 135 - len(tmp)))
+    signature = "a" * 64
+    cache = RowCache(checkpoint, signature)
+    row = ["long-name.jpg", "main", "xpan", "street", "street", "positive", "street", 0.25]
+    target = cache.path(row[:3])
+    assert len(str(checkpoint / signature / target.name)) >= 260
+    assert len(target.stem) == 64 and target.parent.name == signature
+    try:
+        cache.save(row)
+        assert RowCache(checkpoint, signature).load(row[:3]) == row
+        row[-1] = 0.5
+        cache.save(row)
+        assert cache.load(row[:3]) == row
+        assert list(cache.folder.iterdir()) == [target]
+        target.write_text("broken", encoding="utf-8")
+        assert cache.load(row[:3]) is None
+    finally:
+        target.unlink(missing_ok=True)
+        cache.folder.rmdir()
+print("long Unicode checkpoint, atomic replacement and readback PASS")

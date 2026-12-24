@@ -26,6 +26,7 @@
       "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958"
     ]
   ],
+  "bundled_yolox": ["object_detection_yolox_2022nov.onnx", "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"],
   "detectors": {
     "face": "blaze_face_short_range.tflite",
     "hand": "hand_landmarker.task",

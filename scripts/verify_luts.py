@@ -10,23 +10,67 @@ from unittest.mock import patch
 import bake_luts
 
 
-def verify(folder,expected=None):
-    manifest=(folder/'manifest.json').read_bytes()
-    data=json.loads(manifest)
-    generation=data['generation']
-    if not re.fullmatch(r'\.generation-[a-zA-Z0-9_-]+',generation):
+def _member(path, *, directory=False):
+    if (path.is_symlink() or (hasattr(path,'is_junction') and path.is_junction())
+            or not (path.is_dir() if directory else path.is_file())):
+        raise ValueError('missing or linked LUT member '+str(path))
+    return path
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate key in LUT manifest')
+    return result
+
+
+def verify(folder,expected=None,*,distribution=False):
+    _member(folder,directory=True)
+    manifest = _member(folder/'manifest.json').read_bytes()
+    if b'\r' in manifest or manifest.startswith(b'\xef\xbb\xbf'):
+        raise ValueError('manifest must be UTF-8 LF without BOM')
+    data = json.loads(manifest.decode('utf-8'), object_pairs_hook=_unique)
+    required = {'domain','size','profiles','spatial_only','files','generation'}
+    if not isinstance(data,dict) or set(data)!=required:
+        raise ValueError('invalid LUT manifest keys')
+    generation = data['generation']
+    if not isinstance(generation,str) or not re.fullmatch(r'\.generation-[a-zA-Z0-9_-]+',generation):
         raise ValueError('invalid LUT generation')
-    active=folder/generation
-    if active.is_symlink() or (active/'manifest.json').read_bytes()!=manifest:
+    active = _member(folder/generation,directory=True)
+    if _member(active/'manifest.json').read_bytes()!=manifest:
         raise ValueError('manifest snapshot mismatch')
-    files={f'van-{k}.cube' for k in bake_luts.RECIPES}
-    if not (len(files)==len(bake_luts.RECIPES) and set(data['profiles'])==set(data['files'])==files
-            and files=={p.name for p in folder.glob('*.cube')}
-            and data['size']==33 and 'selective' in data['spatial_only']):
-        raise ValueError('invalid LUT inventory')
+    rich = folder.name == 'rich'
+    profiles = bake_luts.profiles_for(rich=rich)
+    files = set(profiles)
+    if (len(files)!=37 or not isinstance(data['files'],dict)
+            or set(data['files'])!=files or files!={p.name for p in folder.glob('*.cube')}
+            or data['size']!=bake_luts.N or data['domain']!='sRGB'
+            or data['spatial_only']!=bake_luts.SPATIAL_ONLY):
+        raise ValueError('invalid LUT inventory or domain')
+    if not isinstance(data['profiles'],dict) or set(data['profiles'])!=files:
+        raise ValueError('invalid LUT profile names')
+    for name,profile in profiles.items():
+        if json.dumps(data['profiles'][name],sort_keys=True)!=json.dumps(profile,sort_keys=True):
+            raise ValueError('profile mismatch '+name)
+    entries = files | {'manifest.json'}
+    if {p.name for p in active.iterdir()} != entries:
+        raise ValueError('invalid active snapshot inventory')
+    if distribution:
+        # A development tree may have history. A release must contain only
+        # the two active snapshots and their live copies.
+        allowed = entries | {generation}
+        if not rich:
+            _member(folder/'rich',directory=True)
+            allowed.add('rich')
+        if {p.name for p in folder.iterdir()} != allowed:
+            raise ValueError('extra or missing distribution entries in '+str(folder))
     for name,digest in data['files'].items():
-        blob=(folder/name).read_bytes()
-        if hashlib.sha256(blob).hexdigest()!=digest or blob!=(active/name).read_bytes():
+        blob = _member(folder/name).read_bytes()
+        header = (f'TITLE "{Path(name).stem}"\nLUT_3D_SIZE {bake_luts.N}\n'
+                  'DOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n').encode('ascii')
+        if b'\r' in blob or not blob.startswith(header) or not blob.endswith(b'\n') or blob.count(b'\n')!=bake_luts.N**3+4:
+            raise ValueError('expected complete LF cube '+name)
+        if hashlib.sha256(blob).hexdigest()!=digest or blob!=_member(active/name).read_bytes():
             raise ValueError('content mismatch '+name)
     if expected:
         new=json.loads((expected/'manifest.json').read_text(encoding="utf-8"))
@@ -65,6 +109,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rebake',action='store_true',help='use temporary storage only')
     parser.add_argument("--archive-to",type=Path,help="new ZIP of inactive generations, keeps all originals")
+    parser.add_argument("--distribution",action="store_true",
+                        help="also require LF and exactly the two active snapshots in the package")
     args=parser.parse_args()
     folders=[]
     live=bake_luts.OUT
@@ -74,7 +120,7 @@ def main():
             if args.rebake:
                 with patch.object(bake_luts,'OUT',Path(tmp)):
                     bake_luts.bake(rich=rich)
-            folders.extend(verify(live/sub,Path(tmp)/sub if args.rebake else None))
+            folders.extend(verify(live/sub,Path(tmp)/sub if args.rebake else None,distribution=args.distribution))
     if args.archive_to:
         archive(live,folders,args.archive_to)
 

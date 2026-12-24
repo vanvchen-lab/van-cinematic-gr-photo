@@ -3,7 +3,7 @@
 
 Creates .venv (Python 3.12), installs the pinned dependencies, downloads the
 MediaPipe / YuNet models and (when no system CJK font exists) Noto Sans SC
-into the venv, restores the Linux EGL/GLES libraries MediaPipe needs on
+into the venv, checks Linux runtime libraries for MediaPipe and OpenCV on
 headless machines, then verifies everything with --self-check and a smoke
 run (37-recipe preview, print400 frame, smart-crop with protection).
 
@@ -17,7 +17,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import ctypes
 import hashlib
 import io
 import os
@@ -29,18 +28,23 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+import urllib.error
+import http.client
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "scripts"))
+import native_runtime
 
 # (filename in <venv>/models, official source URL, sha256)
-MODELS = json.loads((ROOT / "config/models.json").read_text(encoding="utf-8"))["download"]
+MODEL_CONFIG = json.loads((ROOT / "config/models.json").read_text(encoding="utf-8"))
+MODELS = MODEL_CONFIG["download"]
 
-# YOLOX ships in the repo (models/); setup only verifies it.
-YOLOX = (
-    ROOT / "models" / "object_detection_yolox_2022nov.onnx",
-    "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
-)
+# The bundled detector is checked against the same digest during inference.
+_model_name, _model_sha = MODEL_CONFIG["bundled_yolox"]
+YOLOX = (ROOT / "models" / _model_name, _model_sha)
 
 # (filename in <venv>/fonts, source URL, sha256) - SIL OFL 1.1
 FONT_FILES = [
@@ -64,24 +68,6 @@ SYSTEM_FONTS = [
     "C:/Windows/Fonts/msyh.ttc",
 ]
 
-# Headless Linux fallback: libglvnd EGL/GLES stubs (Ubuntu 24.04 amd64 build,
-# byte-identical to the libraries in the reference venv). Only used when the
-# system has no libEGL/libGLES; a desktop install normally provides them via
-# the graphics stack (Debian/Ubuntu: sudo apt install libegl1 libgles2).
-EGL_DEBS = [
-    (
-        "https://archive.ubuntu.com/ubuntu/pool/main/libg/libglvnd/"
-        "libegl1_1.7.0-1build1_amd64.deb",
-        "e549f7776216f7bd3b1c216729fb40a97a562e2eb7c563cde632b4931f9a4e57",
-    ),
-    (
-        "https://archive.ubuntu.com/ubuntu/pool/main/libg/libglvnd/"
-        "libgles2_1.7.0-1build1_amd64.deb",
-        "9dec2d79a2eebb80522f7cce77995f7a8ded22f0e3916f13353d066c62f97fac",
-    ),
-]
-
-
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -90,28 +76,51 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def fetch(url: str, part: Path, name: str) -> None:
+    """Retry a transient transport failure once, never a hash mismatch."""
+    request = urllib.request.Request(url, headers={"User-Agent": "van-cinematic-gr-photo setup"})
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response, part.open("wb") as out:
+                shutil.copyfileobj(response, out, 1 << 20)
+                length = response.headers.get("Content-Length")
+                if length and length.isdecimal() and out.tell() != int(length):
+                    raise http.client.IncompleteRead(b"")
+            return
+        except (urllib.error.URLError, ConnectionError, TimeoutError,
+                http.client.IncompleteRead) as exc:
+            status = getattr(exc, "code", 0)
+            if attempt or (status and status not in (408, 429, 500, 502, 503, 504)):
+                raise SystemExit(f"Download failed for {name}: {exc}. Supply a verified "
+                                 f"copy named {name} in VAN_ASSET_CACHE and rerun setup.") from exc
+            print("  transient network error, retrying", name)
+            time.sleep(1)
+
+
 def download(url: str, dest: Path, expected: str) -> None:
     if dest.is_file() and sha256(dest) == expected:
         print(f"  ok (cached, sha256 verified) {dest.name}")
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(dest.name + ".part")
-    print(f"  downloading {dest.name} <- {url}")
-    request = urllib.request.Request(url, headers={"User-Agent": "van-cinematic-gr-photo setup"})
-    with urllib.request.urlopen(request, timeout=120) as response, part.open("wb") as out:
-        while True:
-            chunk = response.read(1 << 20)
-            if not chunk:
-                break
-            out.write(chunk)
-    actual = sha256(part)
-    if actual != expected:
-        part.unlink(missing_ok=True)
-        raise SystemExit(
-            f"sha256 mismatch for {dest.name}: got {actual}, expected {expected}. "
-            "Refusing to install an unverified file."
-        )
-    part.replace(dest)
+    cache = os.environ.get("VAN_ASSET_CACHE")
+    local = Path(cache) / dest.name if cache else None
+    with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+        part = Path(folder) / "download"
+        if local is not None and local.is_file():
+            print("  local asset", local)
+            shutil.copyfile(local, part)
+        else:
+            print(f"  downloading {dest.name} <- {url}")
+            fetch(url, part, dest.name)
+        actual = sha256(part)
+        if actual != expected:
+            raise SystemExit(
+                f"sha256 mismatch for {dest.name}: got {actual}, expected {expected}. "
+                "Refusing to install an unverified file. "
+                + (f"Check VAN_ASSET_CACHE file {local}." if local and local.is_file() else
+                   "Check the download or supply a verified copy in VAN_ASSET_CACHE.")
+            )
+        part.replace(dest)
     print(f"  ok (sha256 verified) {dest.name}")
 
 
@@ -126,94 +135,123 @@ def venv_python(venv: Path) -> Path:
     return venv / "bin" / "python"
 
 
-def egl_loadable(venv: Path) -> bool:
-    folder = venv / "usr" / "lib" / "x86_64-linux-gnu"
-    for lib in ("libEGL.so.1", "libGLESv2.so.2"):
+def install_libraries(package: Path, names, target: Path) -> None:
+    """Copy only requested ELF libraries. Never run package maintainer scripts."""
+    tool = shutil.which("dpkg-deb")
+    if not tool:
+        raise OSError("install dpkg-deb or provide the system libraries")
+    archive = subprocess.run([tool, "--fsys-tarfile", str(package)],
+                             check=True, stdout=subprocess.PIPE).stdout
+    prefix = "usr/lib/x86_64-linux-gnu/"
+    target.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+        members = {m.name.removeprefix("./"): m for m in tar}
+        for name in names:
+            if Path(name).name != name or not name.startswith("lib"):
+                raise ValueError("invalid library name")
+            key = prefix + name
+            member = members[key]
+            if member.issym():
+                # Read the named regular file from the archive. Never create
+                # symlinks in a user's environment or extract arbitrary paths.
+                if Path(member.linkname).name != member.linkname:
+                    raise ValueError("unexpected library link")
+                member = members[prefix + member.linkname]
+            if not member.isfile() or not 0 < member.size < (32 << 20):
+                raise ValueError("invalid library member " + name)
+            with tar.extractfile(member) as stream:
+                payload = stream.read()
+            if not payload.startswith(b"\x7fELF"):
+                raise ValueError("not an ELF library " + name)
+            with tempfile.NamedTemporaryFile(dir=target, delete=False) as out:
+                candidate = Path(out.name)
+                out.write(payload)
+            try:
+                candidate.chmod(0o644)
+                candidate.replace(target / name)
+            finally:
+                candidate.unlink(missing_ok=True)
+
+
+def linux_status(venv: Path):
+    missing = []
+    for name in native_runtime.CV + native_runtime.EGL:
         try:
-            ctypes.CDLL(str(folder / lib) if (folder / lib).exists() else lib)
-        except OSError:
-            return False
-    return True
+            native_runtime.require((name,), venv)
+        except OSError as exc:
+            missing.append(name)
+            print("  missing", name, exc)
+    return missing
 
 
-def extract_deb(deb_bytes: bytes, venv: Path) -> None:
-    """Extract the usr/ tree of a .deb (ar archive) into the venv."""
-    if not deb_bytes.startswith(b"!<arch>\n"):
-        raise ValueError("not a .deb archive")
-    offset = 8
-    data = None
-    data_name = ""
-    while offset + 60 <= len(deb_bytes):
-        header = deb_bytes[offset : offset + 60]
-        name = header[0:16].decode("ascii", "replace").strip().rstrip("/")
-        size = int(header[48:58].decode("ascii").strip())
-        body = deb_bytes[offset + 60 : offset + 60 + size]
-        if name.startswith("data.tar"):
-            data, data_name = body, name
-            break
-        offset += 60 + size + (size % 2)
-    if data is None:
-        raise ValueError("no data.tar member in .deb")
-    if data_name.endswith(".zst"):
-        # Ubuntu .debs use zstd, which tarfile cannot read before Python 3.14.
-        tool = shutil.which("unzstd") or shutil.which("zstd")
-        if not tool:
-            raise ValueError("data.tar.zst needs unzstd/zstd on PATH")
-        cmd = [tool, "-d", "-c", "-q"] if tool.endswith("unzstd") else [tool, "-d", "-c", "-q"]
-        data = subprocess.run(cmd, input=data, capture_output=True, check=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
-        for member in tar.getmembers():
-            rel = member.name.removeprefix("./")
-            if not rel.startswith("usr/") or ".." in Path(rel).parts:
-                continue
-            dest = venv / rel
-            if member.isdir():
-                dest.mkdir(parents=True, exist_ok=True)
-            elif member.issym():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.unlink(missing_ok=True)
-                dest.symlink_to(member.linkname)
-            elif member.isfile():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                source = tar.extractfile(member)
-                if source is not None:
-                    dest.write_bytes(source.read())
+def supports_local_runtime():
+    """Only the packaged x86-64 ELF ABI is eligible for missing library repair."""
+    libc, version = platform.libc_ver()
+    try:
+        major, minor = map(int, version.split(".")[:2])
+    except (ValueError, AttributeError):
+        return False
+    return (platform.machine() in ("x86_64", "AMD64") and libc == "glibc"
+            and (major, minor) >= (2, 38) and not os.environ.get("VAN_NATIVE_DIR"))
 
 
-def ensure_egl(venv: Path) -> None:
+def ensure_linux(venv: Path) -> None:
     if sys.platform != "linux":
         return
-    if egl_loadable(venv):
-        print("  ok EGL/GLES loadable")
+    missing = linux_status(venv)
+    if not missing:
+        print("  ok OpenCV GL/GLib and EGL/GLES loadable")
         return
-    if platform.machine() not in ("x86_64", "AMD64"):
-        print(
-            "  WARNING: libEGL/libGLES missing and no bundled fallback for "
-            f"{platform.machine()}. Install them with your package manager "
-            "(Debian/Ubuntu: sudo apt install libegl1 libgles2), otherwise "
-            "MediaPipe face/hand protection will not run."
-        )
-        return
-    print("  libEGL/libGLES missing; unpacking libglvnd stubs into the venv")
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            for url, expected in EGL_DEBS:
-                deb = Path(tmp) / url.rsplit("/", 1)[-1]
-                download(url, deb, expected)
-                extract_deb(deb.read_bytes(), venv)
-    except Exception as exc:
-        print(f"  WARNING: could not unpack EGL/GLES stubs ({exc})")
-    if egl_loadable(venv):
-        print("  ok EGL/GLES loadable (venv usr/lib)")
-    else:
-        print(
-            "  WARNING: EGL/GLES still not loadable. Install system packages "
-            "(Debian/Ubuntu: sudo apt install libegl1 libgles2)."
-        )
+    advice = ("Install system packages libgl1 libglib2.0-0 libegl1 libgles2 "
+              "(Ubuntu 24.04: libglib2.0-0t64), then rerun setup.")
+    if not supports_local_runtime():
+        raise SystemExit("Missing Linux dependencies: " + ", ".join(missing) + ". " + advice)
+    target = native_runtime.directory(venv)
+    if not target.resolve().is_relative_to(venv.resolve()):
+        raise SystemExit("Refusing a native library path outside the venv")
+    print("  Installing missing Linux libraries inside", target)
+    # OpenCV's regular contrib wheel is required by this MediaPipe release.
+    # Do not install two different wheels into the same cv2 namespace.
+    with tempfile.TemporaryDirectory() as tmp:
+        for names, path, expected in native_runtime.PACKAGES:
+            # GLib on its own needs neither X11 nor GL dispatch. When
+            # only EGL or GLES is absent, keep the X11 stack untouched.
+            if "libGL.so.1" not in missing:
+                needed = set(missing)
+                if needed.intersection(native_runtime.EGL):
+                    needed.add("libGLdispatch.so.0")
+                if needed.isdisjoint(names):
+                    continue
+            required = []
+            for name in names:
+                try:
+                    native_runtime.load(name, target)
+                except OSError:
+                    required.append(name)
+            if not required:
+                continue
+            deb = Path(tmp) / Path(path).name
+            try:
+                download("https://archive.ubuntu.com/ubuntu/" + path, deb, expected)
+                install_libraries(deb, required, target)
+                for name in required:
+                    native_runtime.load(name, target)
+            except (OSError, ValueError, KeyError, subprocess.CalledProcessError,
+                    tarfile.TarError) as exc:
+                raise SystemExit(f"Failed to install {required}: {exc}. {advice}") from exc
+    native_runtime.preload.cache_clear()
+    if linux_status(venv):
+        raise SystemExit("Linux native library check failed. " + advice)
+    print("  ok OpenCV GL/GLib and EGL/GLES loadable (venv)")
+
 
 
 def ensure_font(venv: Path, mode: str) -> bool:
     """Return True when a font was downloaded into the venv."""
+    if os.environ.get("VAN_CJK_FONT"):
+        # An explicit font search list replaces the default list at runtime.
+        print("  Using VAN_CJK_FONT. Preview glyph coverage is checked below.")
+        return False
     if mode == "never":
         return False
     if mode == "auto" and any(Path(p).is_file() for p in SYSTEM_FONTS):
@@ -266,12 +304,51 @@ def smoke(python: Path) -> None:
             print(f"  ok smoke {name} ({out.stat().st_size} bytes)")
 
 
-def check_target(venv, python, allow_python=False):
+def verify_luts(python: Path) -> None:
+    # Check shipped bytes in both normal and rich trees. No installation
+    # path may silently rebake or overwrite an existing generation.
+    print("LUT inventory, manifest and active snapshot checks")
+    run([str(python), "-B", str(ROOT / "scripts" / "verify_luts.py")])
+
+
+def check_opencv(packages):
+    """Refuse to overwrite an unrelated wheel in the shared cv2 directory."""
+    others = {"opencv-python", "opencv-python-headless", "opencv-contrib-python-headless"}
+    found = {s.split("==", 1)[0].strip().lower().replace("_", "-")
+             for s in packages.splitlines()}
+    conflict = sorted(others.intersection(found))
+    if conflict:
+        raise SystemExit("Conflicting cv2 wheel(s): " + ", ".join(conflict)
+                         + ". Use --venv with a new folder for opencv-contrib-python. "
+                           "The existing environment was not changed.")
+
+
+def external_models(venv, depth, matting):
+    """An explicit runtime path is read-only. No blind downloads to a second tree."""
+    folder = Path(os.environ.get("VAN_MODEL_DIR") or venv / "models")
+    if folder.resolve() == (venv / "models").resolve():
+        return False
+    import depth_config, matte_config
+    files = [(name, digest) for name, _, digest in MODELS if not name.endswith(".LICENSE")]
+    for config, required in ((depth_config, depth), (matte_config, matting)):
+        if required:
+            files.append((config.MODEL, config.SHA))
+    for name, expected in files:
+        path = folder / name
+        if not path.is_file() or sha256(path) != expected:
+            raise SystemExit(f"Missing or invalid VAN_MODEL_DIR file: {path}. "
+                             "Unset VAN_MODEL_DIR to install into the venv, or supply "
+                             "verified files through VAN_ASSET_CACHE instead.")
+    print("  verified external runtime models (read-only)", folder)
+    return True
+
+
+def check_target(venv, python, allow_python=False, *, core=False):
     """Inspect the actual target before pip, including an existing venv."""
     probe = ("import json,platform,struct,sys; print(json.dumps([list(sys.version_info[:2]),"
              "platform.machine(),8*struct.calcsize('P'),sys.prefix,sys.base_prefix]))")
     version,arch,bits,prefix,base=json.loads(subprocess.check_output(
-        [str(python),"-I","-c",probe],text=True))
+        [str(python),"-IB","-c",probe],text=True))
     print("Target",prefix,"Python",version,arch,bits)
     if Path(prefix).resolve()!=venv.resolve() or prefix==base:
         raise SystemExit("target must be an isolated venv at the requested location")
@@ -280,14 +357,22 @@ def check_target(venv, python, allow_python=False):
     if bits!=64:
         raise SystemExit("64-bit Python is required for the supported model environment")
     print("Free MiB",shutil.disk_usage(venv).free//2**20)
-    print("Target packages",subprocess.check_output(
-        [str(python),"-m","pip","list","--disable-pip-version-check","--format=freeze"],text=True))
-    print("Model directory",venv/"models")
-    print("Font",any(Path(p).is_file() for p in SYSTEM_FONTS) or (venv/"fonts").exists())
+    packages = subprocess.check_output(
+        [str(python),"-B","-m","pip","list","--disable-pip-version-check","--format=freeze"], text=True)
+    print("Target packages", packages)
+    if not core:
+        check_opencv(packages)
+    model_dir = Path(os.environ.get("VAN_MODEL_DIR") or venv/"models")
+    print("Effective model directory", model_dir)
+    if model_dir.resolve() != (venv/"models").resolve():
+        print("VAN_MODEL_DIR overrides runtime inference. External models remain read-only.")
+    print("Font override", os.environ.get("VAN_CJK_FONT") or "(none)")
+    print("System or venv font candidate", any(Path(p).is_file() for p in SYSTEM_FONTS)
+          or any((venv/"fonts"/f).is_file() for f in ("NotoSansSC.ttf", "NotoSansCJK-Regular.ttc")))
     if sys.platform=="linux":
-        print("EGL/GLES",egl_loadable(venv))
+        print("Missing native runtime", linux_status(venv))
     for name,_,digest in MODELS:
-        path=venv/"models"/name
+        path=model_dir/name
         if path.is_file():
             print(name,"verified" if sha256(path)==digest else "needs replacement")
 
@@ -310,6 +395,10 @@ def main() -> int:
     parser.add_argument("--allow-python", action="store_true",
                         help="allow a Python other than 3.12 (untested pins)")
     args = parser.parse_args()
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    os.environ.pop("PYTHONPATH", None)
+    if not os.environ.get("VAN_MODEL_DIR"):
+        os.environ.pop("VAN_MODEL_DIR", None)
 
     if args.matting and args.core:
         parser.error("--matting requires full installation")
@@ -327,23 +416,25 @@ def main() -> int:
         venv = (Path.cwd() / venv).resolve()
     python = venv_python(venv)
     if args.inspect:
+        sys.dont_write_bytecode = True
         if not python.is_file():
             parser.error("no interpreter in target")
-        check_target(venv,python,args.allow_python)
-        run([str(python),"-m","pip","check"])
+        check_target(venv,python,args.allow_python,core=args.core)
+        run([str(python),"-B","-m","pip","check"])
+        verify_luts(python)
         if not args.core:
             sys.path.insert(0,str(ROOT/"scripts"))
             import depth_config, matte_config
             for config,required in ((depth_config,args.depth),(matte_config,args.matting)):
-                asset=venv/"models"/config.MODEL
+                asset=Path(os.environ.get("VAN_MODEL_DIR", venv/"models"))/config.MODEL
                 valid=asset.is_file() and sha256(asset)==config.SHA
                 print(config.MODEL,"verified" if valid else "missing or invalid")
                 if required and not valid:
                     raise SystemExit("missing or corrupt requested model "+config.MODEL)
-            run([str(python),str(ROOT/"scripts"/"cinematic_frame.py"),"--self-check","--strict",
+            run([str(python),"-B",str(ROOT/"scripts"/"cinematic_frame.py"),"--self-check","--strict",
                  *(["--full-models"] if args.depth and args.matting else [])])
         else:
-            run([str(python),"-I","-c","import numpy, PIL.Image"])
+            run([str(python),"-IB","-c","import numpy, PIL.Image"])
         return 0
     if not python.is_file():
         print(f"Creating venv at {venv}")
@@ -357,7 +448,8 @@ def main() -> int:
     else:
         print(f"Reusing venv at {venv}")
 
-    check_target(venv,python,args.allow_python)
+    check_target(venv,python,args.allow_python,core=args.core)
+    external = not args.core and external_models(venv, args.depth, args.matting)
     if args.core:
         requirements = ROOT / "requirements.txt"
     elif args.no_acceptance:
@@ -368,34 +460,38 @@ def main() -> int:
     run([str(python), "-m", "pip", "install", "--disable-pip-version-check",
          "-r", str(requirements)])
 
+    verify_luts(python)
     font_downloaded = False
     if not args.core:
-        print("Models ->", venv / "models")
-        for name, url, expected in MODELS:
-            download(url, venv / "models" / name, expected)
-        if args.depth:
+        if not external:
+            print("Models ->", venv / "models")
+            for name, url, expected in MODELS:
+                download(url, venv / "models" / name, expected)
+        if args.depth and not external:
             sys.path.insert(0,str(ROOT/"scripts"))
             from depth_config import MODEL, SHA
             download("https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx",
                      venv/"models"/MODEL,SHA)
         if args.matting:
             run([str(python),"-m","pip","install","--disable-pip-version-check","onnxruntime==1.22.1"])
-            sys.path.insert(0,str(ROOT/"scripts"))
-            import matte_config
-            download("https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
-                     venv/"models"/matte_config.MODEL,matte_config.SHA)
+            if not external:
+                import matte_config
+                download("https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
+                         venv/"models"/matte_config.MODEL,matte_config.SHA)
         yolox, yolox_sha = YOLOX
         if not yolox.is_file() or sha256(yolox) != yolox_sha:
             raise SystemExit(f"repo model missing or corrupted: {yolox}")
         print(f"  ok (sha256 verified) {yolox.name} (in repo models/)")
         print("CJK font for preview labels")
         font_downloaded = ensure_font(venv, args.font)
-        print("EGL/GLES for MediaPipe")
-        ensure_egl(venv)
+        print("Linux libraries for OpenCV and MediaPipe")
+        ensure_linux(venv)
 
     run([str(python),"-m","pip","check"])
     print("Self-check")
     report = self_check(python)
+    if not args.core and "CJK False" in report and os.environ.get("VAN_CJK_FONT"):
+        raise SystemExit("VAN_CJK_FONT lacks the preview glyphs. Supply a valid Chinese font or unset it.")
     if not args.core and "CJK False" in report and not font_downloaded and args.font != "never":
         print("System font lacks the preview glyphs; downloading Noto Sans SC")
         ensure_font(venv, "always")
@@ -418,14 +514,21 @@ def main() -> int:
         if missing:
             raise SystemExit(f"setup incomplete, self-check missing: {', '.join(missing)}")
 
+        run([str(python), "-B", str(ROOT / "scripts" / "cinematic_frame.py"),
+             "--self-check", "--strict", *(["--full-models"] if args.matting and args.depth else [])])
+
     if not args.skip_smoke and not args.core:
         print("Smoke run (37-recipe preview + print400 frame + smart-crop)")
         smoke(python)
 
     print("\nSetup complete.")
     print(f'  PY="{python}"')
-    print('  "$PY" scripts/cinematic_frame.py input.jpg --mode preview -o preview.png')
-    print('  "$PY" scripts/cinematic_frame.py input.jpg --format xpan --recipe auto -o out.jpg')
+    if args.core:
+        print('  Core only. Use manual framing, inspect the subject before cropping.')
+        print('  "$PY" scripts/cinematic_frame.py input.jpg --classic --rich --format xpan --recipe positive -o out.jpg')
+    else:
+        print('  "$PY" scripts/cinematic_frame.py input.jpg --mode preview -o preview.png')
+        print('  "$PY" scripts/cinematic_frame.py input.jpg --format xpan --recipe auto -o out.jpg')
     return 0
 
 

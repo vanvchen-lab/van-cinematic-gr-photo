@@ -1,6 +1,6 @@
 # One-click setup on Windows: creates .venv and installs everything.
 $ErrorActionPreference = "Stop"
-Set-Location $PSScriptRoot
+Set-Location -LiteralPath $PSScriptRoot
 # Keep Python and native model loaders in UTF-8 mode.  This is important for
 # Windows installations under folders with Chinese or other Unicode names.
 $env:PYTHONUTF8 = "1"

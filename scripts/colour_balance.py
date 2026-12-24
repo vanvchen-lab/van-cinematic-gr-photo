@@ -5,6 +5,7 @@ for colour separation, not a perceptual colour difference.
 """
 import numpy as np
 from PIL import Image
+from photo_config import QUALITY
 
 def smooth(x):
     x = np.clip(x,0,1)
@@ -122,7 +123,98 @@ def limit_palette(key, source, luma, graded):
     correction=np.minimum(correction,.98*np.maximum(0,headroom))
     graded = graded + correction[...,None]*np.array([-.715,.285,-.715],np.float32)
     graded=preserve_foliage(source,luma,span,graded)
-    return preserve_aqua(source,luma,span,graded)
+    graded=preserve_aqua(source,luma,span,graded)
+    if key in ("gr_snap", "positive", "vivid", "gr_night", "sony_fl", "sony_vv2",
+               "canon_land", "fuji_velvia", "fuji_reala", "portrait",
+               "window", "canon_portrait", "alpine"):
+        graded = blue_density(source, luma, span, graded)
+    if key == "alpine":
+        return graded
+    if key != "film_grit":
+        graded = leaf_density(key, source, luma, span, graded)
+    if key in ("gr_snap", "gr_night", "vivid", "film_grit", "sony_fl"):
+        # A pale olive surface can still pick up green at the soft edges
+        # of the leaf model. Remove only the new lead over both neighbours.
+        # Equal red and blue compensation preserves their separation.
+        u,v,w = graded.transpose(2,0,1)
+        field = smooth((g-r+.012)/.026)*smooth((g-b-.012)/.045)
+        field *= smooth((luma-.09)/.10)*smooth((.96-luma)/.12)*smooth((.88-span)/.22)
+        excess = np.maximum(0., v-np.maximum(u,w)-np.maximum(0.,g-np.maximum(r,b))-.003)
+        pull = .94*field*excess*excess/(excess+.005)
+        graded = graded + pull[...,None]*np.float32([.715,-.285,.715])
+    return graded
+
+
+def blue_density(source, luma, span, graded):
+    """Preserve blue gradients when the original is cool but weakly coloured."""
+    r,g,b=source.transpose(2,0,1)
+    u,v,w=graded.transpose(2,0,1)
+    field=smooth((g-r+.001)/.046)*smooth((b-g-.004)/.048)
+    field*=smooth((span-.031)/.078)*smooth((.92-span)/.19)
+    field*=smooth((luma-.13)/.18)*smooth((.95-luma)/.14)
+    # Ease excess turning both ways. Do not shift already cyan sea water
+    # to a fixed sky hue. Keep the brightness of the developed image.
+    extent=np.maximum(0.,w-u)
+    angle=(g-r)/np.maximum(.02,b-r)
+    error=(v-u)-angle*extent
+    excess=np.maximum(0.,np.abs(error)-.024*extent)
+    back=field*excess*excess/(excess+.006)
+    room=np.where(error>0,np.minimum((1.-np.maximum(u,w))/.715,v/.285),
+                          np.minimum(np.minimum(u,w)/.715,(1.-v)/.285))
+    back=np.sign(error)*np.minimum(back,.98*np.maximum(0.,room))
+    result=graded+back[...,None]*np.float32([.715,-.285,.715])
+    # Restore the illuminant of pale cloud edges and haze, where a
+    # cool sky can otherwise reverse hue after density compression.
+    haze=field*smooth((.29-span)/.15)
+    # Measure hue at *equal* developed colour span. A large saturation
+    # gain on a muted sky is not evidence of a hue error. Keep one scale
+    # inside the output gamut instead of clipping individual channels.
+    light=luminance(result)
+    scale=np.ptp(result,axis=2)/np.maximum(.02,span)
+    scale=np.minimum(scale,light/np.maximum(.001,luma-r))
+    scale=np.minimum(scale,(1.-light)/np.maximum(.001,b-luma))
+    reference=light[...,None]+(source-luma[...,None])*scale[...,None]
+    residual=np.ptp(result-reference,axis=2)
+    amount=.72*haze*smooth((residual-.005)/.032)
+    return result+amount[...,None]*(reference-result)
+
+
+def leaf_density(key, source, luma, span, graded):
+    """Restrain *added* green, retaining olive leaves and cyan reflections.
+
+    When red is the second highest channel, a little red turns emerald
+    back towards olive. On mint, water and green glass use blue instead.
+    Cross-fade near the diagonal and use one gamut scale at constant luma.
+    """
+    r, g, b = source.transpose(2, 0, 1)
+    u, v, w = graded.transpose(2, 0, 1)
+    field = smooth((g-b+.006)/.052)*smooth((g-r+.025)/.063)
+    field *= smooth(span/.035)*smooth((.96-span)/.18)*smooth((luma-.062)/.14)*smooth((.96-luma)/.16)
+    gr = key in ("gr_snap", "positive", "gr_night", "flash", "vivid")
+    green = v-np.maximum(u, w)
+    excess = np.maximum(0., green-np.maximum(0., g-np.maximum(r, b)))
+    shift = field*excess*excess/(excess+(.005 if gr else .009))
+    # Some of the gain comes from deepening all the pigments. Keep
+    # separation between sun and shade before correcting the hue.
+    muted = smooth((.40-span)/.30)
+    fraction = (.36 if gr else 0.15)*muted*shift/np.maximum(.038, green)
+    fraction = np.minimum(.30, fraction)
+    developed = graded+fraction[..., None]*(luminance(graded)[..., None]-graded)
+    shift = np.maximum(0., shift-fraction*np.maximum(0., green))
+    u, v, w = developed.transpose(2, 0, 1)
+    olive = smooth((r-b+0.079)/0.102)
+    dr, db = olive, 1.-olive
+    # For a pigment at the gamut boundary smoothly adapt the direction
+    # instead of cutting the whole correction at the lowest channel.
+    # After re-centring, red loses .072*db-.787*dr. Bound that
+    # loss by the available red. Do the same for blue. Since shift
+    # never exceeds green's lead, neither channel can overtake green.
+    inverse = .98/np.maximum(1.e-6, shift)
+    dr = np.maximum(dr, (.072*db-u*inverse)/.787)
+    db = np.maximum(db, (.213*dr-w*inverse)/.928)
+    dy = .213*dr+.072*db
+    delta = np.stack((dr-dy, -dy, db-dy), axis=2)
+    return developed+shift[..., None]*delta
 
 
 def preserve_aqua(source, luma, span, graded):
@@ -235,8 +327,8 @@ def find_faces(view):
     return faces
 
 
-def face_boxes(im):
-    """Detect once in ungraded, already framed coordinates."""
+def face_boxes(im, *, unavailable=()):
+    """Use a distinct failure value on request. A valid empty result stays ()."""
     if min(im.size)<32:
         return ()
     # Match the scorer's night orientation, then restore output coordinates.
@@ -249,7 +341,7 @@ def face_boxes(im):
         # OpenCV also raises cv2.error, which is not a RuntimeError.
         import sys
         print(f"WARNING colour face detector unavailable: {exc}",file=sys.stderr)
-        return ()
+        return unavailable
     if flipped:
         found=reflect_boxes(found,view.width)
     return tuple(tuple(c*im.size[i%2]/view.size[i%2] for i,c in enumerate(box))
@@ -283,6 +375,57 @@ def face_field(size, boxes, y0, rows):
         weight = smooth((1-u*u-(v*v)[:,None])/.58)
         np.maximum(patch,weight,out=patch)
     return mask
+
+
+def complexion_support(im):
+    """Source-only colour support when the face detector cannot run.
+
+    This is not a detector. Use local support for a range of warm and
+    rosy complexions rather than declaring all orange pixels to be skin.
+    A broad warm wall or sunset must retain the intended colour grade.
+    """
+    from PIL import ImageFilter
+    scale = min(1., 384/max(im.size))
+    size = tuple(max(1, round(scale*n)) for n in im.size)
+    t = np.asarray(im.resize(size,Image.Resampling.BOX), np.float32)/255.
+    r,g,b = t.transpose(2,0,1)
+    l = luminance(t)
+    span = np.ptp(t,axis=2)
+    light = smooth((l-.047)/.110)*smooth((.998-l)/.062)
+    rose = smooth((r-g+.006)/.048)*smooth((r-b+.015)/.066)
+    warm = smooth((g-b+.080)/.082)*smooth((.255-(g-b))/.105)
+    field = rose*warm*light*smooth((.58-span)/.19)
+    if field.max()<.12:
+        return np.zeros((im.height,im.width),np.uint8)
+    mask = Image.fromarray(np.rint(255*field).astype('uint8'))
+    def blur(radius):
+        return np.asarray(mask.filter(ImageFilter.GaussianBlur(max(1.,radius*max(size)))),np.float32)/255.
+    local = blur(.009)
+    area = blur(.054)
+    # Extend across eye and nose highlights within a supported patch.
+    # Diffuse warm surfaces get only partial protection.
+    patch = smooth((local-.045)/.42)
+    context = smooth((area-.012)/.175)
+    # Skin may be almost the same colour as a lamp-lit room. Only
+    # discount a broad field when it also lacks local tonal structure.
+    luminance_map = Image.fromarray(np.rint(255*l).astype("uint8"))
+    radius = max(1., .044*max(size))
+    guide = np.asarray(luminance_map.filter(ImageFilter.GaussianBlur(radius)),np.float32)/255.
+    residual = np.rint(255*np.abs(l-guide)).astype("uint8")
+    contrast = np.asarray(Image.fromarray(residual).filter(ImageFilter.GaussianBlur(radius)),np.float32)
+    flat = 1.-smooth((contrast-3.)/9.)
+    guard = np.maximum(field*.92,patch)*(.67+.33*context)
+    # Reflected daylight can make a cheek almost neutral. Extend a
+    # measured warm patch through a nearby pale highlight or shaded
+    # transition, only when a local edge or texture supports it.
+    neutral = smooth((.15-span)/.10)*smooth((r-b+.043)/.044)
+    soft = smooth((local-.028)/.20)*smooth((area-.009)/.075)
+    bridge = neutral*soft*(1.-flat)*smooth((l-.056)/.12)
+    guard = np.maximum(guard, .90*bridge)
+    guard *= 1.-.73*smooth((area-.72)/.26)*flat
+    guard *= light*smooth((.68-span)/.26)
+    m = Image.fromarray(np.rint(255*guard).astype('uint8'))
+    return np.asarray(m.resize(im.size,Image.Resampling.BILINEAR))
 
 
 def skin_field(size, hints, y0, base, skin):
@@ -354,8 +497,26 @@ def protect_face(key, base, colour, mask):
         # Use change of chroma, not an absolute target skin colour. Pink
         # lips, deep complexions, cool shade and stage lighting all qualify.
         drift = np.ptp(delta,axis=2)
-        scale = .64/np.sqrt(1+(.64*255/budget*drift)**2)
+        # A neutral cheek in shade cannot spend the same colour budget
+        # as lipstick or stage lighting. Keep the source illuminant.
+        pigment = smooth((np.ptp(base,axis=2)-.035)/.20)
+        budget = budget*(.52+.32*pigment)
+        mix = .36+.13*pigment
+        # A small RGB change can turn nearly neutral, cool cheeks by
+        # several degrees. Charge only the transverse component of the
+        # change. Parallel variation still follows the local light.
+        rg=base[...,0]-base[...,1]
+        bg=base[...,2]-base[...,1]
+        cross=rg*(delta[...,2]-delta[...,1])-bg*(delta[...,0]-delta[...,1])
+        turn=cross/(rg*rg+bg*bg+.0016)
+        scale=mix/np.sqrt(1+(mix*255/budget*drift)**2+(mix*turn/.064)**2)
         chroma = (delta-dy[...,None])*scale[...,None]
+    if key not in MONO_LIGHT:
+        light = min(light,6.5 if key=="film_grit" else 11)
+        if key == "film_grit":
+            # Keep coverage at the edge of a small cheek, without changing
+            # the oval size or drawing a bright outline on the background.
+            mask = mask + .60*mask*(1.-mask)
     step = (light/255)*np.tanh(dy*(255/light))
     guarded = base + step[...,None] + chroma
     if key not in MONO_LIGHT:
@@ -369,4 +530,15 @@ def protect_face(key, base, colour, mask):
         shade = smooth((.68-source)/.28)
         room = 3./255
         guarded += (shade*(drop-room*np.tanh(drop/room)))[...,None]
+        # Strong sun and pale skin can change in either direction. Keep
+        # both texture and the original warmth by correcting luma only.
+        light = smooth((source-.40)/.20)
+        change = display_luma(guarded)-source
+        # Keep room below the review threshold for the falloff of the
+        # oval, resampling and rounding. The central face still has a
+        # nonzero slope, even in strong side light.
+        knee = .392*QUALITY["face_highlight_change"]/255.
+        excess = np.maximum(0.,np.abs(change)-knee)
+        correction = np.sign(change)*(excess-knee*np.tanh(excess/knee))
+        guarded -= (light*correction)[...,None]
     return colour + mask[...,None]*(guarded-colour)

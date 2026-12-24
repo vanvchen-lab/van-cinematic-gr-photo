@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from safeguards import budget, target
 from expansion import steps
-from photo_config import FORMATS
+from photo_config import COMPOSITION, FORMATS, border_pixels, presentation_scale, rotate_delivery
 
 FIELDS = """recipe rich finish strength grain auto_strength presentation bar_scale deliver_rotate
 width format screen_size hdf drc clarity vignette legacy original_gamut
@@ -23,7 +23,10 @@ def task(args):
         if value and k not in ("input","output") and str(value)!="auto":
             with Path(value).open("rb") as stream:
                 fields["assets"][k]=hashlib.file_digest(stream,"sha256").hexdigest()
-    return dict(fields, requested_mode=args.mode, explicit=sorted(args.explicit))
+    # Never serialize detection boxes into portable jobs. Re-detect the
+    # verified original region when grading a completed studio expansion.
+    return dict(fields, requested_mode=args.mode, explicit=sorted(args.explicit),
+                protect_source=bool(args.smart_crop and args.require_protection))
 
 
 def preflight(size, ratio, args):
@@ -34,15 +37,12 @@ def preflight(size, ratio, args):
     width = args.width or w
     if width > w:
         raise ValueError(f"--width would upscale final canvas beyond {w}px")
-    height = round(width/ratio) if args.width else h
-    fmt = FORMATS[args.format]
-    scale = args.bar_scale if args.bar_scale is not None else (1 if args.presentation=="phone" else .25)
-    factor = fmt["bar"]/(1-2*fmt["bar"])
-    if fmt["matte"]:
-        output = width+2*round(width*factor), height+2*round(height*factor)
-    else:
-        output = width, height+2*round(height*factor*scale)
-    if args.presentation == "phone":
+    # A full-width crop is never resampled by framing.compose. A second
+    # ratio rounding would change some portrait heights by one pixel.
+    height = max(1, round(width / ratio)) if width != w else h
+    bw, bh = border_pixels((width, height), args.format, presentation_scale(args))
+    output = width + 2 * bw, height + 2 * bh
+    if rotate_delivery(args):
         sizes.append(output)
         output = output[::-1]
     for dims in [*sizes, output]:
@@ -51,7 +51,25 @@ def preflight(size, ratio, args):
         except ValueError as exc:
             raise ValueError(f"expansion budget: final {w}x{h}, output {output}, "
                              f"blocked at {dims}; keep original, check --narrow-bands or plan a separate smaller working copy") from exc
-    return {"final": [w,h], "output": output, "steps": path}
+    return {"final": [w,h], "output": output, "steps": path,
+            **expansion_area(size, (w,h), args.format)}
+
+
+def expansion_area(source, final, fmt):
+    """Report both denominators, independently of bars or display rotation."""
+    area=source[0]*source[1]
+    result=final[0]*final[1]
+    added=max(0,result-area)
+    review=added>COMPOSITION["expansion_review_ratio"]*area
+    report=dict(added_ratio=round(added/area,6),
+                generated_share=round(added/result,6), expansive=review)
+    if review:
+        peer={"xpan":"univisium","univisium":"xpan",
+              "portrait20":"portrait195","portrait195":"portrait20"}[fmt]
+        w,h=target(source,FORMATS[peer]["ratio"])
+        if w*h<result:
+            report["alternative"]=dict(format=peer,added_ratio=round((w*h-area)/area,6))
+    return report
 
 
 def event(state, **data):

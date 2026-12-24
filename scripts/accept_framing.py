@@ -73,7 +73,8 @@ def replay(root,previous=(),sample=None):
 
 
 if __name__=='__main__':
-    import cv2
+    from native_runtime import opencv
+    cv2 = opencv()
     cv2.setNumThreads(1)
     import argparse
     parser=argparse.ArgumentParser()

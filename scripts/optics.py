@@ -12,7 +12,8 @@ def disk(radius):
 
 def aperture(photo,depth,radius):
     try:
-        import cv2
+        from native_runtime import opencv
+        cv2 = opencv()
     except ImportError as exc:
         raise ValueError("depth map needs opencv, run full setup") from exc
     if depth.mode!='L' or depth.size!=photo.size:
@@ -58,7 +59,8 @@ def relative_depth(photo, model=None):
     import hashlib
     import vision
     try:
-        import cv2
+        from native_runtime import opencv
+        cv2 = opencv()
     except ImportError as exc:
         raise ValueError("automatic depth needs full setup") from exc
     model = model or vision.models()/MODEL

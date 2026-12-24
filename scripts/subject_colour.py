@@ -75,7 +75,8 @@ def person_mask(im, *, probe=False):
             raise ValueError("uncertain person, supply a reviewed --subject-mask PNG")
     # Keep fractional edges. Filter at native guide resolution when available.
     try:
-        import cv2
+        from native_runtime import opencv
+        cv2 = opencv()
         prob = cv2.ximgproc.guidedFilter(data,prob,4,65.)
     except (ImportError, AttributeError):
         pass
@@ -289,7 +290,8 @@ def constrain(mask,path):
 def refine(im,mask,gray,colour):
     """Bounded, edge-aware strokes in corrected source coordinates."""
     try:
-        import cv2
+        from native_runtime import opencv
+        cv2 = opencv()
     except ImportError as exc:
         raise ValueError("mask points require OpenCV") from exc
     result=mask.copy()

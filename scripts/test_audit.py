@@ -446,7 +446,8 @@ def suite(d):
         assert sum(s.startswith("WARNING seam=") for s in lines) == int(kind != "clean")
         assert not any(s.startswith("WARNING lines=") for s in lines)
         try:
-            import cv2  # noqa: F401
+            from native_runtime import opencv
+            cv2 = opencv()  # noqa: F401
         except (ImportError, OSError):
             missing = True
         else:

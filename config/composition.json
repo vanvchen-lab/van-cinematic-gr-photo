@@ -1,3 +1,4 @@
 {
-  "center_penalty": 0.025
+  "center_penalty": 0.025,
+  "expansion_review_ratio": 1.5
 }

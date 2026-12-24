@@ -1,6 +1,5 @@
 """Local crop constraints and seam diagnostics. Optional imports stay lazy."""
 
-import ctypes
 import math
 import os
 import sys
@@ -17,7 +16,7 @@ FILES = MODELS["detectors"]
 
 
 def models():
-    return Path(os.getenv("VAN_MODEL_DIR", Path(sys.prefix) / "models"))
+    return Path(os.getenv("VAN_MODEL_DIR") or Path(sys.prefix) / "models")
 
 
 def model_bytes(path):
@@ -33,11 +32,8 @@ def model_bytes(path):
 
 
 def native():
-    folder = Path(
-        os.getenv("VAN_NATIVE_DIR", Path(sys.prefix) / "usr/lib/x86_64-linux-gnu")
-    )
-    for lib in ("libEGL.so.1", "libGLESv2.so.2"):
-        ctypes.CDLL(str(folder / lib) if (folder / lib).exists() else lib)
+    from native_runtime import require, EGL
+    require(EGL)
 
 
 def diagnostics(full=False):
@@ -46,8 +42,11 @@ def diagnostics(full=False):
     probe = Image.new("RGB",(128,128),(105,110,120))
     import hashlib
     ok=True
-    for filename,_,expected in MODELS["download"]:
-        path=models()/filename
+    bundled, pinned = MODELS["bundled_yolox"]
+    assets = [(models()/name, expected) for name, _, expected in MODELS["download"]]
+    assets.append((Path(__file__).resolve().parents[1]/"models"/bundled, pinned))
+    for path, expected in assets:
+        filename = path.name
         if filename.endswith(".LICENSE"):
             continue
         try:
@@ -85,11 +84,15 @@ def diagnostics(full=False):
             print(name,"unavailable",exc)
     for kind, name in FILES.items():
         print(kind, models() / name, (models() / name).is_file())
-    try:
-        native()
-        print("EGL/GLES OK")
-    except OSError as exc:
-        print("EGL/GLES", exc)
+    if sys.platform == "linux":
+        try:
+            native()
+            print("EGL/GLES OK")
+        except OSError as exc:
+            print("EGL/GLES", exc)
+            ok=False
+    else:
+        print("Linux EGL/GLES not applicable on", sys.platform)
     import importlib
 
     for module in ("cv2", "mediapipe"):
@@ -130,23 +133,15 @@ def infer(im, kind):
         raise FileNotFoundError(path)
     w, h = im.size
     if kind == "yunet":
-        import cv2
-        import tempfile
+        from native_runtime import opencv
+        cv2 = opencv()
 
         thumb = im.copy()
         thumb.thumbnail((1600, 1600))
-        # FaceDetectorYN exposes a path-only constructor.  Give it an ASCII
-        # temporary path because OpenCV's Windows ONNX importer can reject a
-        # valid Unicode path.  The verified model bytes remain the source of
-        # truth and the temporary file is removed immediately after loading.
-        with tempfile.NamedTemporaryFile(suffix=".onnx", delete=False) as stream:
-            stream.write(model_bytes(path))
-            temporary = stream.name
-        try:
-            detector = cv2.FaceDetectorYN.create(temporary, "", thumb.size, 0.8)
-            faces = detector.detect(cv2.cvtColor(np.asarray(thumb), cv2.COLOR_RGB2BGR))[1]
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+        # OpenCV 4.11 provides the ONNX buffer overload. Avoid path decoding
+        # in the native loader even if both the model and TEMP are Unicode.
+        detector = cv2.FaceDetectorYN.create("onnx", model_bytes(path), b"", thumb.size, 0.8)
+        faces = detector.detect(cv2.cvtColor(np.asarray(thumb), cv2.COLOR_RGB2BGR))[1]
         if faces is not None:
             for x, y, a, b in faces[:, :4].tolist():
                 yield (
@@ -244,7 +239,8 @@ def lines(canvas, k, n):
     if n < 32 or canvas.height < 16:
         return None
     try:
-        import cv2
+        from native_runtime import opencv
+        cv2 = opencv()
 
         detector = cv2.createLineSegmentDetector()
 

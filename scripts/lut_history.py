@@ -44,7 +44,7 @@ def compare(folder,key,dest=None):
                 target.write_bytes((folder/key/name).read_bytes())
                 if hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
                     raise ValueError('export failed')
-            (stage/'source-manifest.json').write_text(json.dumps(meta,indent=2),encoding="utf-8")
+            (stage/'source-manifest.json').write_text(json.dumps(meta,indent=2),encoding="utf-8",newline="\n")
             stage.rename(dest)
     return dict(snapshot=key,active=key==live['generation'],count=len(old),
                 changed=sorted(k for k in old.keys() & current.keys() if old[k]!=current[k]),

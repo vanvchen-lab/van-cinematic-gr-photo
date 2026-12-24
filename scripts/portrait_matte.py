@@ -35,7 +35,8 @@ def infer(photo, path):
 
 
 def consensus(base, detail):
-    import cv2
+    from native_runtime import opencv
+    cv2 = opencv()
     a,b=np.asarray(base),np.asarray(detail)
     core=a>=128
     second=b>=128
@@ -67,7 +68,8 @@ def consensus(base, detail):
 
 def accessories(base, refined, probability, guide):
     """Recover supported accessory extensions that the portrait matte cut away."""
-    import cv2
+    from native_runtime import opencv
+    cv2 = opencv()
     a,b=np.asarray(base),np.asarray(refined)
     if probability.shape!=a.shape or not np.isfinite(probability).all():
         raise ValueError("invalid accessory confidence")

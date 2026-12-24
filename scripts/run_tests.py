@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import os
 import subprocess
 import sys
@@ -18,12 +19,34 @@ def active_snapshots(root):
         if not re.fullmatch(r'\.generation-[a-zA-Z0-9_-]+',generation):
             raise ValueError('invalid generation name')
         active=folder/generation
-        if active.is_symlink():
+        if active.is_symlink() or (hasattr(active, "is_junction") and active.is_junction()):
             raise ValueError('unexpected snapshot link')
         for name in ['manifest.json',*manifest['files']]:
             if Path(name).name!=name or (active/name).is_symlink():
                 raise ValueError('invalid snapshot member')
             yield active/name
+
+
+def seam_tool(venv_python):
+    """Use the same executable for the real and synthetic seam checks."""
+    override = os.environ.get("VAN_SSIMULACRA2")
+    if override:
+        return Path(shutil.which(override) or override).absolute()
+    name = "ssimulacra2.exe" if os.name == "nt" else "ssimulacra2"
+    return Path(venv_python).parent.absolute()/name
+
+
+def external_assets(options):
+    """Account for actual overrides, not just the names of their directories."""
+    if os.environ.get("VAN_SSIMULACRA2") or options.level == "release":
+        yield seam_tool(options.venv_python)
+    for name in ("VAN_MODEL_DIR", "VAN_NATIVE_DIR"):
+        if os.environ.get(name):
+            yield from (p for p in Path(os.environ[name]).iterdir() if p.is_file() and
+                        (p.suffix in (".task", ".tflite", ".onnx") or ".so" in p.name))
+    for font in os.environ.get("VAN_CJK_FONT", "").split(os.pathsep):
+        if font and Path(font).is_file():
+            yield Path(font)
 
 
 def identity(options):
@@ -34,6 +57,7 @@ def identity(options):
             and not any(part.startswith('.generation-') or part=='.venv' for part in p.parts)
             and p.suffix in ('.py','.json','.md','.sha256','.cube','.onnx','.yaml','.txt','.ps1','.sh','.tflite','.task','.otf','.ttf')]
     inputs.extend(active_snapshots(root))
+    inputs.extend(external_assets(options))
     if options.batch:
         inputs.extend(p for p in options.batch.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png'))
     if options.fixtures:
@@ -44,6 +68,12 @@ def identity(options):
             "import sys,importlib.metadata as m;print(sys.version,sorted((x.name,x.version) for x in m.distributions()))"]))
         for d in ('models','fonts'):
             inputs.extend(p for p in (exe.parent.parent/d).glob('*') if p.is_file())
+    # -I ignores PYTHONPATH, although optional CPU runtimes can be
+    # supplied that way. Bind their versions to resumable evidence too.
+    if os.environ.get("PYTHONPATH"):
+        h.update(os.environ["PYTHONPATH"].encode())
+        import importlib.metadata as metadata
+        h.update(str(sorted((p.name,p.version) for p in metadata.distributions())).encode())
     for path in sorted(set(inputs)):
         h.update(str(path.absolute()).encode())
         with path.open('rb') as stream:
@@ -125,6 +155,11 @@ def main():
         ("roundtrip", base, "test_roundtrip", []),
         ("workflow", base, "test_workflow", []),
         ("contract", base, "test_contract", []),
+        ("sync", base, "check_rule_sync", []),
+        ("field", base, "test_field", []),
+        ("setup", base, "test_setup", []),
+        ("stock", base, "test_stock", []),
+        ("integrity", base, "test_integrity", []),
         ("protection", base, "test_protection", []),
         ("aesthetics", base, "test_aesthetics", []),
         ("generalization",base,"test_generalization",[]),
@@ -173,7 +208,7 @@ def main():
     if options.level=="quick":
         if options.batch or options.fixtures or options.strict_batch:
             parser.error("quick does not accept batch or fixtures")
-        suites=[row for row in suites if row[0] in ("generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
+        suites=[row for row in suites if row[0] in ("field","setup","stock","integrity","sync","generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
     if options.level=="release":
         photos=[options.batch/("in-"+k+".jpg") for k in ("ab1","an1","am1","ai1")]
         suites.extend((name+"-real",venv,"accept_"+name,[options.batch]) for name in
@@ -182,7 +217,7 @@ def main():
         suites.extend([("finish-real",venv,"accept_finish",[options.batch,dest/"frames"]),
                        ("history",venv,"accept_history",photos),
                        ("repair",venv,"accept_repair",photos),
-                       ("seams",venv,"accept_seams",[photos[0],"260","680","--tool",venv.parent/"ssimulacra2"]),
+                       ("seams",venv,"accept_seams",[photos[0],"260","680","--tool",seam_tool(venv)]),
                        ("rich-lut",venv,"accept_colour",["--rich"]),
                        ("rebake",venv,"verify_luts",["--rebake"]),
                        ("models-full",venv,"cinematic_frame",["--self-check","--strict","--full-models"])])

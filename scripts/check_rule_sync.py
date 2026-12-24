@@ -41,10 +41,38 @@ def main() -> int:
     pipeline = (ROOT / "scripts" / "pipeline.py").read_text(encoding="utf-8")
     if "default=DELIVERY_ROTATE_DEFAULT" not in cli:
         fail("CLI does not read the delivery default from config")
-    if "args.format in DELIVERY_ROTATE_FORMATS" not in pipeline:
-        fail("pipeline does not read the rotate format set from config")
-    if "getattr(args, \"deliver_rotate\", DELIVERY_ROTATE_DEFAULT)" not in pipeline:
-        fail("pipeline fallback does not read the delivery default")
+    workflow = (ROOT / "scripts" / "workflow.py").read_text(encoding="utf-8")
+    framing = (ROOT / "scripts" / "framing.py").read_text(encoding="utf-8")
+    shared = (ROOT / "scripts" / "photo_config.py").read_text(encoding="utf-8")
+    if "args.format in DELIVERY_ROTATE_FORMATS" not in shared:
+        fail("shared rotation does not use the configured formats")
+    if 'getattr(args, "deliver_rotate", DELIVERY_ROTATE_DEFAULT)' not in shared:
+        fail("missing the configured rotation fallback")
+    if "rotate(-DELIVERY_ROTATION_DEGREES, expand=True)" not in pipeline:
+        fail("delivery does not apply configured clockwise rotation")
+    for name, source in (("preflight", workflow), ("render", pipeline)):
+        if any(expr not in source for expr in ("rotate_delivery(args)", "presentation_scale(args)")):
+            fail(name + " bypasses shared delivery settings")
+    if "border_pixels(" not in workflow or "border_pixels(" not in framing:
+        fail("expansion and frame do not share the border calculation")
+    from types import SimpleNamespace
+    from photo_config import rotate_delivery, presentation_scale, border_pixels
+    for fmt in formats:
+        for presentation, scale in (("landscape", 0.25), ("phone", 1.0)):
+            args = SimpleNamespace(format=fmt, presentation=presentation, bar_scale=None)
+            for enabled in (None, False, True):
+                if enabled is not None:
+                    args.deliver_rotate = enabled
+                if rotate_delivery(args) != (enabled is not False and fmt in ("xpan", "univisium")):
+                    fail(f"rotation drifted for {args!r}")
+            if presentation_scale(args) != scale:
+                fail("presentation scale drifted")
+            args.bar_scale = 0.0
+            if presentation_scale(args) != 0:
+                fail("bar override ignored")
+    if (border_pixels((2660, 1000), "xpan", .25) != (0, 62) or
+            border_pixels((2660, 1000), "xpan", 1) != (0, 249)):
+        fail("XPan borders drifted")
 
     docs = [
         ROOT / "SKILL.md",

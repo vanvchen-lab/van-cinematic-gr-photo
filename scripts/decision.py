@@ -156,6 +156,36 @@ def _clip_risk(u, v, lost, channels):
     return float(min(8.,6*max(0.,ratio-.8)))
 
 
+def sky_hue(a, b, sky, light):
+    """Median Oklab hue movement on source-defined, confidently blue sky."""
+    r,g,blue=a.transpose(2,0,1)
+    reliable=sky & (blue-g>10) & (g-r>12) & (light>70) & (light<225)
+    minimum=max(24,QUALITY["sky_blue_area"]*reliable.size)
+    if reliable.sum()<minimum:
+        return 0.
+    # Use the very same pixels before and after; ignore near-grey clouds.
+    # Arctan of cross and dot products handles the wrap around +/-180.
+    from stock_response import lab
+    def pigment(image):
+        _,x,y=lab(image[reliable][:,None,:]/255.)
+        return x,y
+    x0,y0=pigment(a)
+    x1,y1=pigment(b)
+    valid=(np.hypot(x0,y0)>=QUALITY["sky_min_chroma"]) & (np.hypot(x1,y1)>.012)
+    if valid.sum()<minimum:
+        return 0.
+    angle=np.arctan2(x0*y1-y0*x1,x0*x1+y0*y1)
+    return float(np.degrees(np.median(np.abs(angle[valid]))))
+
+
+def light_cost(metrics):
+    """Use identical source-relative checks for recipe and strength."""
+    excess=max(0.,metrics.get("daylight_drop",0.)-QUALITY["daylight_drop_percent"])
+    face=max(0.,metrics.get("face_highlight",0.)-QUALITY["face_highlight_change"])
+    sky=max(0.,metrics.get("sky_hue",0.)-QUALITY["sky_hue_degrees"])
+    return min(32.,1.6*excess)+min(20.,2.*face)+min(32.,2.0*sky)
+
+
 def assess(src, out, faces=(), *, rich=False, bodies=(), zones=None, matte=None):
     a, b = (np.asarray(x, dtype=np.float32) for x in (src, out))
     u, v = (np.asarray(x.convert("L"), dtype=np.float32) for x in (src,out))
@@ -187,6 +217,12 @@ def assess(src, out, faces=(), *, rich=False, bodies=(), zones=None, matte=None)
     if zones is None:
         zones=landscape_zones(a,faces,bodies,matte)
     regional=_zone_scores(a,b,spread,chroma,zones,rich)
+    mean=float(u.mean())
+    daylight=(mean>=QUALITY["daylight_mean"] and
+              (u>=QUALITY["daylight_bright"]).mean()>=QUALITY["daylight_fraction"])
+    drop_pct=100.*(mean-float(v.mean()))/max(1.,mean)
+    regional.update(mean_drop=drop_pct, daylight_drop=max(0.,drop_pct) if daylight else 0.,
+                    sky_hue=sky_hue(a,b,zones[0],u), face_highlight=0.)
     # Keep broad vegetation from becoming an electric green field.  This is
     # measured against the same source foliage zone used above, so a green
     # jacket or a small sign cannot trigger the guard.  Alpine is exempted at
@@ -281,6 +317,12 @@ def assess(src, out, faces=(), *, rich=False, bodies=(), zones=None, matte=None)
     face_shift=face_shade=0.
     modelling=0.
     for x,y,r,t in faces:
+        # Detectors also return fractional boxes. Clip before slicing to
+        # avoid a negative edge wrapping to the other side of the photo.
+        x,y = max(0,int(np.floor(x))),max(0,int(np.floor(y)))
+        r,t = min(u.shape[1],int(np.ceil(r))),min(u.shape[0],int(np.ceil(t)))
+        if r<=x or t<=y:
+            continue
         region = np.s_[y:t,x:r]
         if not u[region].size:
             continue
@@ -309,6 +351,12 @@ def assess(src, out, faces=(), *, rich=False, bodies=(), zones=None, matte=None)
             orig=u[region][core]
             diff=v[region][core]-orig
             drop=-float(np.median(diff))
+            # A tiny highlight or existing clipping is not a reliable
+            # estimate of the sunlit part of a face. Assess every person.
+            bright=(orig>=QUALITY["face_highlight_min"]) & (orig<QUALITY["face_highlight_max"])
+            if bright.sum()>=max(12,.06*orig.size):
+                regional["face_highlight"]=max(regional["face_highlight"],
+                    abs(float(np.median(diff[bright]))))
             # Protect existing shade. Never drive a face to an absolute
             # target or reward brightening merely for its own sake.
             shadow=np.clip((155.-float(orig.mean()))/54.,0.,1.)
@@ -371,6 +419,48 @@ def selective_scores(src, rendered, matte, faces):
     return metrics
 
 
+def print_lights(src, developed, metrics):
+    """Judge a matte low-key print by the light that actually survives.
+
+    A dark interior and a small pool of light are poorly described by
+    the 5th and 95th percentiles alone. Check the same emitter pixels in
+    both versions. Retain the full cost for missing, flat or dim lights.
+    No clipping, hue or face penalty is relaxed.
+    """
+    u = np.asarray(src.convert("L"),np.float32)
+    if u.mean()>78 or (u<66).mean()<.56:
+        return
+    lit = u>=194
+    if not .001<=lit.mean()<=.055 or (u>115).mean()>.235:
+        return
+    v = np.asarray(developed.convert("L"),np.float32)
+    shade = u<66
+    incident = np.median(u[lit])-np.median(u[shade])
+    retained = np.median(v[lit])-np.median(v[shade])
+    ratio = retained/max(1.,incident)
+    if ratio<.66 or np.median(v[lit])<166:
+        return
+    # The deliberate print toe costs less only for an intact range of
+    # light. Check real shadow detail separately from the grain floor.
+    separation = np.percentile(v[shade],85)-np.percentile(v[shade],15)
+    reference = np.percentile(u[shade],85)-np.percentile(u[shade],15)
+    if reference>10 and separation<.42*reference:
+        return
+    weight = float(np.clip((ratio-.66)/.14,0.,1.))
+    metrics["print_light_ratio"] = float(ratio)
+    metrics["range_loss"] *= 1.-.78*weight
+    # Give a close tie to a visible warm print only if the light survives.
+    # A neutral window, black frame or broad red wash is insufficient.
+    # The scene prior still controls which looks reach the trial.
+    source_rgb = np.asarray(src, np.float32)
+    developed_rgb = np.asarray(developed, np.float32)
+    def warmth(rgb):
+        return float(np.median(rgb[...,0][lit]-rgb[...,2][lit]))
+    warm = np.clip((min(warmth(source_rgb),warmth(developed_rgb))-5.)/30.,0.,1.)
+    exposure = np.clip((u.mean()-13.)/14.,0.,1.)*np.clip((.23-(u>115).mean())/.13,0.,1.)
+    metrics["print_light_fit"] = float(warm*exposure*weight)
+
+
 def render_cost(metrics):
     """Use the same colour and light priorities for recipe and strength."""
     # Take the greater of global and regional colour costs. This prevents
@@ -386,7 +476,7 @@ def render_cost(metrics):
     green_guard = 0. if metrics.get("_recipe") == "alpine" else metrics.get("green_guard", 0.)
     return (2*metrics["loss"]+max(metrics["palette"],regional)+sum(metrics[k] for k in (
         "skin","range_loss","harmony","modelling","separation","cast","clip_risk"))
-        + face_guard + metrics.get("source_guard", 0.) + green_guard)
+        + face_guard + metrics.get("source_guard", 0.) + green_guard + light_cost(metrics))
 
 
 def environmental_scores(content, scores, faces, scene, *, bodies=(), matte=None):
@@ -470,6 +560,12 @@ def environmental_scores(content, scores, faces, scene, *, bodies=(), matte=None
 def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=None, matte=None):
     if next(iter(scores))=='selective':
         return scores
+    # Standard is a comparison swatch, intentionally pixel-identical.
+    # Leave it available in the contact sheet and as a manual recipe,
+    # without taking a trial slot or outranking an actual colour grade.
+    reference = "standard" in scores and len(scores)>1
+    if reference:
+        scores = {k:v for k,v in scores.items() if k!="standard"}
     native_options = dict(options,vignette=0)
     options = dict(options)
     probe,boxes = resized_trial(content,faces,options,256)
@@ -492,10 +588,16 @@ def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=No
     for key in keys:
         photo = render(probe,key,**options)
         d = assess(probe,photo,boxes,rich=options.get("rich",False),zones=zones)
+        if key=="film_grit":
+            print_lights(probe,photo,d)
         d["_recipe"] = key
         risk = render_cost(d)
         d.pop("_recipe", None)
-        adjusted[key] = float(np.clip(scores[key]-risk-10*(1-d['visible']),0,100))
+        preference = 0.
+        if key=="film_grit" and options.get("rich") and scene in ("night","portrait","backlit"):
+            visibility = np.clip((d["visible"]-.24)/.20,0.,1.)
+            preference = 4.*d.get("print_light_fit",0.)*visibility
+        adjusted[key] = float(np.clip(scores[key]+preference-risk-10*(1-d['visible']),0,100))
         trials[key] = {k:round(float(v),4) for k,v in d.items()}
     # At native scale assess colour before optical blur. Trial-size renders above
     # include the actual blur; cropped tiles have no valid convolution context.
@@ -536,7 +638,10 @@ def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=No
     remaining=[key for key in scores if key not in trials]
     for key in remaining:
         adjusted[key] = min(adjusted[best[-1]],adjusted[key])
-    return {k:adjusted[k] for k in best+remaining}
+    ordered = {k:adjusted[k] for k in best+remaining}
+    if reference:
+        ordered["standard"] = 0.
+    return ordered
 
 
 def source_quality(content):
@@ -586,17 +691,41 @@ def tune(content,key,render,options,faces,*,bodies=(),matte=None):
     zones=landscape_zones(np.asarray(probe,np.float32),boxes,_project(bodies,content.size,probe.size),matte)
     costs = {}
     regions = {}
+    safe_levels = []
+    balanced_levels = []
+    risks = {}
+    limits = dict(daylight_drop=QUALITY["daylight_drop_percent"],
+                  face_highlight=QUALITY["face_highlight_change"],
+                  sky_hue=QUALITY["sky_hue_degrees"])
     for level in (.70,.85,1.,1.10,1.20):
         opts["strength"] = level
-        d = assess(probe,render(probe,key,**opts),boxes,rich=opts.get("rich",False),zones=zones)
+        photo = render(probe,key,**opts)
+        d = assess(probe,photo,boxes,rich=opts.get("rich",False),zones=zones)
+        if key=="film_grit":
+            print_lights(probe,photo,d)
         regions[level]={field:round(float(d[field]),4) for field in
-                        ("skin","face_shift","face_dim","sky","sky_gain","sky_area","foliage","foliage_gain","foliage_area","clip_risk")}
+                        ("skin","face_shift","face_dim","face_highlight","sky","sky_hue","sky_gain",
+                         "sky_area","foliage","foliage_gain","foliage_area","clip_risk",
+                         "mean_drop","daylight_drop","green_guard")}
+        # Check before rounding so the fallback log cannot invent a
+        # different failing field at an exact, inclusive limit.
+        risks[level] = [k for k,limit in limits.items() if d[k] > limit]
+        if "daylight_drop" not in risks[level]:
+            safe_levels.append(level)
+            if not risks[level]:
+                balanced_levels.append(level)
         d["_recipe"] = key
         risk = render_cost(d)
         d.pop("_recipe", None)
         target = 1.10-.23*dense-.12*noisy
         costs[level] = round(risk+24*(level-target)**2+7*(1-d["visible"]),4)
-    level = min(costs,key=costs.get)
+    level = min(balanced_levels or safe_levels or costs,key=costs.get)
+    if len(safe_levels)!=len(costs):
+        print("daylight_guard="+json.dumps(dict(limit=QUALITY["daylight_drop_percent"],
+              allowed=safe_levels,selected=level,review=not safe_levels)),file=sys.stderr)
+    if not balanced_levels:
+        print("WARNING strength_review="+json.dumps(dict(
+              recipe=key, selected=level, fields=risks[level], review=True)), file=sys.stderr)
     print("strength_regions="+json.dumps(regions),file=sys.stderr)
     print(f"auto_strength={level} grain_scale={grain} quality={json.dumps(quality)} costs={json.dumps(costs)}",
           file=sys.stderr)

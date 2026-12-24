@@ -98,7 +98,7 @@ def parser():
         "--presentation",
         choices=["landscape", "phone"],
         default="landscape",
-        help="phone = rotate 90 CW into portrait canvas like the references",
+        help="phone = full XPan bars, landscape = thin bars. Delivery rotation is separate",
     )
     delivery = p.add_mutually_exclusive_group()
     delivery.add_argument(

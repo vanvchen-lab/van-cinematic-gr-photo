@@ -1,6 +1,5 @@
 import workflow
 import expansion
-import json
 import numpy as np
 import subject_colour
 import sys
@@ -12,13 +11,14 @@ from framing import compose, composition_grid, letterbox, pad, safe_rect, straig
 from grading import grade
 from pathlib import Path
 from photo_config import (
-    DELIVERY_ROTATE_DEFAULT,
-    DELIVERY_ROTATE_FORMATS,
+    presentation_scale,
+    rotate_delivery,
+    DELIVERY_ROTATION_DEGREES,
     FORMATS,
     QUALITY,
 )
 from preview import preview_sheet, recommend
-from protection import StartExpansion, protected_crop
+from protection import StartExpansion, protected_crop, restored_hints
 from quality import tone_review
 from safeguards import budget, screen_ratio, staged, target, validate
 from seams import seam_guard
@@ -105,6 +105,7 @@ def publish(args,p):
                    input_sha256=getattr(args,"input_hash",None), path=str(out_path), files=list(map(str,targets)),
                    recipe=args.recipe if args.mode=="frame" else None,
                    seam_severity=getattr(args,"seam_severity",None),
+                   expansion_area=getattr(args,"expansion_area",None),
                    review=getattr(args,"review",False))
     print(message)
     return 0
@@ -141,6 +142,10 @@ def render(args, p, dest):
 
     if args.mode == "merge":
         return merge(args, p, dest, im, ratio)
+    if (args.mode in ("frame","preview") and args.classic and
+            args.fit=="crop" and not args.smart_crop and not args.seam_meta):
+        print("WARNING classic crop has no automatic subject locks. "
+              "Review faces, hands and edges before delivery.",file=sys.stderr)
     rect = None
     subject_mask = None
     if args.subject_mask is not None and args.mode in ("frame","preview"):
@@ -223,12 +228,7 @@ def render(args, p, dest):
         im, ratio, args.fit, args.width, args.focal_y, args.focal_x, rect
     )
     if args.seam_meta:
-        if args.seam_meta.stat().st_size > 65536:
-            p.error("oversized metadata")
-        try:
-            m = json.loads(args.seam_meta.read_text(encoding="utf-8"))
-        except RecursionError:
-            p.error("invalid nested metadata")
+        m = expansion.read(args.seam_meta)
         pw, ph = content.size
         if (not isinstance(m, dict) or m.get("canvas") != list(im.size)
                 or m.get("ratio") != ratio or m.get("screen_size") != args.screen_size or args.fit != "crop"
@@ -253,12 +253,19 @@ def render(args, p, dest):
         if (start >= end or (start == 0 and (x or y))
                 or (end == (ph if vertical else pw) and (bottom or right))):
             p.error("invalid seam span")
+    context=im if args.fit=="crop" and im.size!=content.size else None
+    if args.seam_meta:
+        dx=dy=0
+        for _,context,left,top in expansion.chain(im,m,FORMATS):
+            dx+=left
+            dy+=top
+        job=m.get("task")
+        if (isinstance(job,dict) and job.get("protect_source") is True and
+                not (args.legacy or args.original_gamut) and
+                args.recipe not in ("selective","standard")):
+            face_hints,skin_hints=restored_hints(context,(dx,dy),im.size)
     selection = {}
     if args.recipe == "auto":
-        context=im if args.fit=="crop" and im.size!=content.size else None
-        if args.seam_meta:
-            for _,context,_,_ in expansion.chain(im,m,FORMATS):
-                pass
         scores = recommend(content,context,
                            selection,subject_mask,face_hints=face_hints, skin_hints=skin_hints,preferences=args.preferences,auto_strength=args.auto_strength,subject_style=args.subject_style,strength=args.strength,grain_scale=args.grain,
                            vignette=args.vignette,rich=args.rich,finish=args.finish,legacy=args.legacy,
@@ -319,22 +326,15 @@ def render(args, p, dest):
     content = pad(content, box, 14 if FORMATS[args.format]["matte"] else 0)
     if args.grid and args.grid != "none":
         content = composition_grid(content, args.grid)
-    bar_scale = (
-        args.bar_scale
-        if args.bar_scale is not None
-        else (1.0 if args.presentation == "phone" else 0.25)
-    )
-    out_im = letterbox(content, args.format, bar_scale)
+    out_im = letterbox(content, args.format, presentation_scale(args))
     l = (out_im.width - pw) // 2
     t = (out_im.height - ph) // 2
     r, b = out_im.width - pw - l, out_im.height - ph - t
-    deliver_rotate = args.presentation == "phone" or (
-        getattr(args, "deliver_rotate", DELIVERY_ROTATE_DEFAULT)
-        and args.format in DELIVERY_ROTATE_FORMATS
-    )
+    # Presentation selects matte thickness. Explicit orientation wins.
+    deliver_rotate = rotate_delivery(args)
     if deliver_rotate:
         l, t, r, b = b, l, t, r
-        out_im = out_im.rotate(-90, expand=True)  # landscape top -> portrait right
+        out_im = out_im.rotate(-DELIVERY_ROTATION_DEGREES, expand=True)  # landscape top -> portrait right
     out_im.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
     return (
         f"saved={args.output} size={out_im.size} photo_ratio={pw/ph:.6f} canvas_ratio={box[0]/box[1]:.6f} "

@@ -1,5 +1,13 @@
 # 画幅与构图细则
 
+## 人物与环境留白
+
+在 `scripts/composition.py` 中，先求能完整包含保护框的候选区，再用显著性、切边风险、眼位、视线和景别层次比较。仅当已有保护框、候选分数接近且保留内容充分时，才用 `_subject_context` 调整留白。上下移动不减少原有头顶余量，左右移动尊重视线方向。可用空间有限时按余量缩小目标，原图已有贴边不会因此自动补景。保护框无法容纳时继续走扩图路径。人工焦点和明确画幅优先。
+
+人物距离很近时，检查眼睛、发际线与手。远景小人要保留能说明空间关系的光源、路径和环境。看日志的 `smart_crop`、`composition` 及 `review`，逐张检查漏检的头盔、手持物、镜面反射、文字和车轮。
+
+方法参考 [Human-Centric Image Cropping](https://github.com/bcmi/Human-Centric-Image-Cropping/tree/4720b68551ecc68a5cac6e915eecc60e93b73f76) 的人物与环境关系、[GAIC](https://github.com/HuiZeng/Grid-Anchor-based-Image-Cropping-Pytorch/tree/344e86fb54b4b083d83c405aa63d7fbeeed4fcdc) 的多候选比较、[smartcrop.js](https://github.com/jwagner/smartcrop.js/tree/0e207ed910625f91b07d35865c71a9621a63ebdb) 的显著性与边缘思路，以及 [CADB](https://github.com/bcmi/Image-Composition-Assessment-Dataset-CADB/tree/b8f80be379d4a4caf9d045db3187cb60bcaca583) 的构图评价维度。本技能以现有 NumPy 脚本实现，运行时不加载这些仓库、训练集、模型或 JavaScript。
+
 ### 真竖屏
 
 用户要求真竖屏、竖版满屏或手机壁纸时，默认传 `--format portrait195`。需要 9:20 时用 `portrait20`。未指定 format 时，studio 按 EXIF 转正后的源图方向选择，横图进入横幅比较，竖图进入两种竖屏比较。两种竖屏只做 EXIF 转正，禁用 `--presentation phone`，默认 crop 铺满，无外框。已知设备可加 `--screen-size 1206x2622` 覆盖比例，仅决定形状。原生分辨率优先，另传 `--width` 只缩小。先确认旧框，再用 --strip-bars 或 --photo-rect 去除。
