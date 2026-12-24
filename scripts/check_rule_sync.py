@@ -28,10 +28,14 @@ def main() -> int:
     from grading import grade
     if inspect.signature(grade).parameters["film_portrait"].default != "body_only":
         fail("film_grit runtime portrait default drifted")
+    body_rule = "固定配方、强度、取景、种子和身体手部证据时，`film_grit` 默认 `body_only`，增删脸框不得改变调色或颗粒。"
     for filename in ("SKILL.md","references/quality-control.md","references/verification.md",
-                     "references/rule-sync-checklist.md"):
-        if "body_only" not in (ROOT/filename).read_text(encoding="utf-8"):
-            fail(f"missing body_only rule in {filename}")
+                     "references/rule-sync-checklist.md","references/scene-grading.md"):
+        text = (ROOT/filename).read_text(encoding="utf-8")
+        if body_rule not in text or any(old in text for old in (
+                "脸部只限制新增色偏","脸、下颌和颈部之间让粗团逐渐恢复",
+                "默认使用 `body_face`","默认开启脸部独立保护")):
+            fail(f"body_only rules disagree in {filename}")
     if len(recipes.get("RECIPES", {})) != 37:
         fail("recipe count is not 37")
     if set(recipes.get("DISPLAY_LABELS", {})) != set(recipes.get("RECIPES", {})):

@@ -352,6 +352,158 @@ def print_context(pixels):
     return latitude,cool
 
 
+def scene_evidence(pixels):
+    """Continuous evidence of daylight, cool surfaces and foliage, before grading."""
+    step = max(1, max(pixels.shape[:2])//256)
+    r, g, b = pixels[::step, ::step].astype(np.float32).transpose(2,0,1)
+    y = .299*r+.587*g+.114*b
+    top = slice(0,max(1, (3*len(y)+3)//4))
+    usable = smooth((y-48.)/37.)*smooth((242.-y)/25.)
+    sky = smooth((b-g-2.)/10.)*smooth((g-r-3.)/12.)*usable
+    field = smooth((g-r+3.)/18.)*smooth((g-b-7.)/21.)*usable
+    bright = smooth((y-118.)/51.)
+    day = smooth((y.mean()-58.)/36.)*smooth((bright.mean()-.022)/.13)
+    return float(day), float(smooth((sky[top].mean()-.012)/.045)), float(smooth((field.mean()-.02)/.16))
+
+
+def scene_response(key, source, developed, context, mono):
+    """Spatial finishing after the stock curve, before strength and portrait review.
+
+    Retain each stock's density, hue and saturation when there is no broad
+    source evidence of a problem. No spatial enhancement of local contrast.
+    """
+    day, air, leaves = context
+    r,g,b = source.transpose(2,0,1)
+    y = .299*r+.587*g+.114*b
+    z = .299*developed[...,0]+.587*developed[...,1]+.114*developed[...,2]
+    if day:
+        if mono:
+            # Preserve deep monochrome blacks. Limit very broad loss in
+            # already separated midtones, without opening the black point.
+            amount = .40 if key in ("hardmono","hicontrast") else .55
+            limit = .20*y+.034
+        else:
+            amount = .96 if key in ("flash","bleach","cinema_green","cross") else .94
+            limit = .084*y+.009
+            # Cool, mixed-light scenes already have luminous surroundings
+            # and much darker foregrounds. Reserve more of the middle scale.
+            limit -= .014*air*y
+        over = np.maximum(0.,y-z-limit)
+        # Linear in both end points above the knee. Preserve the recorded
+        # print shoulder, speculars and any intentional true silhouette.
+        weight = day*amount*smooth((y-.064)/.163)
+        gain = weight*over*over/(over+.021)
+        gain = np.minimum(gain,np.maximum(0.,1.-developed.max(axis=2)))
+        developed = developed + gain[...,None]
+        z = z+gain
+    if mono:
+        return developed
+    if air or (leaves and key!="alpine"):
+        raw = source-y[...,None]
+        dye = developed-z[...,None]
+        raw_range = np.ptp(source,axis=2)
+        strength = np.ptp(developed,axis=2)/np.maximum(.015,raw_range)
+        # Preserve low-chroma stocks. Keep a minimum of the original sky
+        # direction when a colour split would flip blue through neutral.
+        angle = (np.sum(raw*dye,axis=2) /
+                 np.maximum(1e-6, np.sqrt(np.sum(raw*raw,axis=2)*np.sum(dye*dye,axis=2))))
+        sky = air*smooth((b-g-.005)/.038)*smooth((g-r-.009)/.04)
+        move = sky*(.12+.78*smooth((.999-angle)/.055))
+        if leaves and key!="alpine":
+            excess = developed[...,1]-np.maximum(developed[...,0],developed[...,2])
+            excess -= np.maximum(0.,g-np.maximum(r,b))
+            greenery = leaves*smooth((g-r+.01)/.07)*smooth((g-b-.025)/.09)
+            turn = smooth((.985-angle)/.25)*smooth((raw_range-.042)/.14)
+            move += greenery*np.maximum(.64*smooth((excess-.028)/.105),.71*turn)
+        move *= smooth((y-.15)/.15)*smooth((.98-y)/.11)
+        target = raw*np.clip(strength,.34,1.14)[...,None]
+        delta = (target-dye)*move[...,None]
+        room = np.where(delta>0.,1.-developed,developed)
+        ratio = np.min(room/np.maximum(1e-6,np.abs(delta)),axis=2)
+        developed = developed + delta*np.clip(ratio,0.,1.)[...,None]
+    # Simultaneous channel compression preserves the dye axis on saturated
+    # highlights. Do not spend headroom on already-clipped source channels.
+    if key in ("cross","cinema_green","cinema_yellow","flash","retro","hdrtone","golden","neon"):
+        z = .299*developed[...,0]+.587*developed[...,1]+.114*developed[...,2]
+        if key=="hdrtone":
+            # Keep the upper edge of fine highlight contrast on the print.
+            cap = .937 + .063*smooth((y-.85)/.15)
+            over = np.maximum(0.,z-cap)
+            shift = over*over/(over+.006)
+            z = z-shift
+            developed = developed-shift[...,None]
+        dye = developed-z[...,None]
+        margin = .019*smooth((source-.01)/.12)*smooth((.99-source)/.12)
+        out = np.maximum(margin-developed,developed+margin-1.)
+        pressure = np.max(np.maximum(0.,out)/np.maximum(.03,np.abs(dye)),axis=2)
+        developed = developed - np.minimum(.48,pressure)[...,None]*dye
+    return developed
+
+
+def negative_range(pixels):
+    """Confidence in a broad recorded range, from ungraded sRGB only."""
+    step = max(1, max(pixels.shape[:2])//240)
+    r, g, b = pixels[::step, ::step].astype(np.float32).transpose(2, 0, 1)
+    y = .299*r + .587*g + .114*b
+    low, high = np.percentile(y, (4, 96))
+    # A flat field, a nearly black exposure or an isolated point light
+    # cannot establish the latitude of a negative.
+    return float(smooth((high-low-36.)/60.) * smooth((high-65.)/55.))
+
+
+def print_density(source, developed, span, cool, support=None, local=None):
+    """Compress added optical density, leaving dye differences and grain alone.
+
+    The curve is shared by the entire frame. Body/hand proposals can narrow
+    the exposure budget for plausible pigments, including neutral mixed light.
+    There is no face geometry, relighting or spatial filtering of the output.
+    """
+    if span <= 0:
+        return developed
+    r, g, b = source.transpose(2, 0, 1)
+    y = .299*r + .587*g + .114*b
+    ink = .299*developed[...,0] + .587*developed[...,1] + .114*developed[...,2]
+    drop = np.maximum(0., y-ink)
+    # A common toe prevents new density from burying shadow separation.
+    # The shoulder is allowed progressively more room for print compression.
+    budget = .008 + y*(.111 + .101*smooth((y-.20)/.40) - .025*cool)
+    if support is not None:
+        # Skin under blue illumination can have r ~= b. Avoid turning
+        # the whole proposal into a protected rectangle, especially on
+        # saturated blue, luminous white, foliage and strong red fabric.
+        warm = smooth((r-g+.055)/.056) * smooth((r-b+.098)/.085)
+        warm *= smooth((.32-g+b)/.12) * smooth((.56-r+g)/.15)
+        # A flat grey panel passing behind a subject must not reveal
+        # a rectangle. Neutral support needs nearby pigment evidence.
+        if local is not None:
+            weak = smooth((np.ptp(source,axis=2)-.012)/.075)
+            warm *= np.maximum(weak, local)
+        # Open the allowance gradually into the paper shoulder. Fading
+        # support abruptly near white can reverse adjacent highlight steps.
+        skin_budget = .009 + .007*smooth((y-.40)/.24) + .075*smooth((y-.78)/.22)
+        budget += (support*warm)*(skin_budget-budget)
+    keep = budget*np.tanh((drop/budget).astype(np.float64)).astype(source.dtype)
+    room = np.maximum(0., 1.-developed.max(axis=2))
+    return developed + np.minimum(room, span*(drop-keep))[...,None]
+
+
+def print_blues(source, developed):
+    """Keep some separation in blue hour without undoing the green shadow dye."""
+    r, g, b = source.transpose(2, 0, 1)
+    y = .299*r + .587*g + .114*b
+    strength = smooth((b-g-.009)/.057) * smooth((g-r-.009)/.064)
+    strength *= smooth((y-.13)/.21) * smooth((.965-y)/.15)
+    if not np.any(strength):
+        return developed
+    # Adjust chroma at fixed display lightness; limit all channels together.
+    z = .299*developed[...,0] + .587*developed[...,1] + .114*developed[...,2]
+    delta = (source-y[...,None]) - (developed-z[...,None])
+    delta *= (.37*strength)[...,None]
+    room = np.where(delta>0, 1.-developed, developed)
+    ratio = np.min(room/np.maximum(1e-6,np.abs(delta)),axis=2)
+    return developed + delta*np.clip(ratio,0.,1.)[...,None]
+
+
 def print_latitude(source, developed, latitude, cool):
     """Return part of *added* midtone loss. No relighting or dark toe lift."""
     if latitude<=0 and cool<=0:

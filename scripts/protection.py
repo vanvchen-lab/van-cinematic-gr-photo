@@ -200,10 +200,17 @@ def colour_hints(detected,bodies,rect):
     faces=relative(box for res in detected.values() for box in getattr(res,"raw_faces",()))
     # YOLOX supplies many overlapping boxes. Only collapse near-duplicates
     # for the colour mask, never for the conservative composition lock.
-    from colour_balance import with_hints
+    from matching import _box_iou
     ordered=sorted(bodies,key=lambda a:(a[2]-a[0])*(a[3]-a[1]),reverse=True)
-    people=with_hints((),relative(ordered),(1,1))
-    return faces,people+relative(getattr(detected.get("hand"),"boxes",()))
+    kept=[]
+    for box in ordered:
+        x,y,u,v=box
+        # Containment is not duplication. Preserve the smaller person
+        # behind a foreground figure and their independent edge falloff.
+        if x<r and y<b and u>l and v>t and x<u and y<v and not any(
+                _box_iou(box,other)>.55 for other in kept):
+            kept.append(box)
+    return faces,relative(kept)+relative(getattr(detected.get("hand"),"boxes",()))
 
 
 def restored_hints(original, origin, size):

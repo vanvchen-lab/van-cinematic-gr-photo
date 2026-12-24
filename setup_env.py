@@ -304,11 +304,16 @@ def smoke(python: Path) -> None:
             print(f"  ok smoke {name} ({out.stat().st_size} bytes)")
 
 
-def verify_luts(python: Path) -> None:
+def verify_luts(python: Path, rebuild: bool = False) -> None:
     # Check shipped bytes in both normal and rich trees. No installation
-    # path may silently rebake or overwrite an existing generation.
+    # path may silently rebake or overwrite an existing generation. The
+    # install path may rebuild a snapshot that git distribution could not
+    # carry, only from flat files verified against the manifest SHA-256.
     print("LUT inventory, manifest and active snapshot checks")
-    run([str(python), "-B", str(ROOT / "scripts" / "verify_luts.py")])
+    cmd = [str(python), "-B", str(ROOT / "scripts" / "verify_luts.py")]
+    if rebuild:
+        cmd.append("--rebuild-missing")
+    run(cmd)
 
 
 def check_opencv(packages):
@@ -460,7 +465,7 @@ def main() -> int:
     run([str(python), "-m", "pip", "install", "--disable-pip-version-check",
          "-r", str(requirements)])
 
-    verify_luts(python)
+    verify_luts(python, rebuild=True)
     font_downloaded = False
     if not args.core:
         if not external:

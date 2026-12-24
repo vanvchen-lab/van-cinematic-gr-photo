@@ -111,6 +111,101 @@ def _checked_detector(path, digest, load):
     return load(blob)
 
 
+def _detect_grid(im, net, cv2):
+    scale = 640/max(im.size)
+    size = tuple(max(1, round(v*scale)) for v in im.size)
+    canvas = np.full((640,640,3), 114, np.uint8)
+    canvas[:size[1],:size[0]] = np.asarray(im.resize(size))
+    try:
+        net.setInput(cv2.dnn.blobFromImage(canvas))
+        output = net.forward()
+        if output.shape != (1, 8400, 85) or not np.isfinite(output).all():
+            raise RuntimeError("unexpected YOLOX output")
+        result = output[0]
+    except cv2.error as exc:
+        raise RuntimeError("YOLOX inference failed") from exc
+    return result, size
+
+
+def _box_iou(a, b):
+    x,y,r,v = a
+    l,t,u,w = b
+    common = max(0, min(r,u)-max(x,l))*max(0, min(v,w)-max(y,t))
+    return common/max(1., (r-x)*(v-y)+(u-l)*(w-t)-common)
+
+
+def _plush_conflict(im, box, net, cv2):
+    """Verify a spatially coincident toy hypothesis at two subject scales.
+
+    A weak competing label alone must not erase a back, a rider or a
+    partially hidden person. Keep ambiguous evidence on inference failure.
+    """
+    x,y,r,b = box
+    try:
+        for margin in (.24, .06):
+            dx,dy = (r-x)*margin, (b-y)*margin
+            region = im.crop((max(0,int(x-dx)), max(0,int(y-dy)),
+                              min(im.width,int(np.ceil(r+dx))), min(im.height,int(np.ceil(b+dy)))))
+            if margin < .1:
+                region = region.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            result,_ = _detect_grid(region,net,cv2)
+            if (result[:,4]*result[:,5]).max() >= .5:
+                return False
+            if margin < .1 and (result[:,4]*result[:,5+77]).max() < .02:
+                return False
+    except (OSError,RuntimeError,ValueError):
+        return False
+    return True
+
+
+def _body_corroborated(im, box):
+    """Require an independent whole-person signal for a weak proposal."""
+    try:
+        from subject_colour import person_mask
+        thumb = im.copy()
+        thumb.thumbnail((640,640))
+        normalized = tuple(c/im.size[i%2] for i,c in enumerate(box))
+        return person_mask(thumb, corroborate=normalized)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return False
+
+
+def _occluded_person(im, result, net, cv2):
+    """Recheck a missed person when a foreground animal dominates the grid.
+
+    A single reflected, scale-normalized view can separate overlapping
+    silhouettes. Use the original proposal floor and require independent
+    clothes and anatomy evidence. No face coordinates enter this decision.
+    """
+    # COCO 14..23. An animal by itself is never a person proposal.
+    if not np.any(result[:,4]*result[:,19:29].max(axis=1) >= .50):
+        return None
+    probe = im.copy()
+    probe.thumbnail((512,512), Image.Resampling.LANCZOS)
+    try:
+        grid,size = _detect_grid(probe.transpose(Image.Transpose.FLIP_LEFT_RIGHT),net,cv2)
+    except (OSError,RuntimeError,ValueError):
+        return None
+    scores = grid[:,4]*grid[:,5]
+    idx = int(scores.argmax())
+    score = float(scores[idx])
+    if score < .10:
+        return None
+    offset,stride = (0,8) if idx<6400 else ((6400,16) if idx<8000 else (8000,32))
+    lo,hi = _bounds(grid[idx:idx+1],np.array([idx-offset]),stride,size)
+    a,b = lo[0],hi[0]
+    area = float((b-a).prod()/(size[0]*size[1]))
+    if area < .025:
+        return None
+    scale = np.asarray(im.size)/size
+    l,t = np.floor(a*scale).astype(int)
+    r,v = np.ceil(b*scale).astype(int)
+    box = tuple(map(int,(max(0,im.width-r),t,min(im.width,im.width-l),min(im.height,v))))
+    if _body_corroborated(im,box):
+        return score,area,box
+    return None
+
+
 def person_area(im, *, boxes=None, props=None, objects=None):
     """Largest confident COCO person, relative to unpadded image area."""
     from pathlib import Path
@@ -129,18 +224,10 @@ def person_area(im, *, boxes=None, props=None, objects=None):
             p, digest, cv2.dnn.readNetFromONNX))
     except cv2.error as exc:
         raise RuntimeError("YOLOX unavailable") from exc
-    scale = 640/max(im.size)
-    size = tuple(max(1, round(v*scale)) for v in im.size)
-    canvas = np.full((640,640,3), 114, np.uint8)
-    canvas[:size[1],:size[0]] = np.asarray(im.resize(size))
-    try:
-        net.setInput(cv2.dnn.blobFromImage(canvas))
-        output = net.forward()
-        if output.shape != (1, 8400, 85) or not np.isfinite(output).all():
-            raise RuntimeError("unexpected YOLOX output")
-        result = output[0]
-    except cv2.error as exc:
-        raise RuntimeError("YOLOX inference failed") from exc
+    result, size = _detect_grid(im,net,cv2)
+    proposals, toys = [], []
+    weak = None
+    scale_xy = np.asarray(im.size)/size
     start, largest = 0, 0.
     accessories=[]
     subjects=[]
@@ -154,19 +241,27 @@ def person_area(im, *, boxes=None, props=None, objects=None):
     for stride in (8,16,32):
         end = start + (640//stride)**2
         layer = result[start:end]
-        indices = np.flatnonzero(layer[:,4]*layer[:,5] > .5)
-        if len(indices):
-            lo, hi = _bounds(layer[indices], indices, stride, size)
-            areas = (hi-lo).prod(axis=1) / (size[0]*size[1])
-            largest = max(largest, float(areas.max()))
-            if boxes is not None:
-                # Use the union for framing. Duplicate YOLOX proposals can only
-                # enlarge protection, never shrink a detected person.
-                scale_xy = np.asarray(im.size)/size
-                confidence=layer[indices,4]*layer[indices,5]
-                keep=(areas>=.01)|((areas>=.002)&(confidence>.78))
-                for a,b in zip(lo[keep],hi[keep]):
-                    boxes.append(tuple(map(int, (*np.floor(a*scale_xy), *np.ceil(b*scale_xy)))))
+        scores = layer[:,4]*layer[:,5]
+        ids = np.flatnonzero(scores > .5)
+        if not len(ids) and scores.max() >= .10:
+            ids = np.array([int(scores.argmax())])
+        if len(ids):
+            lo,hi = _bounds(layer[ids],ids,stride,size)
+            for idx,a,b in zip(ids,lo,hi):
+                area = float((b-a).prod()/(size[0]*size[1]))
+                box = tuple(map(int, (*np.floor(a*scale_xy), *np.ceil(b*scale_xy))))
+                score = float(scores[idx])
+                if score > .5:
+                    proposals.append((score,area,box))
+                elif area >= .025 and (weak is None or score>weak[0]):
+                    weak = (score,area,box)
+        # COCO teddy bear (77). Only a competing proposal at the same
+        # position can trigger a second look. Never veto a whole image.
+        toy = layer[:,4]*layer[:,5+77]
+        if toy.max() >= .005:
+            i = int(toy.argmax())
+            lo,hi = _bounds(layer[i:i+1],np.array([i]),stride,size)
+            toys.append(tuple(map(int, (*np.floor(lo[0]*scale_xy), *np.ceil(hi[0]*scale_xy)))))
         if objects is not None:
             confidence=layer[:,4]*layer[:,foreground].max(axis=1)
             ids=np.flatnonzero(confidence>=.62)
@@ -190,8 +285,43 @@ def person_area(im, *, boxes=None, props=None, objects=None):
                     if area>=.002 or (score>.82 and area>=.0006):
                         accessories.append(tuple(map(int,(*np.floor(a*factor),*np.ceil(b*factor)))))
         start = end
+    if not proposals and weak is not None:
+        _,area,box = weak
+        if _body_corroborated(im,box):
+            proposals.append(weak)
+    if not proposals:
+        retry = _occluded_person(im,result,net,cv2)
+        if retry is not None:
+            proposals.append(retry)
+    # Recheck only compact, ambiguous candidates. Keep all original
+    # proposals for framing, even if they become object-only locks.
+    rejected, checked = [], []
+    for score,area,box in sorted(proposals,reverse=True):
+        x,y,r,b = box
+        if not (.012 <= area <= .52 and .62*(b-y) <= r-x <= 1.6*(b-y)):
+            continue
+        if (score >= .8 or not any(_box_iou(box,t)>.55 for t in toys)
+                or any(_box_iou(box,t)>.5 for t in checked)
+                or any(c>=.8 and _box_iou(box,t)>.4 for c,_,t in proposals)):
+            continue
+        checked.append(box)
+        if _plush_conflict(im,box,net,cv2):
+            rejected.append(box)
+        if len(checked)==3:
+            break  # Bound extra inference on dense scenes.
+    for score,area,box in proposals:
+        if any(_box_iou(box,other)>.45 for other in rejected):
+            if props is not None:
+                props.append(box)
+            continue
+        largest = max(largest,area)
+        if boxes is not None and (area>=.01 or (area>=.002 and score>.78)):
+            boxes.append(box)
+    if rejected:
+        import sys
+        print("object_only=plush_conflict",file=sys.stderr)
     if props is not None:
-        props.extend(attached(boxes or [],accessories))
+        props.extend(attached((boxes or [])+list(props),accessories))
     if objects is not None and not boxes:
         primary=prominent(im.size,subjects)
         if primary:

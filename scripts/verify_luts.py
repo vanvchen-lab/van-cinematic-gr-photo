@@ -3,7 +3,9 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import os
 import re
+import shutil
 import tempfile
 import zipfile
 from unittest.mock import patch
@@ -24,7 +26,50 @@ def _unique(pairs):
     return result
 
 
-def verify(folder,expected=None,*,distribution=False):
+def rebuild_missing(folder):
+    """Rebuild a missing active snapshot from verified flat files.
+
+    Git distribution cannot carry the .generation-* snapshot directories
+    (gitignored), so a fresh clone has flat .cube files and manifest.json
+    only. Rebuild the snapshot only after every flat file matches the
+    manifest SHA-256; never overwrite an existing snapshot and never
+    modify the flat files. Staging + rename keeps the rebuild atomic.
+    """
+    _member(folder,directory=True)
+    manifest = _member(folder/'manifest.json').read_bytes()
+    data = json.loads(manifest.decode('utf-8'), object_pairs_hook=_unique)
+    generation = data.get('generation') if isinstance(data,dict) else None
+    if not isinstance(generation,str) or not re.fullmatch(r'\.generation-[a-zA-Z0-9_-]+',generation):
+        raise ValueError('invalid LUT generation')
+    active = folder/generation
+    if active.exists() or active.is_symlink():
+        return False
+    files = data.get('files')
+    if not isinstance(files,dict) or len(files)!=37:
+        raise ValueError('invalid LUT inventory for rebuild')
+    for name,digest in files.items():
+        if Path(name).name!=name or not name.endswith('.cube'):
+            raise ValueError('invalid LUT file name '+str(name))
+        blob = _member(folder/name).read_bytes()
+        if hashlib.sha256(blob).hexdigest()!=digest:
+            raise ValueError('refusing rebuild, content mismatch '+name)
+    staging = folder/('.rebuild-'+generation)
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
+    try:
+        for name in files:
+            shutil.copyfile(folder/name, staging/name)
+        (staging/'manifest.json').write_bytes(manifest)
+        os.rename(staging, active)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    print(json.dumps(dict(folder=str(folder),rebuilt=generation,files=len(files))))
+    return True
+
+
+def verify(folder,expected=None,*,distribution=False,rebuild=False):
     _member(folder,directory=True)
     manifest = _member(folder/'manifest.json').read_bytes()
     if b'\r' in manifest or manifest.startswith(b'\xef\xbb\xbf'):
@@ -36,6 +81,8 @@ def verify(folder,expected=None,*,distribution=False):
     generation = data['generation']
     if not isinstance(generation,str) or not re.fullmatch(r'\.generation-[a-zA-Z0-9_-]+',generation):
         raise ValueError('invalid LUT generation')
+    if rebuild:
+        rebuild_missing(folder)
     active = _member(folder/generation,directory=True)
     if _member(active/'manifest.json').read_bytes()!=manifest:
         raise ValueError('manifest snapshot mismatch')
@@ -109,6 +156,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rebake',action='store_true',help='use temporary storage only')
     parser.add_argument("--archive-to",type=Path,help="new ZIP of inactive generations, keeps all originals")
+    parser.add_argument("--rebuild-missing",action="store_true",
+                        help="rebuild a missing active snapshot from SHA-verified flat files (git clone)")
     parser.add_argument("--distribution",action="store_true",
                         help="also require LF and exactly the two active snapshots in the package")
     args=parser.parse_args()
@@ -120,7 +169,7 @@ def main():
             if args.rebake:
                 with patch.object(bake_luts,'OUT',Path(tmp)):
                     bake_luts.bake(rich=rich)
-            folders.extend(verify(live/sub,Path(tmp)/sub if args.rebake else None,distribution=args.distribution))
+            folders.extend(verify(live/sub,Path(tmp)/sub if args.rebake else None,distribution=args.distribution,rebuild=args.rebuild_missing))
     if args.archive_to:
         archive(live,folders,args.archive_to)
 

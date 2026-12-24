@@ -33,7 +33,7 @@ def valid_model(path):
         return False
 
 
-def person_mask(im, *, probe=False):
+def person_mask(im, *, probe=False, corroborate=None):
     """Infer once before framing. Cap confidence-map memory for large originals."""
     import vision
     path = vision.models()/MODEL
@@ -59,6 +59,18 @@ def person_mask(im, *, probe=False):
             if len(planes)<5 or not all(np.isfinite(m).all() for m in planes):
                 raise ValueError("invalid segmentation output")
             return True
+        if corroborate is not None:
+            # Only a scalar vote leaves the segmenter. No per-pixel mask
+            # from this check may influence colour, grain or framing.
+            l,t,r,b = (round(np.clip(c,0.,1.)*thumb.size[i%2])
+                       for i,c in enumerate(corroborate))
+            if r-l < 12 or b-t < 12:
+                return False
+            hair,skin,head,cloth = (m[t:b,l:r]>.70 for m in planes[1:5])
+            anatomy = (hair & ~cloth) | skin | head
+            return bool(cloth.mean()>.085 and anatomy.mean()>.016
+                        and (skin | head).mean()>.004
+                        and (cloth | anatomy).mean()>.18)
         labels=list(engine.labels)
         accessory=planes[labels.index("others")].copy() if "others" in labels else None
         prob = 1-planes[0]

@@ -3,7 +3,8 @@ import numpy as np
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
-from stock_response import print_context, print_latitude
+from stock_response import scene_evidence, scene_response
+from stock_response import negative_range, print_blues, print_context, print_density, print_latitude
 from stock_response import backlit_blue, open_daylight, pigment_support, quiet_fields, stock_finish, film_exposure, film_print, smooth as feather
 from colour_balance import face_boxes, face_field, limit_palette, protect_face, skin_field, subject_field, with_hints
 from colour_response import rich_print, respond, signature, print_light, print_curve
@@ -130,6 +131,19 @@ def film_support(source, guide):
     pigment *= feather((g-b+.061)/.07)*feather((.215-g+b)/.096)
     pigment *= feather((r-.065)/.17)*feather((.55-r+b)/.21)
     return pigment
+
+
+def print_neighbourhood(im):
+    """Guide exposure confidence only. Do not smooth any output pixels."""
+    small = im.copy()
+    small.thumbnail((512,512), Image.Resampling.BOX)
+    r,g,b = (np.asarray(small,np.float32)/255.).transpose(2,0,1)
+    pigment = feather((r-g+.004)/.025)*feather((r-b+.051)/.049)
+    pigment *= feather((.36-g+b)/.12)*feather((.50-r+g)/.12)
+    pigment *= feather((np.maximum(abs(r-g),abs(r-b))-.002)/.014)
+    cue = Image.fromarray(np.rint(255.*pigment).astype(np.uint8))
+    cue = cue.filter(ImageFilter.GaussianBlur(max(1.,max(cue.size)*.007)))
+    return cue.resize(im.size,Image.Resampling.BILINEAR)
 
 
 def film_warm_body(source):
@@ -355,6 +369,15 @@ def grade(
     latitude,cool_field = (0.,0.)
     if paper and rich and recipe in ("film_grit","gr_snap","fuji_chrome"):
         latitude,cool_field = shared("print_context",lambda: print_context(src))
+    environment = None
+    if rich and protect_regions and not current_film:
+        environment = shared("scene_evidence",lambda: scene_evidence(src))
+    span = 0.
+    nearby = None
+    if paper and rich and current_film:
+        span = float(shared("negative_range",lambda: negative_range(src)))
+        if span and skin_hints:
+            nearby = shared("print_neighbours",lambda: print_neighbourhood(im))
     landscape = None
     if paper and rich and recipe in ("gr_snap", "fuji_chrome"):
         air, grass = shared("gr_pigments", lambda: pigment_support(src))
@@ -593,7 +616,11 @@ def grade(
             tone = l + .75*l*(1-l)*(.5-l)
             if spatial:
                 detail = (light[rows].astype(np.float32)-local[rows])/255
-                tone = unit(tone + .085*np.tanh(detail*9)*(1-.75*skin))
+                boost = .085*np.tanh(detail*9)*(1-.75*skin)
+                if paper and rich:
+                    # Roll off detail at the shoulder, before quantisation.
+                    boost *= 1.-feather((tone-.76)/.19)*feather(boost/.025)
+                tone = unit(tone + boost)
         if spatial and drc and recipe in BRANDS and not legacy:
             # Protect source separation before gamut mapping and quantization.
             floor = .90*l*unit((.32-l)/.18)
@@ -812,21 +839,28 @@ def grade(
             color += (.74*paint*excess)[...,None]*np.float32([0.,.088,-.912])
         if landscape is not None:
             color = open_daylight(a,color,*landscape,recipe)
+        body_all = None
+        if protect_regions and skin_hints:
+            body_all = subject_field((w,h),skin_hints,start,len(a))
+        if current_film and paper and rich:
+            local = feather((nearby[rows].astype(np.float32)-7.)/51.) if nearby is not None else None
+            color = print_density(a,color,span,cool_field,body_all,local)
+            color = print_blues(a,color)
         if current_film and (latitude or cool_field):
             color = print_latitude(a,color,latitude,cool_field)
         if recipe=="gr_snap" and cool_field:
             # Keep GR blacks and the recorded blue; limit only new density.
             color = print_latitude(a,color,0.,cool_field)
+        if environment is not None:
+            color = scene_response(recipe,a,color,environment,recipe in MONO)
         color = base + strength * (color - base)
         if fallback is not None:
             color = protect_face(recipe,base,color,fallback[rows].astype(np.float32)/255.)
         if protect_regions and (len(faces) or skin_hints):
-            body_all = None
             if skin_hints:
                 body=skin_field((w,h),skin_hints,start,a,skin)
                 if body is not None:
                     field=body if field is None else np.maximum(field,body)
-                body_all=subject_field((w,h),skin_hints,start,len(a))
                 if body_all is not None and not current_film:
                     body_guard=QUALITY["body_guard"]*body_all
                     field=body_guard if field is None else np.maximum(field,body_guard)
