@@ -567,6 +567,33 @@ def print_options(content, key, options, bodies):
     return dict(options,skin_hints=hints)
 
 
+def outdoor_penalty(key, src, trial, sky):
+    """Only penalize a measured shift on a sizeable blue background."""
+    if key not in ("positive","sony_fl") or sky.mean()<.12:
+        return 0.
+    a=np.asarray(src,np.float32)
+    b=np.asarray(trial,np.float32)
+    r,g,blue=a.transpose(2,0,1)
+    field=sky & (blue>g+10) & (g>r+12)
+    if field.mean()<.10:
+        return 0.
+    if key=="positive":
+        light=np.asarray(src.convert("L"))
+        if light.mean()<155:
+            return 0.
+        result=np.asarray(trial.convert("L"))
+        # Bright reflections can hide loss of detail in the blue region.
+        drop=max(1-result.mean()/light.mean(),
+                 1-result[field].mean()/light[field].mean())
+        return min(32.,max(0.,(drop-.12)*240))
+    # Green moving toward blue relative to the red-blue span signals cyan.
+    def fraction(pixels):
+        red,green,blue=pixels[field].T
+        return (green-red)/np.maximum(20.,blue-red)
+    drift=float(np.median(fraction(b)-fraction(a)))
+    return min(32.,max(0.,(drift-.045)*220))
+
+
 def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=None, matte=None):
     if next(iter(scores))=='selective':
         return scores
@@ -601,7 +628,8 @@ def shortlist(content, scores, render, options, faces=(), *, bodies=(), scene=No
         if key=="film_grit":
             print_lights(probe,photo,d)
         d["_recipe"] = key
-        risk = render_cost(d)
+        d["outdoor_penalty"]=outdoor_penalty(key,probe,photo,zones[0])
+        risk = render_cost(d)+d["outdoor_penalty"]
         d.pop("_recipe", None)
         preference = 0.
         if key=="film_grit" and options.get("rich") and scene in ("night","portrait","backlit"):

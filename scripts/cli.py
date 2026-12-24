@@ -14,7 +14,7 @@ import subject_colour
 import sys
 from environment import check
 from framing import MAX_BAR_SCALE
-from PIL import Image, ImageOps
+from PIL import Image
 from pathlib import Path
 from photo_config import DEFAULTS, DELIVERY_ROTATE_DEFAULT, FORMATS
 from pipeline import publish
@@ -33,8 +33,10 @@ def _source_orientation(path):
     """Return the displayed orientation after applying the source EXIF tag."""
     try:
         with Image.open(path) as image:
-            image = ImageOps.exif_transpose(image)
-            return "portrait" if image.height > image.width else "landscape"
+            w,h=image.size
+            if image.getexif().get(274) in (5,6,7,8):
+                w,h=h,w
+            return "portrait" if h > w else "landscape"
     except (OSError, ValueError, TypeError):
         return None
 
@@ -183,6 +185,7 @@ def parser():
     p.add_argument("--screen-size", help="exact portrait aspect, e.g. 1206x2622")
     p.add_argument("--seam-meta", type=Path, help="recheck full merged frame after grading")
     p.add_argument("--previous-meta",type=Path,help="resume a verified intermediate merge, inherit framing and previous seams")
+    p.add_argument("--full-preview",action="store_true",help="Use requested/native width for studio proofing")
     p.add_argument("--studio",action="store_true",
                    help="require smart protection and default to automatic recipe and strength")
     p.add_argument("--classic", action="store_true",
@@ -197,6 +200,8 @@ def main():
     p = parser()
     args = p.parse_args()
     explicit = {a.split("=")[0] for a in sys.argv[1:] if a.startswith("--")}
+    if args.full_preview and args.mode!="preview":
+        p.error("--full-preview requires preview")
     if args.classic and args.studio:
         p.error("--studio and --classic are mutually exclusive")
     initial = args.mode in ("frame","preview") and not args.seam_meta

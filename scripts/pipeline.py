@@ -117,6 +117,10 @@ def render(args, p, dest):
         budget(raw.size)
         exif = raw.getexif().get(274, 1)
         im = working_rgb(raw, p)
+    if args.mode in ("frame","preview") and not args.seam_meta:
+        from corner_hint import corners
+        for box in corners(im):
+            print(f"possible_watermark={box} space=exif_corrected review_only=1",file=sys.stderr)
     hint = "landscape" if im.width >= im.height else "portrait"
     if im.height > im.width:
         # Advisory only. JPEG ringing at the inner edge must not hide side bars.
@@ -174,6 +178,13 @@ def render(args, p, dest):
         skin_hints=getattr(args,"skin_hints",())
         if getattr(args,"auto_frame",None):
             ratio = FORMATS[args.format]["ratio"]
+    if args.mode=="preview" and args.studio and not getattr(args,"full_preview",False):
+        available=rect[2]-rect[0] if rect else im.width
+        if args.width>available:
+            p.error("--width would upscale crop")
+        if (args.width or available)>440:
+            args.width=440
+            print("preview_trial_width=440",file=sys.stderr)
     if subject_mask is not None:
         subject_mask,_ = compose(subject_mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
         subject_colour.validate_mask(subject_mask,subject_mask.size)

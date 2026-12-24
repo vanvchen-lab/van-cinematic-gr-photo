@@ -105,9 +105,11 @@ def protected_crop(args, p, im, ratio, subject_mask):
                 regions.append(box)
                 print(f"silhouette_lock={box}",file=sys.stderr)
     if bodies:
+        body_index=len(regions)
         regions.append((min(b[0] for b in bodies),min(b[1] for b in bodies),
                         max(b[2] for b in bodies),max(b[3] for b in bodies)))
-        l,t,r,b=regions[-1]
+        body_rect=regions[-1]
+        l,t,r,b=body_rect
         gap=max(1,round(.018*(b-t)))
         regions[-1]=(max(0,l-gap),max(0,t-gap),min(im.width,r+gap),min(im.height,b+gap))
         print(f"body_union={regions[-1]}", file=sys.stderr)
@@ -148,6 +150,17 @@ def protected_crop(args, p, im, ratio, subject_mask):
     if group:
         params=dict(faces=faces,direction=direction,layers=layers,eyes=[y for _,y in cues])
         args.format,rows=compare_frames(im,group,regions,args.focal_rect,params,check_structure,args.width)
+        # Only the extra YOLOX buffer is negotiable. Keep every independent
+        # lock, including the full silhouette, hands and user rectangles.
+        if bodies and all(row.get("expand") for row in rows.values()):
+            tight=regions.copy()
+            tight[body_index]=body_rect
+            selected,retry=compare_frames(im,group,tight,args.focal_rect,params,check_structure,args.width)
+            if "rect" in retry[selected]:
+                regions=tight
+                args.format,rows=selected,retry
+                args.review=True
+                print(f"tight_body_fit={body_rect} review=1",file=sys.stderr)
         ratio=FORMATS[args.format]["ratio"]
         print("frame_choice="+json.dumps(dict(selected=args.format,candidates=rows)),file=sys.stderr)
     try:

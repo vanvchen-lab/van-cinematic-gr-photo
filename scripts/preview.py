@@ -119,7 +119,10 @@ def _recommend(content,context,selection,subject_mask,auto_strength,**options):
     if local.get("detector") in ("pixels", "yolox"):
         options["face_unavailable"] = True
     scene_faces=local.get("scene_faces",local["faces"])
-    if local.get("bodies"):
+    # A successful empty body detection is also usable evidence on a
+    # native-size thumbnail. Do not suppress retries after detector failure.
+    if (local.get("bodies") or (selection.get("preview") and max(content.size)<=640 and
+            local.get("detector") in ("yolox","yolox+yunet") and "bodies" in local)):
         selection["review_bodies"]=local["bodies"]
     if "mask" in selection and subject_mask is None:
         reason = subject_colour.review_auto(content,selection["mask"],local["faces"],
@@ -215,7 +218,7 @@ def preview_sheet(
     small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
     thumb_w = 440
     thumb_h = round(thumb_w * box[1] / box[0])
-    selection = {}
+    selection = {"preview":True}
     scores = recommend(small,im if fit=="crop" and im.size!=small.size else None,
                        selection,subject_mask,face_hints=face_hints, skin_hints=skin_hints,preferences=preferences,auto_strength=auto_strength,subject_style=subject_style,strength=strength,grain_scale=grain,vignette=vignette,
                        rich=rich,finish=finish,legacy=legacy,original_gamut=original_gamut,
