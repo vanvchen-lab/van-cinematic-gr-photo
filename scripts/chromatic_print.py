@@ -8,7 +8,9 @@ by the spatial pipeline, only reduces the correction. Printed dyes are passed
 to the existing rich-v3 dye/gamut limits, not applied on top of them.
 """
 import numpy as np
+from rgb_math import rgb_max, rgb_min, rgb_span
 from stock_response import lab
+from stock_identity import SIGNATURE,HUE_IDENTITY
 
 # Stock values: body, sunlit gold, blue/cyan, olive-to-leaf, red, hue separation.
 # They are fractional *peak* mid-pigment responses, not whole-image gains.
@@ -84,12 +86,24 @@ def separate_dyes(key, rgb, y, skin, tone, pigment, rich, face=None, *, return_r
     # the existing grade recovered. Symmetric for a channel near zero.
     source_room=_smooth((.970-hi)/.170)*_smooth((lo-.014)/.071)
     gate*=source_room
-    density=np.ptp(pigment,axis=2)
+    # Adjacent mint/teal/leaf samples straddling an RGB side-channel
+    # crossover already receive multiple colour curves. Spending extra
+    # dye there magnifies those slopes. Taper all *additional* response
+    # in the neighbourhood, not the stock's original hue transformation.
+    green_tie=_smooth((g-np.maximum(r,b)+.006)/.10)*(1.-_smooth(np.abs(r-b)/.145))
+    bluegreen_tie=_smooth((np.minimum(g,b)-r+.006)/.12)*(1.-_smooth(np.abs(g-b)/.145))
+    # Near the red/green co-dominant yellow seam, a new warm dye can
+    # over-amplify the stock's existing sharp leaf/orange separation.
+    # Protect that particular source corridor, not warm gold elsewhere.
+    yellow_tie=_smooth((np.minimum(r,g)-b-.015)/.15)*(1.-_smooth(np.abs(r-g)/.068))
+    cool_transition=(1.-.94*np.maximum(green_tie,bluegreen_tie))*(1.-.72*yellow_tie)
+    gate*=cool_transition
+    density=rgb_span(pigment)
     gate*=_smooth((.83-density)/.38)
     # Do not turn a 78%-saturated blue dye into 90% merely because its
     # brightest channel is still a midtone. A test for gamut headroom
     # alone misses deep electric water/sky/fabric in the ordinary print.
-    printed_sat=density/np.maximum(.001,tone+pigment.max(2))
+    printed_sat=density/np.maximum(.001,tone+rgb_max(pigment))
     print_room=_smooth((.84-printed_sat)/.22)
     # In R+ this is an upstream latent dye, not the displayed saturation:
     # the existing terminal palette guard compresses it a second time.
@@ -108,6 +122,8 @@ def separate_dyes(key, rgb, y, skin, tone, pigment, rich, face=None, *, return_r
     # No hard semantic label: a dark blue object simply spends less dye.
     retreat=.35 if key in ("bluehour","gr_night","neon") else .74
     gate*=1.-retreat*blue*_smooth((.47-y)/.27)
+    night_preserve=1.-blue*(1.-_smooth((y-.27)/.27))
+    gate*=night_preserve
     # A low-colour warm material can have a slight pre-existing green
     # print cast. Don't deepen a green cast the source doesn't support.
     og=_smooth((.21-span)/.115)*_smooth((r-g+.009)/.04)*_smooth((g-b+.012)/.05)
@@ -132,8 +148,8 @@ def separate_dyes(key, rgb, y, skin, tone, pigment, rich, face=None, *, return_r
     gate*=.035+.965*_smooth((source_c-.025)/.055)
     gate*=1.+.30*_smooth((1.20-prior)/.55)
     # Soft curve based on actual channel headroom (not a hard RGB clamp).
-    usage=np.maximum(-pigment.min(2)/np.maximum(.001,tone),
-                      pigment.max(2)/np.maximum(.001,1.-tone))
+    usage=np.maximum(-rgb_min(pigment)/np.maximum(.001,tone),
+                      rgb_max(pigment)/np.maximum(.001,1.-tone))
     gate*=_smooth((.95-usage)/.30)
     # A skin-coloured wall is not a face. Keep a modest spectral precaution
     # for unboxed/distant skin and a stronger gate only on known face ovals.
@@ -146,7 +162,7 @@ def separate_dyes(key, rgb, y, skin, tone, pigment, rich, face=None, *, return_r
           *_smooth((.79-angle)/.20)*_smooth((.58-saturation)/.13))
     gate*=1.-core*(1.-.80*amber_field)
     if face is not None:
-        gate*=1.-.92*face
+        gate*=1.-.995*face
     # Both modes use the same stock; R+ introduces dye gently upstream of
     # the existing rich-v3 soft shoulder. Near-grey midtones remain neutral.
     extra=(_smooth((y-.15)/.14)*_smooth((.90-y)/.17)
@@ -158,7 +174,52 @@ def separate_dyes(key, rgb, y, skin, tone, pigment, rich, face=None, *, return_r
     plain=.48*(.17+.83*_smooth((1.40-prior)/.38))
     level=plain+1.48*extra if rich else plain
     weight=body+gold*(amber+.30*amber_field)+sky*blue+leaf*green+red*crimson
-    result=pigment*(1.+level*gate*weight)[...,None]
+    weight*=SIGNATURE[key][0]
+    # A second, bounded *separation* allowance is reserved for definite
+    # medium-density material. The principal stage above is deliberately
+    # very conservative (gates multiply); a blanket multiplier alone
+    # leaves material flat in already-soft R+ profiles. This sector window
+    # excludes electric source dyes, neutral surfaces and mapped channels
+    # with insufficient remaining room.
+    style_gain=max(0.,SIGNATURE[key][0]-1.)
+    material=(.29+.62*crimson+.72*amber_field+.51*green+.50*blue)
+    # Deliberately visible rendition of the eligible moderate-dye zone,
+    # with a bounded peak instead of a blanket image saturation slider.
+    # Use the tightest continuous reserve rather than multiplying
+    # overlapping limits on the same already-observed pigment. A material
+    # with modest C, adequate light and a safe RGB channel room should
+    # not lose almost its whole allowance to redundant soft gates.
+    material_gate=np.minimum(_smooth((source_c-.038)/.047),_smooth((.181-source_c)/.061))
+    material_gate=np.minimum(material_gate,source_room)
+    material_gate=np.minimum(material_gate,_smooth((y-.16)/.24)*_smooth((.91-y)/.22))
+    material_gate=np.minimum(material_gate,_smooth((.74-saturation)/.21))
+    material_gate=np.minimum(material_gate,_smooth((.76-printed_sat)/.22))
+    material_gate=np.minimum(material_gate,_smooth((.83-usage)/.25))
+    material_gate*=cool_transition*night_preserve
+    material_gate*=1.-.96*locus*(1.-.80*amber_field)
+    material_gate*=1.-core*(1.-.80*amber_field)
+    if face is not None: material_gate*=1.-face
+    cap=.28 if rich else .19
+    extra_density=cap*np.tanh(style_gain*material*material_gate*(.80 if rich else .42)/cap)
+    result=pigment*(1.+level*gate*weight+extra_density)[...,None]
+    # Shift identified pigment *direction* as well as strength. For FL
+    # crisp cyan air the blue ray rotates toward cyan; vivid/VV2/Velvia
+    # retain a stronger blue rather than all stock skies becoming cyan.
+    # The sunlit- vs shaded-leaf direction is split via real source
+    # luminance. A rotation is applied only on the developed dye vector
+    # and reprojected to zero luminance change. The same source and
+    # developed-gamut gates preserve gray, high-saturation and flesh.
+    hr,hg,hl,hb,hc=HUE_IDENTITY[key]
+    teal=_arc(angle,3.0,.62)
+    spectral=(hr*crimson+hg*amber+hl*green*(2.*_smooth((y-.24)/.44)-1.)+hb*blue+hc*teal)
+    # Hue shifts don't require a large new density budget but still use
+    # the moderate-material reserve and its hard anchors.
+    move=(.84 if rich else .75)*spectral*material_gate
+    pr,pg,pb=pigment.transpose(2,0,1)
+    vx=(pg-pb)*move;vy=(pb-pr)*move;vz=(pr-pg)*move
+    vL=.213*vx+.715*vy+.072*vz
+    result[...,0]+=vx-vL;result[...,1]+=vy-vL;result[...,2]+=vz-vL
+
     # Very small, luminance-orthogonal hue separations: sunlit amber away
     # from yellow; blue away from turquoise; deep leaf cooler, lit olive
     # warmer. Protect native cyan cloth/water by attenuating the blue turn
@@ -178,6 +239,25 @@ def separate_dyes(key, rgb, y, skin, tone, pigment, rich, face=None, *, return_r
     result[...,0]+=dr-dy
     result[...,1]+=dg-dy
     result[...,2]+=db-dy
+    # Strong material exposure can become electric before a channel
+    # clips. Taper the additional vector by a smooth display-relative
+    # saturation shoulder. The zero-change source path and the previous
+    # dye ray are kept; no global saturation cap is imposed on already
+    # vivid material and no RGB individual-channel clipping is added.
+    addition=result-pigment
+    new_density=rgb_span(result)
+    value=tone+rgb_max(result)
+    new_sat=new_density/np.maximum(.001,value)
+    introduced=_smooth((new_sat-printed_sat)/.075)
+    risk=_smooth((new_sat-.735)/.15)*_smooth((value-.52)/.22)
+    reserve=1.-.84*introduced*risk
+    result=pigment+reserve[...,None]*addition
+    # Roundoff of a float32 dye vector can exceed the previous 1e-7
+    # luminance invariant at the larger stock-selective response. Correct
+    # the incremental vector only (gate-zero anchors stay bit identical).
+    change=result-pigment
+    residual=.213*change[...,0]+.715*change[...,1]+.072*change[...,2]
+    result[...,1]-=residual/.715
     if return_room:
         # Only the allowance before the original rich soft knee can grow.
         # Once the source or developed stock runs low on usable channel
@@ -185,5 +265,10 @@ def separate_dyes(key, rgb, y, skin, tone, pigment, rich, face=None, *, return_r
         room=(.33*(.60+.45*gold/.32)*amber_field*source_room*print_room
               *_smooth((.69-saturation)/.22)*_smooth((.68-density)/.21)
               *_smooth((.93-usage)/.34))
+        # An increment to the *existing* pre-knee allowance, not a new
+        # terminal saturation operator. Let material with genuine colour
+        # evidence spend a little unused room, never the dense endpoint.
+        accent_room=material_gate if key in ("positive","vivid","gr_snap","sony_vv2","canon_land","fuji_velvia") else material_gate*amber_field
+        room+=.58*np.tanh(style_gain*material*accent_room*.76/.58)*reserve
         return result,room
     return result

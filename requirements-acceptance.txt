@@ -1,6 +1,7 @@
 # Offline acceptance suites (scripts/accept_colour.py, run_tests.py colour suite).
 # Not needed to grade photos.
-# Inherits the pinned, optional-at-setup HEIC/HEIF codec from the core tier.
+# Inherits the pinned offline-validated detector runtime and optional HEIF codec.
+# SciPy is pinned in the full tier so acceptance and JAX share one ABI.
 -r requirements-full.txt
 colour-science==0.4.6
 opencolorio==2.6.0

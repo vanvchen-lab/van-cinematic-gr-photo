@@ -3,7 +3,7 @@ import sys
 from PIL import Image
 from colour_io import check_alignment_metadata
 from photo_config import PROTECTION, FORMATS
-from safeguards import digest
+from safeguards import digest, flag
 
 
 class StartExpansion(Exception):
@@ -93,15 +93,17 @@ def protected_crop(args, p, im, ratio, subject_mask):
     if args.studio and (faces or bodies) and subject_mask is None and not args.focus_mask:
         import subject_colour
         try:
-            silhouette = subject_colour.load_mask(im,"auto")
+            silhouette = subject_colour.load_mask(im,"auto",bounds_only=True)
         except ValueError as exc:
             print("WARNING silhouette review:",exc,file=sys.stderr)
             args.review=True
+            flag("silhouette_review")
         else:
-            box=silhouette.point(lambda x:255 if x>=96 else 0).getbbox()
+            box=silhouette.box
             if box:
-                if silhouette.info.get("review"):
+                if silhouette.review:
                     args.review=True
+                    flag("silhouette_review")
                 regions.append(box)
                 print(f"silhouette_lock={box}",file=sys.stderr)
     if bodies:
@@ -160,7 +162,6 @@ def protected_crop(args, p, im, ratio, subject_mask):
                 regions=tight
                 args.format,rows=selected,retry
                 args.review=True
-                from safeguards import flag
                 flag("tight_body_fit")
                 print(f"tight_body_fit={body_rect} review=1",file=sys.stderr)
         ratio=FORMATS[args.format]["ratio"]
@@ -202,7 +203,6 @@ def protected_crop(args, p, im, ratio, subject_mask):
         raise StartExpansion
     args.review = getattr(args,"review",False) or bool(composition.get("review"))
     if args.review:
-        from safeguards import flag
         flag("composition")
     args.face_hints,args.skin_hints=colour_hints(detected,bodies,rect)
     print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)

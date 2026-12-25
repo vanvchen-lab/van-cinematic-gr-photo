@@ -209,15 +209,20 @@ def main():
     manual = args.fit == "pad" or args.focal_x is not None or args.focal_y is not None
     if initial and not args.classic and not manual:
         args.studio = True
-    # Studio follows the photograph's displayed orientation when the caller
-    # has not fixed a frame. This keeps a vertical original in a portrait
-    # composition instead of forcing a narrow crop into an xpan banner.
+    # Studio follows the displayed content, not old screenshot bars. Avoid
+    # decoding twice: if corrections can change orientation, defer the
+    # implicit choice to render after applying those corrections. Explicit
+    # direction and format continue to win.
+    args.auto_frame_corrected = False
     if (args.studio and args.auto_frame is None and
             not explicit.intersection({"--format", "--bar-scale", "--screen-size"})):
-        orientation = _source_orientation(args.input)
-        if orientation is not None:
-            args.auto_frame = orientation
-            print(f"auto_frame_source={orientation}", file=sys.stderr)
+        if args.strip_bars or args.photo_rect or args.straighten:
+            args.auto_frame_corrected = True
+        else:
+            orientation = _source_orientation(args.input)
+            if orientation is not None:
+                args.auto_frame = orientation
+                print(f"auto_frame_source={orientation}", file=sys.stderr)
     if args.auto_frame:
         if not args.studio or explicit.intersection({"--format","--bar-scale","--screen-size"}):
             p.error("--auto-frame requires studio without fixed format, bars or screen size")
@@ -352,6 +357,7 @@ def main():
     if (
         args.mode in ("frame", "preview")
         and args.width
+        and not args.auto_frame_corrected
         and round(args.width / FORMATS[args.format]["ratio"]) < 1
     ):
         p.error("width produces zero height")

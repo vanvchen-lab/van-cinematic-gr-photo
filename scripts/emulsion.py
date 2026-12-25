@@ -1,5 +1,6 @@
 """Creative sRGB print responses for the optional spatial finish."""
 import numpy as np
+from rgb_math import rgb_max, rgb_min, rgb_span
 
 # Midtone pivot, red/leaf/blue density, foliage hue, cool hue, skin lift, blush.
 # Positive density darkens the corresponding colour without clipping its peak.
@@ -26,7 +27,7 @@ LUMA = np.array([.213,.715,.072],np.float32)
 def develop(key, rgb, l, skin, tone, chroma):
     pivot,red,green,blue,leaf,sea,light,blush = RESPONSE[key]
     r,g,b = rgb.transpose(2,0,1)
-    span = np.ptp(rgb,2)
+    span = rgb_span(rgb)
     # Fade through greys and speculars. Normalized dominance lets yellow
     # leaves transition continuously into orange without a hard hue gate.
     norm = np.maximum(.16,span)

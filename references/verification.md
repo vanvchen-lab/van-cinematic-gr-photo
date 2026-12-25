@@ -2,7 +2,7 @@
 
 常用参数：`--fit crop|pad`（裁切填满或加边不裁，pad 的照片比例可能不同于目标画布）、`--focal-y 0.4`（纵向可移动量的 40%）、`--strength 1.0`（调色强度）、`--grain 1.0`（独立颗粒倍率）、`--vignette 1.0`（暗角倍率，随调色强度生效）、`--strip-bars`（先剥已有黑边）。
 
-实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。fresh clone 先在仓库根目录跑 `./setup.sh`（Windows `setup.ps1`）：建 `.venv`、装锁定依赖、下载模型与 CJK 字体、补齐 Linux EGL/GLES，并以 `--self-check` 加冒烟出图验收；`--core` 装 Pillow、NumPy 与可选 pillow-heif；自检会单列 HEIF 状态。解释器优先用仓库 `.venv/bin/python`，其次本机固定 venv，最后才用有 Pillow、NumPy 的 python3。没有环境时先装，不要跳过调色直接交图。
+实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。fresh clone 先在仓库根目录跑 `./setup.sh`（Windows `setup.ps1`）：建 `.venv`、装锁定依赖、下载已核验模型与 CJK 字体、补齐 Linux EGL/GLES，并以 `--self-check` 加冒烟出图验收；`--core` 装 Pillow、NumPy 与可选 pillow-heif；自检会单列 HEIF 状态。解释器优先用仓库 `.venv/bin/python`，其次本机固定 venv，最后才用有 Pillow、NumPy 的 python3。没有环境时先装，不要跳过调色直接交图。
 
 - XPan 与 Univisium 默认向右旋转90°交付，便于手机竖屏全屏观看。`--no-deliver-rotate` 可保留横向文件，`--presentation phone` 仍表示厚黑边手机呈现。Portrait195 与 Portrait20 默认不旋转。不要在默认交付后手动再转。
 
@@ -12,7 +12,7 @@
 
 - 参考 [Smartcrop](https://github.com/jwagner/smartcrop.js) 的窗口评分、[U²-Net](https://github.com/xuebinqin/U-2-Net) 的多尺度显著性思路。沿用 Pillow 与 NumPy，无新增模型。自动配方始终按实际裁后、调色前画面排名。用 `python3 scripts/test_composition.py` 检查层次和自动配方一致性。
 - OpenCV contrib 4.11.0.86 在 merge 贴回后自动独立检查每条接缝两侧各最多 160 列。LSD 线段水平跨度至少 16 px、端点距缝不超过 6 px，外推交点差超过 4 px 或角度差超过 8° 且无其他匹配时输出 WARNING 和 unmatched_y。单独的线段告警记录后放行，交付前复查。窄区 skipped、无候选 NO_EVIDENCE 均不能判定连续，曲线、短线及近竖直线需放大检查。
-- 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite`、`hand_landmarker.task`、`selfie_multiclass_256x256.tflite` 与 `face_detection_yunet_2023mar.onnx`，由 setup 按官方源下载并核对 SHA-256；YOLOX 模型随仓库在 `models/`。CJK 预览字体在 venv 的 `fonts/`（系统已有 Noto/苹方/微软雅黑时不下载）。Linux 缺 EGL/GLES 时 setup 把 libglvnd 库解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地推理，不下载模型。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
+- 模型在 venv 的 `models/`，文件为 `blaze_face_short_range.tflite`、`hand_landmarker.task`、`selfie_multiclass_256x256.tflite` 与 `face_detection_yunet_2023mar.onnx`，由 setup 按官方源下载并核对 SHA-256；YOLOX 模型随仓库在 `models/`。CJK 预览字体在 venv 的 `fonts/`（系统已有 Noto/苹方/微软雅黑时不下载）。Linux 缺 EGL/GLES 时 setup 把 libglvnd 库解包到 venv 的 `usr/lib/x86_64-linux-gnu/`。运行时本地模型推理，不下载模型；完整档 SDK 的版本/依赖/断网证据按 installation.md 独立核实。无 venv 时使用有 Pillow、NumPy 的 python3。缺 MediaPipe 或模型时告警，保留能用的检测器和显著性评分，必须手工核对必保区，必要时改手动焦点或扩图。缺 OpenCV 时保留 RGB 与清晰度检查，人工查线条。
 - 基础复测用 `python3 scripts/test_vision.py`。完整复测用 `"$PY" scripts/test_vision.py 样图目录`，目录放来自 `https://storage.googleapis.com/mediapipe-assets/` 的 portrait.jpg、right_hands.jpg、woman_hands.jpg。另跑文末三项回归，重烘可在临时副本进行。
 
 ## 借鉴优化（2026-12-20，darktable 等高星项目）
@@ -23,6 +23,13 @@
 - **颗粒升级**：参考宽 1590px 的 1、3、7 像素三档混合，当前空间滤镜按实际内容宽度缩放，随亮度变幅，彩色配方另加 0.14 倍独立染料纹理。用 scripts/test_spatial_resolution.py 及 [四宽空间验收](spatial-resolution.md) 验证，已接入 quick/full，legacy/original-gamut 不变。
 - **3D LUT**：`luts/van-<配方>.cube`（33³，`scripts/bake_luts.py` 重烘），供剪辑软件作近似调色，未在剪辑软件实测；颗粒/暗角/halation/天空蒙版是空间操作，烘不进 LUT，视频里另加。
 - **参数蒙版**：天空=上部+蓝>红+中亮度，肤色=红>绿>蓝+中低亮度，植被=绿>蓝红，定义统一在脚本 grade()，调阈值改一处。
+
+## 大图性能等价与实拍约束
+
+- 不降有效内容分辨率。RGB 三通道 max/min/ptp 用等价向量运算，非RGB形状保持原运算；行带并行不改变绝对坐标、种子、公式和空间蒙版。默认至多2个行带工作者，支持 VAN_RENDER_WORKERS=1..4，按 CPU、内存、2GiB预算及128MiB安全余量自动退让；内部数值线程 VAN_NUMERIC_THREADS=1..8，历史、原色域、静态 LUT 及 narrow-bands 仍串行。资源不足不缩图。
+- Studio 阈值96轮廓外包围框只跳过数学上不可能影响锁的区域，模型输入、原图坐标、保护合同保持；完整 Selective 保留原分辨率边缘精修。人工蒙版与原区贴回不降采样、不重画。
+- 相同实拍、同剪裁/画幅/宽度/模式/配方/强度/种子及可比计算负载，分别记录完整CLI时间、峰值内存、输出尺寸、解码RGB、审阅标记。经典固定裁框与Studio人物保护是两条不同验收路径，不把保护预算拒绝或跳过模型计为加速。运行 scripts/test_performance_contract.py 及同尺寸实拍回归，Film Grit 913/1320/1860/3286 颗粒尺度/强度不退化，LUT和普通/R+历史不变。
+- 配方与肤色复验按场景源固定区域、全局光色、面部与颈手连续、衣物纹理和端点风险一起判断。彩色浓度、低调主体可读及复古材质均需独立盲评，而非仅判断平均饱和度或机械锁肤。
 
 ## 审计验收与复测
 

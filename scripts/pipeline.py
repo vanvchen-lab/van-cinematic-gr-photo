@@ -70,21 +70,32 @@ def publish(args,p):
         sources.append(args.depth_map)
     if args.subject_mask is not None and str(args.subject_mask)!="auto":
         sources.append(args.subject_mask)
-    for t in targets:
-        if any(
-            t.resolve() == src.resolve() or (t.exists() and t.samefile(src))
-            for src in sources
-        ):
-            p.error(f"refusing to overwrite input: {t}")
-        if t.is_symlink() or (t.exists() and (not args.overwrite or not t.is_file())):
-            p.error(
-                f"unsafe or existing output: {t} (use --overwrite for regular files)"
-            )
+    try:
+        for src in sources:
+            if not src.is_file():
+                p.error(f"missing or invalid input file: {src}")
+        for t in targets:
+            if any(
+                t.resolve() == src.resolve() or (t.exists() and t.samefile(src))
+                for src in sources
+            ):
+                p.error(f"refusing to overwrite input: {t}")
+            if t.is_symlink() or (t.exists() and (not args.overwrite or not t.is_file())):
+                p.error(
+                    f"unsafe or existing output: {t} (use --overwrite for regular files)"
+                )
+    except (OSError, RuntimeError) as exc:
+        p.error(f"cannot validate input/output paths: {exc}")
     args.review_reasons = getattr(args,"review_reasons",set())
     try:
         with collecting(args.review_reasons), staged(targets, args.overwrite) as dest:
             message = render(args, p, dest)
     except StartExpansion:
+        # The next transaction will commit the review reasons into expansion
+        # metadata before publish emits result_json. Do not lose a pending
+        # manual review if the crop conflict bypassed regular finalization.
+        if getattr(args,"review",False) and not args.review_reasons:
+            args.review_reasons.add("manual_review")
         try:
             args.task = workflow.task(args)
         except (ValueError, OSError) as exc:
@@ -152,6 +163,14 @@ def render(args, p, dest):
     if args.straighten:
         im, tilt = straighten(im, args.straighten)
         print(f"straighten tilt={tilt:.2f}deg size={im.size}")
+    if getattr(args,"auto_frame_corrected",False) and args.mode in ("frame","preview"):
+        args.auto_frame = "portrait" if im.height > im.width else "landscape"
+        args.format = "portrait195" if args.auto_frame == "portrait" else "xpan"
+        print(f"auto_frame_source={args.auto_frame} space=corrected",file=sys.stderr)
+        if args.auto_frame == "portrait" and args.presentation == "phone":
+            p.error("portrait formats cannot use --presentation phone")
+        if args.width and round(args.width / FORMATS[args.format]["ratio"]) < 1:
+            p.error("width produces zero height")
     ratio = screen_ratio(args.screen_size, FORMATS[args.format]["ratio"])
 
     if args.mode == "merge":

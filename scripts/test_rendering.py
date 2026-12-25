@@ -37,7 +37,9 @@ patches = np.uint8([[[52,104,202],[190,128,100],[124,48,154]]])
 # The new print layer sits after all historical checkpoints below.
 # Isolate it exactly like signature; never relax any historical RGB anchor.
 # The integrated current transform is covered by test_chromatic_print and LUT rebake.
-with patch("grading.signature",side_effect=lambda key,rgb,luma,skin,tone,chroma:(tone,chroma)), \
+with patch("grading.tone_identity",side_effect=lambda key,rgb,luma,skin,tone,pigment,face=None:tone), \
+     patch("grading.material_recovery",side_effect=lambda key,src,developed,luma,skin,face=None:developed), \
+     patch("grading.signature",side_effect=lambda key,rgb,luma,skin,tone,chroma:(tone,chroma)), \
      patch("grading.separate_dyes",side_effect=lambda key,rgb,luma,skin,tone,pigment,rich,face=None,return_room=False: (pigment,None) if return_room else pigment):
     for name, index, expected in [
         ('sony_fl',2,[101,32,149]), ('canon_portrait',1,[203,139,110]),
@@ -63,6 +65,32 @@ with patch("grading.signature",side_effect=lambda key,rgb,luma,skin,tone,chroma:
         ('positive',0,[24,94,203]), ('negative',1,[197,131,96]),
     ]:
         np.testing.assert_allclose(render(patches,name,False)[0,index],expected,atol=1)
+
+# Actual, complete current-stage outputs after the new independently
+# reviewed chromatic and density response. Historic anchors above are
+# unchanged; these pins catch accidental omission of either new layer.
+# Measured on fixed synthetic inputs in both print modes, not on training photos.
+current_anchors = {
+    'sony_fl': ([[10,83,183],[193,129,102],[73,32,149]], [[19,86,197],[193,129,102],[85,31,144]]),
+    'canon_portrait': ([[74,99,228],[223,152,123],[154,47,173]], [[69,118,226],[223,152,123],[158,65,192]]),
+    'fuji_chrome': ([[4,87,116],[192,127,102],[44,28,112]], [[7,87,140],[192,127,102],[67,27,150]]),
+    'fuji_velvia': ([[8,54,182],[199,127,95],[82,13,104]], [[7,62,179],[199,127,94],[79,16,105]]),
+    'positive': ([[27,102,186],[202,132,98],[93,31,160]], [[42,107,215],[203,131,98],[109,35,164]]),
+    'negative': ([[33,99,186],[199,133,99],[115,50,160]], [[49,114,220],[199,133,99],[142,64,189]]),
+    'golden': ([[14,71,198],[202,127,88],[98,16,156]], [[30,81,200],[202,127,88],[107,23,152]]),
+    'canon_land': ([[29,80,204],[203,133,100],[98,32,131]], [[36,90,207],[204,133,100],[105,36,139]]),
+    'standard': (patches[0],patches[0]),
+    'film_grit': ([[33,60,82],[132,78,52],[75,33,89]], [[18,62,116],[132,78,52],[77,32,93]]),
+    'mono': ([[72]*3,[141]*3,[45]*3],)*2,
+    'softmono': ([[99]*3,[136]*3,[74]*3],)*2,
+    'hardmono': ([[46]*3,[127]*3,[25]*3],)*2,
+    'hicontrast': ([[79]*3,[146]*3,[36]*3],)*2,
+}
+for name,expected in current_anchors.items():
+    for rich,swatches in zip((False,True), expected):
+        actual=np.asarray(c.grade(Image.fromarray(patches),name,
+                         spatial=False,grain_scale=0,vignette=0,rich=rich))[0]
+        np.testing.assert_allclose(actual,swatches,atol=1,err_msg=(name,'rich' if rich else 'normal'))
 
 for name in ('positive','portrait'):
     red,green,blue=render(np.uint8([[[90,139,43]]]),name,False)[0,0]

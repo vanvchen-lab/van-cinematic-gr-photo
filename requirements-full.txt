@@ -2,5 +2,14 @@
 # and YOLOX/YuNet assisted auto recipe matching.
 # Inherits the pinned, optional-at-setup HEIC/HEIF codec from the core tier.
 -r requirements.txt
-mediapipe==1.5.0
+# Official 0.10.21 CPython 3.12 wheel: avoids the later SDK telemetry
+# observed in upstream #6291. Keep below the NumPy 2 / protobuf 5 ABI
+# boundaries; run native offline verification before release.
+mediapipe==0.10.21
+jax==0.4.38
+jaxlib==0.4.38
+ml-dtypes==0.5.1
+opt-einsum==3.4.0
+scipy==1.15.3
+protobuf==4.25.9
 opencv-contrib-python==4.11.0.86

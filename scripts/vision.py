@@ -102,7 +102,12 @@ def diagnostics(full=False):
 
     for module in ("cv2", "mediapipe"):
         try:
-            print(module, importlib.import_module(module).__version__)
+            if module == "mediapipe":
+                from detector_runtime import mediapipe as load_mediapipe
+                runtime = load_mediapipe()
+            else:
+                runtime = importlib.import_module(module)
+            print(module, runtime.__version__)
         except Exception as exc:
             print(module, exc)
             ok=False
@@ -160,7 +165,8 @@ def infer(im, kind):
         native()
     except OSError:
         pass  # MediaPipe may supply its own libraries.
-    import mediapipe as mp
+    from detector_runtime import mediapipe as load_mediapipe
+    mp = load_mediapipe()
     from mediapipe.tasks.python import BaseOptions, vision
 
     image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.asarray(im).copy())

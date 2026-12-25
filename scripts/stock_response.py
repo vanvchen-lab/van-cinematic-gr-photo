@@ -5,6 +5,7 @@ matrices (https://bottosson.github.io/posts/oklab/). The ICC boundary and
 the LUT domain remain sRGB. No detector or image statistics in static LUTs.
 """
 import numpy as np
+from rgb_math import rgb_max, rgb_min, rgb_span
 
 
 def smooth(x):
@@ -72,7 +73,7 @@ def film_exposure(light):
 
 def film_print(rgb, luma, skin, tone, chroma, rich_gain, low_key):
     """A single toe and shoulder, with colour density decoupled from exposure."""
-    span = np.ptp(rgb, axis=2)
+    span = rgb_span(rgb)
     ink = smooth((span-.012)/.075)
     L, a, b = lab(rgb)
     C = np.hypot(a, b, dtype=np.float64).astype(a.dtype)
@@ -160,7 +161,7 @@ def camera_print(key, rgb, luma, skin, tone, chroma):
                               'fuji_chrome','fuji_velvia','fuji_reala'):
         return tone, chroma
     r,g,b = rgb.transpose(2,0,1)
-    span = np.ptp(rgb,axis=2)
+    span = rgb_span(rgb)
     colour = smooth((span-.085)/.17)
     density = colour*smooth((luma-.055)/.18)*smooth((.96-luma)/.21)
     warm = smooth((r-g-.04)/.19)*smooth((r-b-.06)/.17)
@@ -219,7 +220,7 @@ def stock_finish(key, rgb, y, skin, tone, chroma, rich, night_delta=None):
                                    'fuji_reala','canon_land','canon_portrait')):
         return tone, chroma
     r,g,b = rgb.transpose(2,0,1)
-    span = np.ptp(rgb,axis=2)
+    span = rgb_span(rgb)
     original = rgb-y[...,None]
     colour = smooth((span-.042)/.145)
     space = smooth((y-.05)/.17)*smooth((.965-y)/.17)
@@ -393,7 +394,7 @@ def scene_response(key, source, developed, context, mono):
         # print shoulder, speculars and any intentional true silhouette.
         weight = day*amount*smooth((y-.064)/.163)
         gain = weight*over*over/(over+.021)
-        gain = np.minimum(gain,np.maximum(0.,1.-developed.max(axis=2)))
+        gain = np.minimum(gain,np.maximum(0.,1.-rgb_max(developed)))
         developed = developed + gain[...,None]
         z = z+gain
     if mono:
@@ -401,8 +402,8 @@ def scene_response(key, source, developed, context, mono):
     if air or (leaves and key!="alpine"):
         raw = source-y[...,None]
         dye = developed-z[...,None]
-        raw_range = np.ptp(source,axis=2)
-        strength = np.ptp(developed,axis=2)/np.maximum(.015,raw_range)
+        raw_range = rgb_span(source)
+        strength = rgb_span(developed)/np.maximum(.015,raw_range)
         # Preserve low-chroma stocks. Keep a minimum of the original sky
         # direction when a colour split would flip blue through neutral.
         angle = (np.sum(raw*dye,axis=2) /
@@ -419,7 +420,7 @@ def scene_response(key, source, developed, context, mono):
         target = raw*np.clip(strength,.34,1.14)[...,None]
         delta = (target-dye)*move[...,None]
         room = np.where(delta>0.,1.-developed,developed)
-        ratio = np.min(room/np.maximum(1e-6,np.abs(delta)),axis=2)
+        ratio = rgb_min(room/np.maximum(1e-6,np.abs(delta)))
         developed = developed + delta*np.clip(ratio,0.,1.)[...,None]
     # Simultaneous channel compression preserves the dye axis on saturated
     # highlights. Do not spend headroom on already-clipped source channels.
@@ -435,7 +436,7 @@ def scene_response(key, source, developed, context, mono):
         dye = developed-z[...,None]
         margin = .019*smooth((source-.01)/.12)*smooth((.99-source)/.12)
         out = np.maximum(margin-developed,developed+margin-1.)
-        pressure = np.max(np.maximum(0.,out)/np.maximum(.03,np.abs(dye)),axis=2)
+        pressure = rgb_max(np.maximum(0.,out)/np.maximum(.03,np.abs(dye)))
         developed = developed - np.minimum(.48,pressure)[...,None]*dye
     return developed
 
@@ -476,14 +477,14 @@ def print_density(source, developed, span, cool, support=None, local=None):
         # A flat grey panel passing behind a subject must not reveal
         # a rectangle. Neutral support needs nearby pigment evidence.
         if local is not None:
-            weak = smooth((np.ptp(source,axis=2)-.012)/.075)
+            weak = smooth((rgb_span(source)-.012)/.075)
             warm *= np.maximum(weak, local)
         # Open the allowance gradually into the paper shoulder. Fading
         # support abruptly near white can reverse adjacent highlight steps.
         skin_budget = .009 + .007*smooth((y-.40)/.24) + .075*smooth((y-.78)/.22)
         budget += (support*warm)*(skin_budget-budget)
     keep = budget*np.tanh((drop/budget).astype(np.float64)).astype(source.dtype)
-    room = np.maximum(0., 1.-developed.max(axis=2))
+    room = np.maximum(0., 1.-rgb_max(developed))
     return developed + np.minimum(room, span*(drop-keep))[...,None]
 
 
@@ -500,7 +501,7 @@ def print_blues(source, developed):
     delta = (source-y[...,None]) - (developed-z[...,None])
     delta *= (.37*strength)[...,None]
     room = np.where(delta>0, 1.-developed, developed)
-    ratio = np.min(room/np.maximum(1e-6,np.abs(delta)),axis=2)
+    ratio = rgb_min(room/np.maximum(1e-6,np.abs(delta)))
     return developed + delta*np.clip(ratio,0.,1.)[...,None]
 
 
@@ -510,11 +511,11 @@ def print_latitude(source, developed, latitude, cool):
         return developed
     y=.299*source[...,0]+.587*source[...,1]+.114*source[...,2]
     z=.299*developed[...,0]+.587*developed[...,1]+.114*developed[...,2]
-    room=np.maximum(0.,1.-developed.max(2))
+    room=np.maximum(0.,1.-rgb_max(developed))
     middle=smooth((y-.092)/.25)*smooth((.978-y)/.16)
     # Keep the dense print and light falloff. Less additional density on
     # diffuse bright fabric and in broad blue mixed light.
-    paper=smooth((y-.48)/.29)*smooth((.32-np.ptp(source,axis=2))/.25)
+    paper=smooth((y-.48)/.29)*smooth((.32-rgb_span(source))/.25)
     gain=latitude*(.415+.22*paper)+.205*cool
     if cool:
         middle=np.maximum(middle,.64*cool*smooth((y-.045)/.16)*smooth((.46-y)/.14))
@@ -539,17 +540,17 @@ def open_daylight(source, developed, air, field, key):
         sky *= air*smooth((y-.155)/.16)*smooth((.98-y)/.12)
         raw = source-y[...,None]
         ink = developed-z[...,None]
-        ratio = np.minimum(1.10,np.ptp(ink,axis=2)/np.maximum(.035,np.ptp(raw,axis=2)))
+        ratio = np.minimum(1.10,rgb_span(ink)/np.maximum(.035,rgb_span(raw)))
         developed = developed + (.90*sky)[...,None]*(raw*ratio[...,None]-ink)
         # Keep some density in backlit skies. Correcting their blue angle
         # alone can leave an almost black band across a bright horizon.
         density = .42*sky*np.maximum(0.,y-z-.08)
-        density = np.minimum(density,np.maximum(0.,1.-developed.max(2)))
+        density = np.minimum(density,np.maximum(0.,1.-rgb_max(developed)))
         developed += density[...,None]
         z += density
         # Return pale outdoor neutrals partway to their recorded colour.
         # Leave lamp warmth and saturated surfaces intact.
-        pale = smooth((y-.53)/.23)*smooth((.20-np.ptp(source,axis=2))/.155)
+        pale = smooth((y-.53)/.23)*smooth((.20-rgb_span(source))/.155)
         tint = (developed-z[...,None])-raw
         developed -= (.48*field*pale)[...,None]*tint
     if field <= 0:
@@ -558,7 +559,7 @@ def open_daylight(source, developed, air, field, key):
     loss = np.maximum(0.,y-z-.045*y)
     weight = .78 if key=="fuji_chrome" else .66
     lift = (field*weight*mid)*loss
-    room = np.maximum(0.,1.-developed.max(2))
+    room = np.maximum(0.,1.-rgb_max(developed))
     return developed + np.minimum(lift,room)[...,None]
 
 
@@ -576,7 +577,7 @@ def quiet_fields(source, developed, coverage, key):
     blue = smooth((b-g-.005)/.060)*smooth((g-r+.012)/.069)
     turf = smooth((g-b-.022)/.084)*smooth((g-r+.034)/.095)
     level = .213*developed[...,0]+.715*developed[...,1]+.072*developed[...,2]
-    density = smooth((np.ptp(developed,axis=2)-.100)/.180)
+    density = smooth((rgb_span(developed)-.100)/.180)
     usable = smooth((level-.064)/.18)*smooth((.97-level)/.15)
     factor = {"positive":.88, "gr_snap":1., "vivid":.64, "gr_night":.45}[key]
     amount = factor*usable*density*np.maximum(air*.145*blue, leaf*.180*turf)
@@ -588,14 +589,14 @@ def dye_limit(key, source, y, skin, chroma, baseline):
     if key in ("bluehour","neon","gr_night","cinema_green","cinema_yellow","flash"):
         return chroma
     r,g,b = source.transpose(2,0,1)
-    span = np.ptp(chroma,axis=2)
+    span = rgb_span(chroma)
     light = smooth((y-.12)/.18)*smooth((.94-y)/.20)*(1-skin)
     # Pre-boost span estimates ordinary density without a second stock pass.
     excess = .30*smooth((baseline-.25)/.20)*np.maximum(0.,span-baseline-.08)
     if key in ("canon_land","fuji_velvia"):
         leaf = smooth((g-r)/.08)*smooth((g-b-.04)/.12)
         rate = .35 if key=="canon_land" else .25
-        local = rate*np.maximum(0.,span-np.ptp(source,axis=2)-20/255)
+        local = rate*np.maximum(0.,span-rgb_span(source)-20/255)
         excess += leaf*(local-excess)
     return chroma*(1-light*excess/np.maximum(.001,span))[...,None]
 

@@ -226,11 +226,22 @@ def preview_sheet(
                        hdf=hdf,drc=drc,clarity=clarity,depth_map=depth_map, focus_mask=focus_mask)
     subject_mask = selection.get("mask",subject_mask)
     trial_size = small.size
+    selective_proof = None
     if evidence_width != width:
+        proof_image,proof_box,proof_mask = small,box,subject_mask
         small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
         def tile(mask):
             return mask.resize(small.size,Image.LANCZOS) if mask is not None else None
         subject_mask,depth_map,focus_mask = map(tile,(subject_mask,depth_map,focus_mask))
+        # A valid tiny foreground or background can lose its pure endpoint
+        # in the 440px quick tile. Do not invent colour by thresholding the
+        # mask or discard the entire contact sheet. Render just selective at
+        # the already validated proof size, then downsample the finished tile.
+        if (proof_mask is not None and proof_mask.getextrema() == (0,255)
+                and subject_mask.getextrema() != (0,255)):
+            selective_proof = (proof_image,proof_box,proof_mask,selection.get("review_bodies",()))
+            print(f"selective_tile_source=proof_size {proof_image.size}",file=sys.stderr)
+        del proof_image,proof_box,proof_mask
         sx,sy = small.width/trial_size[0],small.height/trial_size[1]
         for key in ("review_bodies",):
             if key in selection:
@@ -252,6 +263,9 @@ def preview_sheet(
     masks = {}
     for i, name in enumerate(names):
         report={} if name==next(iter(scores)) else None
+        render_image,render_box,render_mask,bodies = (small,box,subject_mask,selection.get("review_bodies",()))
+        if name=="selective" and selective_proof is not None:
+            render_image,render_box,render_mask,bodies = selective_proof
         hints=skin_hints
         if name=="film_grit" and not (hints or legacy or original_gamut):
             from protection import print_body_hints
@@ -259,9 +273,9 @@ def preview_sheet(
             if report is not None:
                 report["body_detector_available"]=available
         g = grade(
-            small,
+            render_image,
             name, report=report,
-            face_hints=face_hints, skin_hints=hints, finish=finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=subject_original, subject_style=subject_style, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
+            face_hints=face_hints, skin_hints=hints, finish=finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=render_mask, subject_original=subject_original, subject_style=subject_style, masks=masks, legacy=legacy, original_gamut=original_gamut, rich=rich,
             strength=strength,
             grain_scale=grain,
             vignette=vignette,
@@ -270,8 +284,8 @@ def preview_sheet(
             clarity=clarity,
         )
         if report is not None:
-            sheet.info['tone_review']=tone_review(small, g, name, report=report,
-                                                  bodies=selection.get("review_bodies",()))
+            sheet.info['tone_review']=tone_review(render_image, g, name, report=report,
+                                                  bodies=bodies)
         y8 = np.asarray(g.convert("L"))
         tone_score = (
             100
@@ -279,11 +293,11 @@ def preview_sheet(
             - abs(y8.mean() - 90) * 0.25
             - abs(y8.std() - 52) * 0.2
         )
-        g = pad(g, box, 14 if ratio == 2 else 0).resize((thumb_w, thumb_h), Image.LANCZOS)
+        g = pad(g, render_box, 14 if ratio == 2 else 0).resize((thumb_w, thumb_h), Image.LANCZOS)
         # Contrast-weighted centroid distance to thirds intersections.
         active_w, active_h = (
             max(1, round(n * scale))
-            for n, scale in zip(y8.shape[::-1], (thumb_w / box[0], thumb_h / box[1]))
+            for n, scale in zip(y8.shape[::-1], (thumb_w / render_box[0], thumb_h / render_box[1]))
         )
         intensity = np.asarray(
             Image.fromarray(y8).resize((active_w, active_h)), dtype=float

@@ -20,7 +20,11 @@ rules = (root / "references/user-rules.md").read_text(encoding="utf-8")
 prior_rules, boundary, addition = rules.partition("\n## 2026-12-25 · 用户明确的空间质感规则")
 assert boundary and addition
 assert hashlib.sha256(prior_rules.encode()).hexdigest() == "fee531a496efc7d75ce9a0249f6c036b523084a4c3c8e1eea789c4f6467b2bb8"
-assert hashlib.sha256(rules.encode()).hexdigest() == "617f5ba321329d31db5b3f008fbc19ab88a0ddc68b7e938dbb2ca55fd21579c9"
+# User explicitly superseded the aesthetic skin rule and instructed continued blind verification on 2026-12-25 afternoon. Preserve the entire prior document, and pin the new append-only state.
+old_rules, afternoon, added = rules.partition("\n## 2026-12-25 · 午后新增用户审美与迭代规则")
+assert afternoon and added
+assert hashlib.sha256(old_rules.encode()).hexdigest() == "617f5ba321329d31db5b3f008fbc19ab88a0ddc68b7e938dbb2ca55fd21579c9"
+assert hashlib.sha256(rules.encode()).hexdigest() == "b164741ec773db41c1a69a8a20e70535906b4fdcab845f782cfbdee7dbaa350b"
 for path in [root / "SKILL.md", *(root / "references").glob("*.md")]:
     for link in re.findall(r'\]\(([^ )]+\.md)\)', path.read_text(encoding="utf-8")):
         if "://" not in link:

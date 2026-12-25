@@ -8,9 +8,14 @@ Outpaint mode writes a canvas + mask (white = generate) + prompt file.
 Requires Pillow + numpy.
 """
 
+# Configure only the standalone CLI process before importing NumPy.
+import os
+if __name__ == "__main__":
+    from render_runtime import configure_cli_threads
+    configure_cli_threads()
+
 # Compatibility exports for callers and LUT tools.
 import expansion
-import os
 import subject_colour
 from cli import main
 from colour_io import SRGB, SRGB_BYTES, working_rgb

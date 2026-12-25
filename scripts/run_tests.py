@@ -49,25 +49,78 @@ def external_assets(options):
             yield Path(font)
 
 
+def _venv_directory(path):
+    """A PEP-405 marker and environment layout, not just a directory name."""
+    if not (path/'pyvenv.cfg').is_file():
+        return False
+    # Existing or broken executable links also identify an old environment;
+    # a plain source folder named .venv-private is not sufficient evidence.
+    for rel in ('bin/python','bin/python3','Scripts/python.exe','bin/activate','Scripts/activate.bat'):
+        candidate=path/rel
+        if candidate.is_file() or candidate.is_symlink():
+            return True
+    return ((path/'Lib/site-packages').is_dir() or
+            any(p.is_dir() for p in (path/'lib').glob('python*/site-packages')))
+
+
+def source_inputs(root, runtime_roots):
+    """Prune environments and inactive generations before enumerating files."""
+    runtime_roots={p.resolve() for p in runtime_roots}
+    suffixes={'.py','.json','.md','.sha256','.cube','.onnx','.yaml','.txt','.ps1','.sh','.tflite','.task','.otf','.ttf'}
+    for parent,dirs,files in os.walk(root,topdown=True,followlinks=False):
+        folder=Path(parent)
+        dirs[:]=[name for name in dirs if name!='__pycache__' and not name.startswith('.generation-')
+                 and (folder/name).resolve() not in runtime_roots and not _venv_directory(folder/name)]
+        for name in files:
+            path=folder/name
+            if path.suffix in suffixes and path.is_file():
+                yield path
+
+
+def _interpreter(exe):
+    """Retain venv executable paths (often symlinks), resolving bare PATH names."""
+    exe=Path(exe)
+    if not exe.is_absolute() and exe.parent==Path('.'):
+        found=shutil.which(str(exe))
+        if not found:
+            raise ValueError('cannot locate interpreter '+str(exe))
+        exe=Path(found)
+    return exe.absolute()
+
+
 def identity(options):
     """Invalidate saved results on changes to code, active assets, runtime or fixtures."""
     h=hashlib.sha256()
     root=Path(__file__).resolve().parents[1]
-    inputs=[p for p in root.rglob('*') if p.is_file() and '__pycache__' not in p.parts
-            and not any(part.startswith('.generation-') or part=='.venv' for part in p.parts)
-            and p.suffix in ('.py','.json','.md','.sha256','.cube','.onnx','.yaml','.txt','.ps1','.sh','.tflite','.task','.otf','.ttf')]
+    inputs=[]
+    runtime_roots=set()
+    # Query the actual requested runtimes once. Package versions remain in
+    # the identity; actual isolated prefixes are excluded from source walk.
+    # -I ignores accidental user packages and -B avoids bytecode writes.
+    interpreters={_interpreter(exe) for exe in (sys.executable,options.venv_python) if exe}
+    for exe in sorted(interpreters):
+        h.update(str(exe).encode())
+        payload=subprocess.check_output([str(exe),"-I","-B","-c",
+            "import sys,json,importlib.metadata as m;print(json.dumps(dict(prefix=sys.prefix,base=sys.base_prefix,version=sys.version,packages=sorted((x.name,x.version) for x in m.distributions()))))"])
+        h.update(payload)
+        runtime=json.loads(payload)
+        prefix=Path(runtime['prefix']); base=Path(runtime['base'])
+        if prefix.resolve()!=base.resolve():
+            runtime_roots.add(prefix)
+        for d in ('models','fonts'):
+            inputs.extend(p for p in (prefix/d).glob('*') if p.is_file())
+        # setup_env.py installs known Linux ELF dependencies here when the
+        # system loader cannot provide them. Include these actual local
+        # assets even though the isolated runtime is pruned from source walk.
+        # Explicit VAN_NATIVE_DIR remains covered by external_assets().
+        inputs.extend(p for p in (prefix/'usr/lib/x86_64-linux-gnu').glob('*.so*') if p.is_file())
+    inputs.extend(source_inputs(root,runtime_roots))
     inputs.extend(active_snapshots(root))
     inputs.extend(external_assets(options))
     if options.batch:
         inputs.extend(p for p in options.batch.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.heic','.heif','.hif'))
     if options.fixtures:
         inputs.extend(p for p in options.fixtures.iterdir() if p.is_file())
-    for exe in sorted(set(filter(None,(Path(sys.executable),options.venv_python)))):
-        h.update(str(exe.absolute()).encode())
-        h.update(subprocess.check_output([str(exe),"-I","-c",
-            "import sys,importlib.metadata as m;print(sys.version,sorted((x.name,x.version) for x in m.distributions()))"]))
-        for d in ('models','fonts'):
-            inputs.extend(p for p in (exe.parent.parent/d).glob('*') if p.is_file())
     # -I ignores PYTHONPATH, although optional CPU runtimes can be
     # supplied that way. Bind their versions to resumable evidence too.
     if os.environ.get("PYTHONPATH"):
@@ -153,6 +206,7 @@ def main():
         ("process",base,"test_process",[]),
         ("heif-input",base,"test_heif",[]),
         ("optimization",base,"test_optimization",[]),
+        ("performance-contract",base,"test_performance_contract",[]),
         ("recovery", base, "test_recovery", []),
         ("evidence",base,"test_evidence",[]),
         ("roundtrip", base, "test_roundtrip", []),
@@ -163,6 +217,7 @@ def main():
         ("setup", base, "test_setup", []),
         ("stock", base, "test_stock", []),
         ("chromatic-print", base, "test_chromatic_print", []),
+        ("stock-identity", base, "test_stock_identity", []),
         ("spatial-resolution", base, "test_spatial_resolution", []),
         ("overlay-portrait", base, "test_overlay_portrait", []),
         ("scene-response", base, "test_scene_response", []),
@@ -215,7 +270,7 @@ def main():
     if options.level=="quick":
         if options.batch or options.fixtures or options.strict_batch:
             parser.error("quick does not accept batch or fixtures")
-        suites=[row for row in suites if row[0] in ("heif-input","process","optimization","field","setup","stock","chromatic-print","spatial-resolution","overlay-portrait","scene-response","integrity","sync","generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
+        suites=[row for row in suites if row[0] in ("heif-input","process","optimization","performance-contract","field","setup","stock","chromatic-print","stock-identity","spatial-resolution","overlay-portrait","scene-response","integrity","sync","generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
     if options.level=="release":
         photos=[options.batch/("in-"+k+".jpg") for k in ("ab1","an1","am1","ai1")]
         suites.extend((name+"-real",venv,"accept_"+name,[options.batch]) for name in

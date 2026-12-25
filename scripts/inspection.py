@@ -1,5 +1,4 @@
 """Lossless repair audit and local join checks. Never writes an input."""
-import argparse
 import json
 from pathlib import Path
 import numpy as np
@@ -69,8 +68,10 @@ def boundary_flags(canvas,k,space):
 
 def main():
     from cinematic_frame import working_rgb
+    from cli import CommandParser
+    from colour_io import check_alignment_metadata
     from photo_input import open_photo
-    p=argparse.ArgumentParser(description=__doc__)
+    p=CommandParser(description=__doc__)
     p.add_argument('before',type=Path)
     p.add_argument('after',type=Path)
     p.add_argument('mask',type=Path)
@@ -78,8 +79,10 @@ def main():
     args=p.parse_args()
     def load(path,photo):
         with (open_photo(path) if path == args.before else Image.open(path)) as raw:
-            if path!=args.before and raw.format!='PNG':
+            if (path!=args.before or not photo) and raw.format!='PNG':
                 p.error("use PNG for repaired photo and masks")
+            if not photo:
+                check_alignment_metadata(raw)
             return working_rgb(raw,p) if photo else raw.copy()
     try:
         print(json.dumps(inspect_repair(load(args.before,True),load(args.after,True),

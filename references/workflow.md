@@ -16,4 +16,4 @@
 
 联系表无蒙版时为 37 款全局效果、37 个槽位。有蒙版时增加 selective，共 38 款效果，另放原图对照，共 39 个槽位。
 
-扩图的 review_reasons 由任务元数据与合成 PNG 的 van_reviews 文本块传递。各轮直接使用无损输出，外部重存会丢失文本块，须另查每轮 result_json。review 为 true 时逐项复核，completed 只表示处理结束。恢复时 mask_source 为 auto_recomputed 表示重新推断。预览按输出内容尺寸选配，preview_trial_size、tile_size 和 tone_review_target 分别记录选配尺寸、渲染尺寸和质检配方。
+扩图的 review_reasons 由任务元数据与合成 PNG 的 van_reviews 文本块传递。首次主体轮廓分割失败或低置信的 silhouette_review 必须保留到最终恢复结果，并逐边目检发丝、手脚与配件。各轮直接使用无损输出，外部重存会丢失文本块，须另查每轮 result_json。review 为 true 时逐项复核，completed 只表示处理结束。恢复时 mask_source 为 auto_recomputed 表示重新推断。预览按输出内容尺寸选配，preview_trial_size、tile_size 和 tone_review_target 分别记录选配尺寸、渲染尺寸和质检配方。

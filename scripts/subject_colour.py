@@ -1,8 +1,10 @@
 """Mask-dependent selective colour. Never used for static LUT sampling."""
 import hashlib
 from functools import lru_cache
+from dataclasses import dataclass
 import sys
 import numpy as np
+from rgb_math import rgb_max, rgb_min, rgb_span
 from PIL import Image
 from colour_io import check_alignment_metadata
 
@@ -33,7 +35,84 @@ def valid_model(path):
         return False
 
 
-def person_mask(im, *, probe=False, corroborate=None):
+@dataclass(frozen=True)
+class SilhouetteBounds:
+    """Only the exact framing lock, never a colour/optics matte."""
+    box: tuple | None
+    review: bool
+
+
+def _union(a,b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a[0],b[0]),min(a[1],b[1]),max(a[2],b[2]),max(a[3],b[3])
+
+
+def _mask_bounds(mask):
+    validate_mask(mask,mask.size)
+    return SilhouetteBounds(mask.point(lambda x:255 if x>=96 else 0).getbbox(),
+                            bool(mask.info.get("review")))
+
+
+def _refine_tile(im,mask,core,guide,radius):
+    # Original guided filter and halo. Endpoint alpha pixels are invariant
+    # (4*a*(1-a)==0), so even a halo touching an edge cannot affect them.
+    tile=mask.crop(core)
+    if sum(tile.histogram()[1:255])==0:
+        return tile
+    x,y,u,v=core
+    box=(max(0,x-3*radius),max(0,y-3*radius),
+         min(im.width,u+3*radius),min(im.height,v+3*radius))
+    a=np.asarray(mask.crop(box),np.float32)/255
+    if a.min()==a.max():
+        return tile
+    edge=4*a*(1-a)
+    detail=guide(np.asarray(im.crop(box)),a,radius,55.)
+    output=Image.fromarray(np.rint(255*np.clip(a+.8*edge*(detail-a),0,1)).astype('uint8'))
+    return output.crop((x-box[0],y-box[1],u-box[0],v-box[1]))
+
+
+def _native_refine(im,mask,guide,*,bounds_only=False):
+    radius=min(12,max(2,round(max(im.size)/600)))
+    # A studio lock needs only the threshold-96 outer rectangle. Because
+    # zero remains zero and opaque remains opaque, fully opaque pixels give
+    # guaranteed inside bounds; every possible extension must come from a
+    # nonzero source alpha. Refine only tiles potentially extending those
+    # bounds; interior fractional edges remain relevant to full matte use.
+    fast=bounds_only and mask.getextrema()==(0,255)
+    if fast:
+        bounds=mask.point(lambda x:255 if x==255 else 0).getbbox()
+        refined=None
+    else:
+        bounds=None
+        refined=mask.copy()
+    for y in range(0,im.height,512):
+        for x in range(0,im.width,768):
+            core=(x,y,min(x+768,im.width),min(y+512,im.height))
+            if fast:
+                possible=mask.crop(core).getbbox()
+                if possible is None:
+                    continue
+                possible=tuple(q+(x if i%2==0 else y) for i,q in enumerate(possible))
+                if (bounds[0]<=possible[0] and bounds[1]<=possible[1] and
+                        bounds[2]>=possible[2] and bounds[3]>=possible[3]):
+                    continue
+            tile=_refine_tile(im,mask,core,guide,radius)
+            if fast:
+                box=tile.point(lambda v:255 if v>=96 else 0).getbbox()
+                if box:
+                    box=tuple(q+(x if i%2==0 else y) for i,q in enumerate(box))
+                    bounds=_union(bounds,box)
+            else:
+                refined.paste(tile,(x,y))
+    if fast:
+        return SilhouetteBounds(bounds,bool(mask.info.get("review")))
+    return _mask_bounds(refined) if bounds_only else refined
+
+
+def person_mask(im, *, probe=False, corroborate=None, bounds_only=False):
     """Infer once before framing. Cap confidence-map memory for large originals."""
     import vision
     path = vision.models()/MODEL
@@ -43,7 +122,8 @@ def person_mask(im, *, probe=False, corroborate=None):
         vision.native()
     except OSError:
         pass  # MediaPipe may bundle native libraries on this platform.
-    import mediapipe as mp
+    from detector_runtime import mediapipe as load_mediapipe
+    mp = load_mediapipe()
     api = mp.tasks.vision
     thumb = im.copy()
     thumb.thumbnail((1024,1024))
@@ -106,33 +186,18 @@ def person_mask(im, *, probe=False, corroborate=None):
             mask=portrait_matte.accessories(base,mask,accessory,data)
     mask=mask.resize(im.size,Image.Resampling.BILINEAR)
     if im.size==thumb.size:
-        return mask
+        return _mask_bounds(mask) if bounds_only else mask
     try:
         from cv2.ximgproc import guidedFilter
     except (ImportError,AttributeError):
-        return mask
-    # Bound memory and keep high-confidence interiors fixed. Overlap by
-    # more than two filter radii on every internal tile boundary.
-    refined=mask.copy()
-    radius=min(12,max(2,round(max(im.size)/600)))
-    for y in range(0,im.height,512):
-        for x in range(0,im.width,768):
-            end=min(x+768,im.width),min(y+512,im.height)
-            box=max(0,x-3*radius),max(0,y-3*radius),min(im.width,end[0]+3*radius),min(im.height,end[1]+3*radius)
-            a=np.asarray(mask.crop(box),np.float32)/255
-            if a.min()==a.max():
-                continue
-            edge=4*a*(1-a)
-            detail=guidedFilter(np.asarray(im.crop(box)),a,radius,55.)
-            output=Image.fromarray(np.rint(255*np.clip(a+.8*edge*(detail-a),0,1)).astype('uint8'))
-            refined.paste(output.crop((x-box[0],y-box[1],end[0]-box[0],end[1]-box[1])),(x,y))
-    return refined
+        return _mask_bounds(mask) if bounds_only else mask
+    return _native_refine(im,mask,guidedFilter,bounds_only=bounds_only)
 
 
-def load_mask(im, spec):
+def load_mask(im, spec, *, bounds_only=False):
     if str(spec)=="auto":
         try:
-            mask = person_mask(im)
+            mask = person_mask(im,bounds_only=True) if bounds_only else person_mask(im)
         except (ImportError,OSError,RuntimeError) as exc:
             raise ValueError("person segmentation unavailable, supply --subject-mask PNG") from exc
     else:
@@ -141,6 +206,10 @@ def load_mask(im, spec):
                 raise ValueError("subject mask must be an aligned 8-bit L PNG before crop")
             check_alignment_metadata(src)
             mask=src.copy()
+    if bounds_only:
+        if isinstance(mask,SilhouetteBounds):
+            return mask
+        return _mask_bounds(validate_mask(mask,im.size))
     return validate_mask(mask,im.size)
 
 
@@ -200,7 +269,7 @@ def review_auto(im, mask, faces, style="natural"):
         if inner.size and (inner>160).mean() < .75:
             return "face_coverage"
     out = np.asarray(render(thumb,m,style=style))
-    chroma = np.ptp(out,axis=2).astype(float)
+    chroma = rgb_span(out).astype(float)
     if chroma[alpha>=248].mean() < 16:
         return "weak_colour"
     if chroma[alpha<225].sum() > .12*chroma.sum():
@@ -215,7 +284,7 @@ def choose_style(im,mask):
     fg=y[a>=200]
     if fg.size and fg.mean()<82:
         return "editorial"
-    if np.ptp(np.asarray(small),axis=2).mean()>56:
+    if rgb_span(np.asarray(small)).mean()>56:
         return "cinema"
     if y.std()<32:
         return "street"
@@ -252,7 +321,7 @@ def render(im, mask, *, original=False, style="natural"):
         if style=="editorial":
             local_lift -= .014*np.clip((gray-.68)/.22,0,1)
         tone = floor + (white-floor)*gray + ((contrast+curve)*(gray-.5)+4*local_lift)*mid
-        span = np.ptp(rgb,axis=2)
+        span = rgb_span(rgb)
         # A soft shoulder for bright costumes. Keep muted warm tones alive,
         # tapering their saturation in deep shadows and specular reflections.
         r,g,b = rgb.transpose(2,0,1)
@@ -267,6 +336,19 @@ def render(im, mask, *, original=False, style="natural"):
         rose=np.clip((r-np.maximum(g,b))/.15,0,1)*np.clip((.16-np.abs(g-b))/.10,0,1)
         rose*=np.clip((.50-span)/.16,0,1)*np.clip(mid*6,0,1)*alpha**2
         gain += .62*rose*np.maximum(0,.94-gain)
+        # The natural and editorial defaults used to lose 7--15% of
+        # moderate interior colour even with confident, fully opaque
+        # masks. Restore a little source dye only in the true foreground;
+        # hair, uncertain matte edges and near-neutral/high-chroma
+        # materials are outside this continuously feathered allowance.
+        def soft(x):
+            x=np.clip(x,0,1)
+            return x*x*(3-2*x)
+        style_amount={"natural":.13,"editorial":.105,"cinema":.070,"street":.045}[style]
+        reserve=(soft((alpha-.86)/.14)*soft((span-.07)/.12)*soft((.48-span)/.20)
+                 *soft((gray-.13)/.21)*soft((.90-gray)/.18)
+                 *soft((rgb_min(rgb)-.025)/.092)*soft((.965-rgb_max(rgb))/.115))
+        gain += style_amount*reserve*np.maximum(0.,(.99-gain)/.20).clip(0,1)
         tone += .012*warm_mid*alpha*(1-gray)
         # Reduce colour spill on uncertain edges, keep the background neutral.
         gain *= alpha*(.62+.38*alpha)
@@ -275,8 +357,8 @@ def render(im, mask, *, original=False, style="natural"):
         chroma=rgb-gray[...,None]
         spill=np.clip((chroma@reflected)*6,0,1)
         gain *= 1-.30*spill*np.maximum(1-alpha,(1-gray)**2)*(1-.7*warm_mid)
-        room=np.minimum(tone/np.maximum(.001,-chroma.min(2)),
-                        (1-tone)/np.maximum(.001,chroma.max(2)))
+        room=np.minimum(tone/np.maximum(.001,-rgb_min(chroma)),
+                        (1-tone)/np.maximum(.001,rgb_max(chroma)))
         result = tone[...,None]+chroma*np.minimum(room,gain)[...,None]
         out.paste(Image.fromarray(np.rint(np.clip(result,0,1)*255).astype("uint8")),(0,y))
     return out
@@ -291,7 +373,7 @@ def colour_contrast(im, mask):
         return False
     if (1-inside.mean()-outside.mean())>.085:
         return False
-    span = np.ptp(data,axis=2)
+    span = rgb_span(data)
     fg,bg = span[inside],span[outside]
     return (fg.mean()>=26 and fg.mean()>1.32*bg.mean() and bg.mean()<29
             and (fg>42).mean()>.14 and (bg>65).mean()<.10)

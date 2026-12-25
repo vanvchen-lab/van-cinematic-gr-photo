@@ -87,6 +87,62 @@ class OverlayTest(unittest.TestCase):
             self.assertEqual(src.read_bytes(),original)
             self.assertEqual(mark.read_bytes(),original_mask)
 
+    def test_transparent_or_rotated_control_images_are_rejected(self):
+        from clean_overlay import read_mask
+        import subprocess, sys, json
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            src,mark,after,protected,out=[d/(name+".png") for name in
+                                          ("source","mark","after","protected","output")]
+            base=Image.new("RGB",(100,80),(40,60,70)); before=base.copy()
+            before.paste("white",(50,50,65,55));before.save(src);base.save(after)
+            original=src.read_bytes()
+            mask=Image.new("L",base.size);mask.paste(255,(50,50,65,55))
+            mask.save(mark,transparency=255)
+            with Image.open(mark) as raw:
+                self.assertEqual(raw.convert("RGBA").getpixel((51,51))[3],0)
+            with self.assertRaisesRegex(ValueError,"opaque"):
+                prepare(src,mark,out,candidate=after)
+            self.assertFalse(out.exists())
+            # Standalone reinspection must not certify the same invalid mask.
+            command=[sys.executable,"-B",str(Path(__file__).with_name("inspection.py")),
+                     str(src),str(after),str(mark)]
+            def failed(command, reason):
+                result=subprocess.run(command,capture_output=True,text=True)
+                self.assertEqual(result.returncode,2)
+                self.assertIn(reason,result.stderr)
+                event=next(json.loads(row.partition("=")[2]) for row in result.stderr.splitlines()
+                           if row.startswith("result_json="))
+                self.assertEqual(event["state"],"failed")
+                self.assertFalse(out.exists())
+            cleanup=[sys.executable,"-B",str(Path(__file__).with_name("clean_overlay.py")),
+                     str(src),"--mask",str(mark),"--candidate",str(after),"-o",str(out)]
+            failed(command,"opaque")
+            failed(cleanup,"opaque")
+            for bad in (mask.convert("RGBA"),mask.convert("P")):
+                bad.save(mark)
+                failed(command,"binary L mask")
+                failed(cleanup,"aligned L PNG")
+            # Opaque L is still supported and default kind is clean_first.
+            mask.save(mark)
+            exif=Image.Exif();exif[274]=3;mask.save(protected,exif=exif)
+            with self.assertRaisesRegex(ValueError,"orientation"):
+                read_mask(protected,base.size)
+            mask.save(protected,transparency=0)
+            with self.assertRaisesRegex(ValueError,"opaque"):
+                prepare(src,mark,out,protected,candidate=after)
+            self.assertFalse(out.exists())
+            result=subprocess.run(cleanup,capture_output=True,text=True,check=True)
+            report=json.loads(result.stdout)
+            self.assertEqual(report["action"],"clean_first")
+            self.assertEqual(report["changed"],75)
+            self.assertEqual(report["outside"],0)
+            with Image.open(out) as raw:
+                self.assertEqual(raw.tobytes(),base.tobytes())
+            result=subprocess.run(command,capture_output=True,text=True,check=True)
+            self.assertEqual(json.loads(result.stdout)["outside"],0)
+            self.assertEqual(src.read_bytes(),original)
+
     def test_local_stroke_and_bad_mask(self):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d)

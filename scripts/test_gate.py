@@ -89,7 +89,8 @@ class Gate(unittest.TestCase):
             if name in c.MONO:
                 # The print curve now changes luminance independently of gamut.
                 from unittest.mock import patch
-                with patch("grading.respond",side_effect=lambda k,a,l,skin,t,ch,m:(t,ch)):
+                with patch("grading.respond",side_effect=lambda k,a,l,skin,t,ch,m:(t,ch)), \
+                     patch("grading.mono_identity",side_effect=lambda k,a,t,face=None:t):
                     unchanged=np.asarray(c.grade(im,name,spatial=False))
                 np.testing.assert_array_equal(before,unchanged)
                 self.assertFalse(np.ptp(after,axis=2).any(),name)

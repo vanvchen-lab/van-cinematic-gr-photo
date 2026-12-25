@@ -4,6 +4,7 @@ All transforms operate in display-referred sRGB. A channel range is a proxy
 for colour separation, not a perceptual colour difference.
 """
 import numpy as np
+from rgb_math import rgb_max, rgb_min, rgb_span
 from PIL import Image
 from photo_config import QUALITY
 
@@ -69,7 +70,7 @@ def luminance(rgb):
 def base_density(key, source_span, chroma):
     """Leave room for print colour before adding R+ and mapping the gamut."""
     limit = BALANCE[key][0] / 255
-    span = np.ptp(chroma,axis=2)
+    span = rgb_span(chroma)
     added = np.maximum(span - source_span - .33*limit, 0)
     over = added*added/(added + .45*limit)
     return chroma*(1-over/np.maximum(.001,span))[...,None]
@@ -85,17 +86,17 @@ def limit_palette(key, source, luma, graded, *, material_room=None):
     limit = base + (sky-base)*blue + (leaf-base)*green + (warm-base)*red
     if material_room is not None:
         limit=limit*(1.+material_room)
-    span = np.ptp(source, axis=2)
+    span = rgb_span(source)
     # Blue in shade and already vivid paint reach excessive density first.
     limit *= (.47 + .53*smooth((luma-.10)/.32))*(1-.45*smooth((span-.40)/.39))
     # Stay gentle in the pink-red range even when no detector is available.
     rose = red*smooth((.14-np.abs(g-b))/.10)*smooth((.56-span)/.24)
     limit *= (1-.22*rose)/255
-    added = np.ptp(graded,axis=2)-span
+    added = rgb_span(graded)-span
     change = graded-source
     # Also constrain strong hue swings of muted surfaces. Faded and
     # cross-processed colours should still be free to lose saturation.
-    swing = np.ptp(change,axis=2)
+    swing = rgb_span(change)
     # A blue-to-violet turn can be conspicuous even at fixed channel range.
     # Slow that turn where the source is bluish and the green channel falls.
     violet=smooth((b-g)/.14)*smooth((b-r+.025)/.12)
@@ -110,7 +111,7 @@ def limit_palette(key, source, luma, graded, *, material_room=None):
     fraction *= field
     # Interpolate toward source chromaticity at the developed brightness.
     # One common offset avoids hard clamping single colour channels.
-    carry = np.clip(luminance(change), -.9*source.min(2), .9*(1-source.max(2)))
+    carry = np.clip(luminance(change), -.9*rgb_min(source), .9*(1-rgb_max(source)))
     graded = graded + fraction[...,None]*(carry[...,None]-change)
     # In a blue sky the position of green between the two outer channels
     # defines the hue. Compress excessive turns towards magenta even if the
@@ -172,11 +173,11 @@ def blue_density(source, luma, span, graded):
     # gain on a muted sky is not evidence of a hue error. Keep one scale
     # inside the output gamut instead of clipping individual channels.
     light=luminance(result)
-    scale=np.ptp(result,axis=2)/np.maximum(.02,span)
+    scale=rgb_span(result)/np.maximum(.02,span)
     scale=np.minimum(scale,light/np.maximum(.001,luma-r))
     scale=np.minimum(scale,(1.-light)/np.maximum(.001,b-luma))
     reference=light[...,None]+(source-luma[...,None])*scale[...,None]
-    residual=np.ptp(result-reference,axis=2)
+    residual=rgb_span(result-reference)
     amount=.72*haze*smooth((residual-.005)/.032)
     return result+amount[...,None]*(reference-result)
 
@@ -433,7 +434,7 @@ def complexion_support(im):
     t = np.asarray(im.resize(size,Image.Resampling.BOX), np.float32)/255.
     r,g,b = t.transpose(2,0,1)
     l = luminance(t)
-    span = np.ptp(t,axis=2)
+    span = rgb_span(t)
     light = smooth((l-.047)/.110)*smooth((.998-l)/.062)
     rose = smooth((r-g+.006)/.048)*smooth((r-b+.015)/.066)
     warm = smooth((g-b+.080)/.082)*smooth((.255-(g-b))/.105)
@@ -498,7 +499,7 @@ def skin_field(size, hints, y0, base, skin):
         return None
     red,green,blue=base.transpose(2,0,1)
     rose=smooth((red-np.maximum(green,blue))/.095)*smooth((.14-np.abs(green-blue))/.13)
-    warmth=np.maximum(skin,rose)*smooth((.68-np.ptp(base,axis=2))/.24)
+    warmth=np.maximum(skin,rose)*smooth((.68-rgb_span(base))/.24)
     return field*(.72*warmth)
 
 
@@ -526,7 +527,7 @@ def subject_field(size, hints, y0, rows):
     return field
 
 
-def protect_face(key, base, colour, mask):
+def protect_face(key, base, colour, mask, *, coherent_face=None):
     """Preserve original illumination, makeup, and fine facial contrast."""
     if mask is None:
         return colour
@@ -539,10 +540,10 @@ def protect_face(key, base, colour, mask):
         budget,light = BALANCE[key][-2:]
         # Use change of chroma, not an absolute target skin colour. Pink
         # lips, deep complexions, cool shade and stage lighting all qualify.
-        drift = np.ptp(delta,axis=2)
+        drift = rgb_span(delta)
         # A neutral cheek in shade cannot spend the same colour budget
         # as lipstick or stage lighting. Keep the source illuminant.
-        pigment = smooth((np.ptp(base,axis=2)-.035)/.20)
+        pigment = smooth((rgb_span(base)-.035)/.20)
         budget = budget*(.52+.32*pigment)
         mix = .36+.13*pigment
         # A small RGB change can turn nearly neutral, cool cheeks by
@@ -555,6 +556,23 @@ def protect_face(key, base, colour, mask):
         # Film print and skin must share the same dye direction. Give an
         # existing pigment more room along the grade while bounding hue turn.
         tolerance = .064
+        if key != "film_grit":
+            # An existing warmth/coolness or lipstick is part of the
+            # lighting and character of the photograph. Keep a modest
+            # amount of the surrounding print response if it follows the
+            # recorded dye direction; do not make the face a patch pasted
+            # from the ungraded photo. Large cross-hue turns and nearly
+            # neutral cheeks retain the stricter original protection.
+            direction=smooth((.19-np.abs(turn))/.15)
+            coherent=direction*(.32+.68*pigment)
+            if coherent_face is not None:
+                # Only a confirmed face can use the scene-compatible face
+                # budget. A soft hand/body hint must not be misclassified
+                # as a complete face and spend the same extra allowance.
+                coherent*=coherent_face
+            mix += .17*coherent
+            budget *= 1.+.23*coherent
+            tolerance *= 1.+.24*coherent
         if key == "film_grit":
             # Keep the original dye direction on a face. Allow the
             # longitudinal (saturation) component a little more travel,
@@ -582,6 +600,13 @@ def protect_face(key, base, colour, mask):
         drop = np.maximum(0.,source-display_luma(guarded))
         shade = smooth((.68-source)/.28)
         room = 3./255
+        if key != "film_grit":
+            # Do not push an already shadowed face below the established
+            # readability floor. In printable middle skin tones, though,
+            # a small intended density shift should remain linked to the
+            # ambient scene rather than be removed from the face alone.
+            mild=smooth((.17-np.abs(dy))/.10)
+            room=(3.+2.7*coherent*mild*smooth((source-.40)/.14))/255
         guarded += (shade*(drop-room*np.tanh(drop/room)))[...,None]
         # Strong sun and pale skin can change in either direction. Keep
         # both texture and the original warmth by correcting luma only.

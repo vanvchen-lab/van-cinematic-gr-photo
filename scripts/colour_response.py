@@ -1,5 +1,6 @@
 """Per-pixel print density and colour separation shared by stills and both LUTs."""
 import numpy as np
+from rgb_math import rgb_max, rgb_min, rgb_span
 from stock_response import camera_print
 from colour_balance import smooth, base_density
 
@@ -48,7 +49,7 @@ def respond(name, rgb, luma, skin, tone, chroma, mono):
         return tone,chroma
     lift, slope, restore, depth, turn, dye = PROFILES.get(name,BASE)
     r,g,b = rgb.transpose(2,0,1)
-    span = np.ptp(rgb,axis=2)
+    span = rgb_span(rgb)
     mid = 4*tone*(1-tone)
     blue = smooth((b-r)/.32)*smooth((b-g+.05)/.19)
     leaf = smooth((g-b)/.24)*smooth((g-r+.06)/.20)
@@ -117,7 +118,7 @@ def respond(name, rgb, luma, skin, tone, chroma, mono):
             chroma += (strength*weight*smooth((b-r)/.22))[...,None]*np.array([-.010,.002,.009],np.float32)
             chroma *= (1-.075*shoulder*smooth((r-b)/.25))[...,None]
     # Ease excess chroma in saturated fabrics and signs without clipping a channel.
-    excess = np.ptp(chroma,axis=2)-span
+    excess = rgb_span(chroma)-span
     chroma *= (1-.15*smooth(excess/.26)*smooth((span-.28)/.30))[...,None]
     return np.clip(tone,0,1),chroma
 
@@ -193,7 +194,7 @@ def signature(key, rgb, luma, skin, tone, chroma):
         return tone,chroma
     contrast,lift,gain,shade,sun,twist=LOOKS[name]
     amount=.68 if key in LINKS else 1.
-    span=np.ptp(rgb,axis=2)
+    span=rgb_span(rgb)
     mid=4*tone*(1-tone)
     ink=smooth((span-.018)/.13)
     # A restrained split remains visible in muted streets and on dark fabric.
@@ -230,7 +231,7 @@ def print_light(key, light, pixels):
     stride=max(1, max(light.shape)//256)
     y=light[::stride,::stride]
     low,mid,high=np.percentile(y,[10,50,90])
-    span=float(np.ptp(pixels[::stride,::stride],axis=2).mean())
+    span=float(rgb_span(pixels[::stride,::stride]).mean())
     # Avoid forcing low-key, high-key, fog and high-contrast scenes to one histogram.
     air=float(smooth((high-low-25)/75)*smooth((242-high+low)/85))
     density=float(smooth((mid-44)/54)*smooth((224-mid)/56))
@@ -278,7 +279,7 @@ def print_curve(settings,luma,skin,tone,chroma,eligible=1.):
         tone += relief*eligible*fade*drop*drop/(drop+.025)
     # Roll back excess dye in already colourful scenes and let bright
     # surfaces approach paper white without bleaching isolated accents.
-    span=np.ptp(chroma,axis=2)
+    span=rgb_span(chroma)
     amount=mute*(1-.52*skin)*(.76+.24*smooth((span-.06)/.20))
     chroma*=1-amount[...,None]
     if practical:
@@ -325,7 +326,7 @@ def rich_print(key, rgb, luma, skin, tone, chroma):
         name, (.06,.0,.025,.025,.035,.025,.86))
     amount = 1. if key in RICH_PRINT else .72
     r,g,b = rgb.transpose(2,0,1)
-    span = np.ptp(rgb,axis=2)
+    span = rgb_span(rgb)
     light = smooth((luma-.15)/.15)*smooth((.94-luma)/.20)
     pigment = smooth((span-.026)/.09)*smooth((.97-span)/.24)
     # Broad warm hues include clouds and orange neon. Return strong pigments
@@ -352,7 +353,7 @@ def rich_print(key, rgb, luma, skin, tone, chroma):
     db -= warmth + .50*amount*grass*leaf
     shift = np.stack((dr,dg,db),axis=2)
     shift -= (.213*dr+.715*dg+.072*db)[...,None]
-    reserve = smooth((.75-np.ptp(chroma,axis=2))/.57)
+    reserve = smooth((.75-rgb_span(chroma))/.57)
     chroma += field[...,None]*(shift+chroma*(gain*(.12+.40*reserve))[...,None])
     return tone,chroma
 

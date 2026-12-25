@@ -15,13 +15,15 @@ description: "把用户照片后期成 van 偏好的电影画质 + 理光 GR 风
 
 **原片预检**。原片带平台水印、昵称或小图标，默认先局部清理并保留构图，再调色或扩图。只有用户明确要求保留时才保留。真实招牌、场景文字和字幕不属于水印。 不等用户另提。先目视转正后的整图和四角，按[局部清理流程](references/repair-checks.md)执行。由执行本 Skill 的助手在工作副本上定位笔画，调用 `scripts/clean_overlay.py`，检查后把清理底图当作后续所有命令的 input。无叠印或明确保留时沿用原图。不要裁掉水印，不要删除衣物、眼镜、头盔、车身的真实商标。
 
-先检查用户指定的画幅和配方，再看完整原图。未指定画幅时，按 EXIF 转正后的源图方向进入 studio，横图用 `--auto-frame landscape` 比较两种横幅，竖图用 `--auto-frame portrait` 比较 `portrait195` 与 `portrait20`。用户明确指定比例、黑边或屏幕尺寸时，以对应 `--format` 为准。用户指定画幅或配方、多图批处理时直接出图。只有用户明确要求“选一下/看看效果”，或单图且没有指定任何参数时，才先交中英双语联系表、首选与理由。原片、生成中间件、成片三者路径分开。扩图、清理与最终交付的要求见下文。
+先检查用户指定的画幅和配方，再看完整原图。未指定画幅时，按 EXIF 转正、去除已确认的旧边框及校平后的有效照片方向进入 studio，横图用 `--auto-frame landscape` 比较两种横幅，竖图用 `--auto-frame portrait` 比较 `portrait195` 与 `portrait20`。用户明确指定比例、黑边或屏幕尺寸时，以对应 `--format` 为准。用户指定画幅或配方、多图批处理时直接出图。只有用户明确要求“选一下/看看效果”，或单图且没有指定任何参数时，才先交中英双语联系表、首选与理由。原片、生成中间件、成片三者路径分开。扩图、清理与最终交付的要求见下文。
 
-在技能目录运行。见[安装与交接验收](references/installation.md)。缺环境先执行 `./setup.sh` 或 Windows 的 `setup.ps1`。按当前平台选择专用解释器，以下为 Linux 示例。
+在技能目录运行。见[安装与交接验收](references/installation.md)。缺环境先执行 `./setup.sh` 或 Windows 的 `setup.ps1`。完整视觉环境固定官方 MediaPipe 0.10.21；若旧环境已装其他版本，不启动它的原生检测器、不覆盖旧 venv。用 `--venv .venv-private` 安装并独立验收，确认后明确选用新的解释器，保留旧环境供回滚。若已有通过验证的 `VAN_PYTHON`，优先使用它；指定路径不可用时停止而不是悄悄退回旧环境。以下为 Linux 示例。
 
 ```bash
-PY=".venv/bin/python"
-test -x "$PY" || PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
+if [ -n "${VAN_PYTHON:-}" ]; then PY="$VAN_PYTHON"
+elif [ -x .venv/bin/python ]; then PY=".venv/bin/python"
+else PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"; fi
+test -x "$PY" || { echo "Verified skill Python not found; inspect or install a fresh venv" >&2; exit 1; }
 "$PY" scripts/cinematic_frame.py --self-check --strict
 "$PY" scripts/cinematic_frame.py input.jpg --studio --auto-frame landscape --mode preview --grid none --full-preview --width 960 -o preview.png
 "$PY" scripts/cinematic_frame.py input.jpg --studio --auto-frame landscape -o result.png
@@ -41,7 +43,7 @@ test -x "$PY" || PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 
 ## 铁律（不可违反）
 
-1. **人物保真**：不换脸、不混脸、不美颜、不重组五官；脸型、表情、发际线、眼镜、服装、发型、肤色与皮肤纹理完整保留。生成式处理后必须与原图逐项对照，人脸漂移即返工；能用原图像素恢复的必须恢复。
+1. **人物保真**：不换脸、不混脸、不美颜、不重组五官；脸型、表情、发际线、眼镜、服装、发型、肤色自然且与整体光色协调、皮肤纹理完整保留。确定性调色可让肤色随环境光、配方影调和合理冷暖适度变化，不把脸强制锁回原色或单独提亮到与颈手及环境割裂；明确要求精确保色时才执行原色蒙版合同。生成式处理后必须与原图逐项对照，人脸漂移即返工；能用原图像素恢复的必须恢复。
 2. **主体保真**：不重绘主体结构、透视、材质与真实反射。调色只动光色、明暗、对比与蒙版；扩图只补环境，不发明新人物、新文字、新招牌、新建筑主体或地标。
 3. **不 HDR 化**：禁止提亮阴影到发灰、禁止清晰度/锐化光晕、禁止明信片式高饱和。只允许有意剪影接近全黑，暗衣、脸、车身与文字必须保留层次。
 4. **颗粒最后统一**：先消除接缝和重影，再统一颗粒与暗角，禁止用颗粒遮掩缺陷，不能一半有颗粒一半干净。当前空间颗粒以未旋转、无黑边的有效内容宽 1590px 为锚，按宽度连续缩放粒簇尺寸并补偿手机预览可见度；不改 film_grit 配方值 0.84、团簇 .76、黑位或 LUT。验收参阅[空间尺寸与四宽一致性](references/spatial-resolution.md)。
@@ -104,6 +106,12 @@ test -x "$PY" || PY="$HOME/.venvs/van-cinematic-gr-photo/bin/python"
 
 `--auto-strength` 适用于 auto 和预览，对选中全局配方比较 0.70、0.85、1.00、1.10、1.20 五档。输出 `auto_strength`、`grain_scale`、`quality` 和各档代价。噪声、周期性块边、浓色和黑白端点是风险提示，不能证明既往编辑历史。夜景和压缩图减少叠加颗粒。人工设置强度或颗粒时去掉自动强度。用 `trials` 和 `strength_regions` 分别核对候选和强度，普通彩色配方还要查看成片的 `colour_regions`，独立复核人脸、天空和植被。检查 `WARNING local_clip` 所涉亮度与单通道风险，逐一看肤色、白衣、头发、彩灯、云层和文字。过曝缺失的纹理不凭空恢复。
 
+
+## 大图与配方验证
+
+高分辨率处理保持原定有效内容尺寸和保护范围。三通道 RGB 归约、原有独立行带的有界并行及轮廓外边界的等价快路不得改变数学公式、绝对坐标、颗粒种子或原区恢复合同。资源不足自动串行，不擅自缩图、跳过模型或降低蒙版边缘精度。静态 LUT、历史兼容和 narrow-bands 保持串行。见[技术与复测](references/verification.md)。
+
+配方验收同时看原图、既有成片与候选；鲜艳不等于统一加饱和，复古不等于棕色罩，低调黑白不等于吞掉需要叙事的光边。每轮按不同场景原图反推系统性问题，修复后在未用于该轮调参的照片上验证；避免文件名、哈希或单图特例。
 
 ## 必查规则
 

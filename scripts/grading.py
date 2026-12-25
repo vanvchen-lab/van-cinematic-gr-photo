@@ -1,9 +1,12 @@
 import math
+import sys
 import numpy as np
+from rgb_math import rgb_max, rgb_min, rgb_span
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
 from chromatic_print import separate_dyes
+from stock_identity import tone_identity, mono_identity, material_recovery
 from stock_response import scene_evidence, scene_response
 from stock_response import negative_range, print_blues, print_context, print_density, print_latitude
 from stock_response import sky_order, dye_limit, backlit_blue, open_daylight, pigment_support, quiet_fields, stock_finish, film_exposure, film_print, smooth as feather
@@ -12,6 +15,7 @@ from colour_response import rich_print, respond, signature, print_light, print_c
 from photo_config import DEFAULTS, QUALITY
 from recipes import BRANDS, COLOUR_FINISH, FINISH, LABELS, LEGACY, MONO, RECIPES, RICH
 from safeguards import BAND_ROWS
+from render_runtime import worker_count, run_strips
 from spatial_effects import (grain_scale_for_size, film_sigmas, film_spatial_compensation,
                              general_spatial_compensation, detail_radius, clarity_window, median_luma_u8)
 
@@ -377,7 +381,7 @@ def grade(
             night_radius = 1. if legacy or original_gamut else detail_radius(1.,w,.75)
             smooth_rgb = shared(("night_rgb",night_radius), lambda: im.filter(ImageFilter.GaussianBlur(night_radius)))
         if recipe == "hdrtone":
-            local = shared("local", lambda: im.convert("L").filter(
+            hdr_local = shared("local", lambda: im.convert("L").filter(
                 ImageFilter.GaussianBlur(max(3, min(w, h)/45))))
         if current_film:
             point, bloom, ring = shared("film_lights",lambda: film_lights(light,max(w,h)))
@@ -396,11 +400,11 @@ def grade(
     environment = None
     if rich and protect_regions and not current_film:
         environment = shared("scene_evidence",lambda: scene_evidence(src))
-    span = 0.
+    film_span = 0.
     nearby = None
     if paper and rich and current_film:
-        span = float(shared("negative_range",lambda: negative_range(src)))
-        if span and skin_hints:
+        film_span = float(shared("negative_range",lambda: negative_range(src)))
+        if film_span and skin_hints:
             nearby = shared("print_neighbours",lambda: print_neighbourhood(im))
     landscape = None
     if paper and rich and recipe in ("gr_snap", "fuji_chrome"):
@@ -441,7 +445,11 @@ def grade(
             "guide", lambda: im.filter(ImageFilter.GaussianBlur(max(2, w / 160)))
         )
         height = np.linspace(0, 1, h, dtype=np.float32)[:, None]
-    for start in range(0, h, strip_rows):
+    workers=worker_count((w,h),strip_rows,eligible=spatial and not (legacy or original_gamut or _lut))
+    if spatial and w*h>=2_000_000:
+        print(f"render_workers={workers} band_rows={strip_rows}",file=sys.stderr)
+
+    def tone_band(start):
         rows = slice(start, start + strip_rows)
         a = src[rows].astype(np.float32) / 255
         red, green, blue = a.transpose(2, 0, 1)
@@ -469,13 +477,13 @@ def grade(
         olive = unit((green - blue) * 10) * unit((green - red + 0.045) * 10)
         cool = unit((blue - red) * 7) * unit((blue - green + 0.04) * 9)
         accent = unit((red - np.maximum(green, blue)) * 6)
-        neutral = unit(1 - (a.max(2) - a.min(2)) / 0.18)
+        neutral = unit(1 - (rgb_max(a) - rgb_min(a)) / 0.18)
         # Film Grit separates an existing colour field.  It must not paint a
         # copper/teal cast onto nearly neutral grey, white fabric or mist.  A
         # soft chroma gate keeps the reference palette visible in real colour
         # while preserving the neutral-axis contract used by all recipes.
         film_colour_gate = (
-            unit((a.max(2) - a.min(2) - 0.045) / 0.100)
+            unit((rgb_max(a) - rgb_min(a) - 0.045) / 0.100)
             if recipe == "film_grit" else 1.0
         )
         white = neutral * unit((l - 0.61) / 0.26)
@@ -551,12 +559,12 @@ def grade(
                 olive
                 * (1 - skin)
                 * unit((green - np.maximum(red, blue)) * 9)
-                * unit(((a.max(2) - a.min(2)) - 0.06) * 7)
+                * unit(((rgb_max(a) - rgb_min(a)) - 0.06) * 7)
             )
             tone *= 1 - (0.09 if legacy else .045) * neg_red
             sat -= (0.22 if legacy else .11) * neg_red + 0.05 * neg_green
         elif recipe == "neon":
-            sat += 0.65 * (1 - sat) * unit((a.max(2) - 0.72) / 0.26)
+            sat += 0.65 * (1 - sat) * unit((rgb_max(a) - 0.72) / 0.26)
         elif recipe == "portrait":
             tone += 0.34 * skin * (l - tone)
         # Neutral black fabric and lettering have little headroom for teal.
@@ -655,7 +663,7 @@ def grade(
         elif recipe == "hdrtone":
             tone = l + .75*l*(1-l)*(.5-l)
             if spatial:
-                detail = (light[rows].astype(np.float32)-local[rows])/255
+                detail = (light[rows].astype(np.float32)-hdr_local[rows])/255
                 boost = .085*np.tanh(detail*9)*(1-.75*skin)
                 if paper and rich:
                     # Roll off detail at the shoulder, before quantisation.
@@ -672,7 +680,7 @@ def grade(
             diff = smooth_rgb[rows].astype(np.float32)/255 - a
             dy = diff @ np.array([.213,.715,.072], dtype=np.float32)
             weight = .46*unit((.40-l)/.24)*unit(1-np.abs(dy)*14)
-            weight *= unit(1-np.max(np.abs(diff),axis=2)*6)*(1-skin)
+            weight *= unit(1-rgb_max(np.abs(diff))*6)*(1-skin)
             night_delta = (diff-dy[...,None])*weight[...,None]
             chroma += night_delta
 
@@ -750,27 +758,27 @@ def grade(
             delta += (original-chroma)*(skin_return*skin*value)[...,None]
             delta -= (delta @ np.array([.213,.715,.072],dtype=np.float32))[...,None]
             # Protect saturated signs and fabrics from a second push by F+.
-            span_in = np.ptp(a,axis=2)
+            span_in = rgb_span(a)
             reserve = 1 - .85*unit((span_in-.46)/.35)
             chroma += delta*reserve[...,None]
             tone,chroma = develop(recipe,a,l,skin,tone,chroma)
         if recipe == "standard":
             tone, chroma = l, a-l[..., None]
         if rich and not current_film and recipe not in MONO and recipe != "standard":
-            baseline = np.ptp(chroma,axis=2)
-            span = a.max(2) - a.min(2)
+            baseline = rgb_span(chroma)
+            span = rgb_max(a) - rgb_min(a)
             weight = unit((span-.04)/.12) * unit((.72-span)/.32)
             weight *= unit((l-.15)/.18) * unit((.90-l)/.18) * (1-skin)
             base_gain, leaf, sky_gain, red_gain = RICH.get(
                 recipe, (.07 if r["sat"] < .85 else .12, .06, .04, .04))
             gain = 2.2*(base_gain + leaf*olive + sky_gain*cool + red_gain*accent)
             # Expand along the existing tint, fading before the gamut knee.
-            room = np.minimum(tone/np.maximum(.001,-chroma.min(2)),
-                              (1-tone)/np.maximum(.001,chroma.max(2)))
+            room = np.minimum(tone/np.maximum(.001,-rgb_min(chroma)),
+                              (1-tone)/np.maximum(.001,rgb_max(chroma)))
             chroma *= (1 + weight*gain*unit((room-1.12)/.55))[...,None]
         if finish and rich and not current_film:
             # Limit only newly introduced over-saturation in stacked modes.
-            rendered_span = np.ptp(chroma,axis=2)
+            rendered_span = rgb_span(chroma)
             allowance = np.maximum(.50,span+.08)
             excess = unit((rendered_span-allowance)/np.maximum(.001,rendered_span))
             chroma *= (1-.65*excess)[...,None]
@@ -788,6 +796,7 @@ def grade(
                 if rich:
                     tone,chroma=rich_print(recipe,a,l,skin,tone,chroma)
                 tone,chroma=stock_finish(recipe,a,l,skin,tone,chroma,rich,night_delta)
+                tone=tone_identity(recipe,a,l,skin,tone,chroma,face=field)
                 if rich:
                     chroma,print_room=separate_dyes(recipe,a,l,skin,tone,chroma,True,face=field,return_room=True)
                     chroma = dye_limit(recipe,a,l,skin,chroma,baseline)
@@ -798,19 +807,21 @@ def grade(
                     leaf = feather((green-red)/.07)*feather((green-blue-.04)/.12)
                     deficit = np.maximum(0.,8/255-chroma[...,1]+chroma[...,0])
                     chroma += tint(leaf*deficit,(-.715,.213,0.))
+            else:
+                tone=mono_identity(recipe,l,tone,face=field)
         # Scale all channels together at gamut boundaries to preserve hue.
         scale = np.minimum(
             1,
             np.minimum(
-                tone / np.maximum(0.001, -chroma.min(2)),
-                (1 - tone) / np.maximum(0.001, chroma.max(2)),
+                tone / np.maximum(0.001, -rgb_min(chroma)),
+                (1 - tone) / np.maximum(0.001, rgb_max(chroma)),
             ),
         )
         if not (original_gamut or legacy or recipe in MONO or recipe == "standard"):
             # Smooth the last fraction of available chroma along the same RGB ray.
             knee = .90 if r["sat"] >= 1 else .94
-            usage = np.maximum(-chroma.min(2) / np.maximum(tone, 1e-6),
-                               chroma.max(2) / np.maximum(1-tone, 1e-6))
+            usage = np.maximum(-rgb_min(chroma) / np.maximum(tone, 1e-6),
+                               rgb_max(chroma) / np.maximum(1-tone, 1e-6))
             excess = np.maximum(usage-knee, 0)
             mapped = knee + (1-knee)*excess/(1-knee+excess)
             scale = np.minimum(scale, mapped / np.maximum(usage, 1e-6))
@@ -860,7 +871,7 @@ def grade(
         elif spatial and recipe != "standard":
             falloff = .42 if recipe=="flash" else .21
             if paper and recipe=="positive":
-                falloff -= .09*feather((l-190/255)/.16)*feather((1-color.max(2))/.20)
+                falloff -= .09*feather((l-190/255)/.16)*feather((1-rgb_max(color))/.20)
             color *= (
                 1
                 - falloff
@@ -885,7 +896,7 @@ def grade(
                 weights=np.array([.213,.715,.072],np.float32)
                 change=color-a
                 drift=change-(change@weights)[...,None]
-                pale=unit((l-.52)/.22)*unit((.21-np.ptp(a,axis=2))/.15)
+                pale=unit((l-.52)/.22)*unit((.21-rgb_span(a))/.15)
                 blend=np.maximum(.54*pale,.34*skin*unit((l-.2)/.25))
                 color-=blend[...,None]*drift
         base = (
@@ -905,7 +916,7 @@ def grade(
             body_all = subject_field((w,h),skin_hints,start,len(a))
         if current_film and paper and rich:
             local = feather((nearby[rows].astype(np.float32)-7.)/51.) if nearby is not None else None
-            color = print_density(a,color,span,cool_field,body_all,local)
+            color = print_density(a,color,film_span,cool_field,body_all,local)
             color = print_blues(a,color)
         if current_film and (latitude or cool_field):
             color = print_latitude(a,color,latitude,cool_field)
@@ -914,13 +925,22 @@ def grade(
             color = print_latitude(a,color,0.,cool_field)
         if environment is not None:
             color = scene_response(recipe,a,color,environment,recipe in MONO)
+        if not (legacy or original_gamut or recipe in MONO or recipe in ("standard","film_grit")):
+            color=material_recovery(recipe,a,color,l,skin,face=field)
         color = base + strength * (color - base)
         if fallback is not None:
             color = protect_face(recipe,base,color,fallback[rows].astype(np.float32)/255.)
         if protect_regions and (len(faces) or skin_hints):
+            actual_face=field if field is not None else 0.
             if skin_hints:
                 body=skin_field((w,h),skin_hints,start,a,skin)
                 if body is not None:
+                    if not (legacy or original_gamut or current_film or recipe in MONO):
+                        # An explicitly supplied hand/body hint is high-
+                        # confidence geometry, but the skin field remains
+                        # spectral and feathered. Keep slightly more room
+                        # against stronger current chromatic print dyes.
+                        body+=.12*body*(1.-body)
                     field=body if field is None else np.maximum(field,body)
                 if body_all is not None and not current_film:
                     body_guard=QUALITY["body_guard"]*body_all
@@ -934,7 +954,15 @@ def grade(
                 field = amber if field is None else np.maximum(field,amber)
                 amount = QUALITY["body_guard"]*.78*body_all
                 color += amount[...,None]*(d-dy[...,None])
-            color = protect_face(recipe,base,color,field)
+            coherent_face=None
+            if skin_hints and field is not None and not (legacy or original_gamut or current_film or recipe in MONO):
+                # Geometry contribution, not absolute mask confidence: a
+                # face-only feather must stay exactly as before even if a
+                # distant hand hint is also present. Only the additional
+                # body/hand share receives the stricter no-face budget.
+                coherent_face=np.divide(actual_face,field,
+                    out=np.ones_like(field),where=field>0.)
+            color = protect_face(recipe,base,color,field,coherent_face=coherent_face)
         if not (legacy or original_gamut or recipe in MONO or recipe == "standard"):
             # One affine correction per pixel preserves hue. Reserve a
             # soft margin only where the source channel still has detail.
@@ -943,9 +971,9 @@ def grade(
                 if recipe not in BRANDS:
                     # Keep the denser film toe. Smooth only the last four codes.
                     knee = unit(1 - dst * 64)
-                    return (room * knee * knee).max(axis=2)[...,None] / 128
+                    return rgb_max(room * knee * knee)[...,None] / 128
                 knee = unit(1 - dst * 32)
-                return (room * knee * knee).max(axis=2)[...,None] / 96
+                return rgb_max(room * knee * knee)[...,None] / 96
             lift = margin(base, color)
             trim = margin(1-base, 1-color)
             color += (lift*(1-color)-trim*color)*min(1.,strength)
@@ -956,6 +984,8 @@ def grade(
             # hair and night backgrounds.
             color = np.maximum(color, 1.0 / 255.0)
         result[rows] = unit(color) if _lut else np.rint(unit(color) * 255).astype(np.uint8)
+
+    run_strips(h,strip_rows,workers,tone_band)
     if _lut:
         return result
     out = Image.fromarray(result)
@@ -1021,7 +1051,7 @@ def grade(
         # Apply grain once, in strips, after all optical effects.
         result = np.asarray(out).copy()
         scale = grain_scale_for_size((w,h)) if not (legacy or original_gamut) else None
-        for start in range(0, h, strip_rows):
+        def grain_band(start):
             rows = slice(start, start + strip_rows)
             arr = result[rows].astype(np.float32) / 255
             lum = arr @ np.array([0.213, 0.715, 0.072], dtype=np.float32)
@@ -1058,7 +1088,7 @@ def grade(
                 amp *= k*k*(3-2*k)
             if paper:
                 # Keep grain within recorded channel headroom.
-                headroom=np.minimum(arr.min(2),1-arr.max(2))
+                headroom=np.minimum(rgb_min(arr),1-rgb_max(arr))
                 cap = .46 if recipe == "film_grit" else .32
                 amp=np.minimum(amp,cap*np.maximum(0,headroom-.003))
             if recipe == "film_grit":
@@ -1094,6 +1124,9 @@ def grade(
                                  for i in range(3)],axis=2))
                 arr += dye * (amp * 0.14)[..., None]
             result[rows] = np.rint(unit(arr) * 255).astype(np.uint8)
+        # Historical dye generation uses a sequential RNG; only current
+        # absolute-coordinate grain can use disjoint parallel bands.
+        run_strips(h,strip_rows,workers if scale is not None else 1,grain_band)
         out = Image.fromarray(result)
     return out
 

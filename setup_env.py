@@ -3,7 +3,7 @@
 
 Creates .venv (Python 3.12), installs the pinned dependencies, downloads the
 MediaPipe / YuNet models and (when no system CJK font exists) Noto Sans SC
-into the venv, checks Linux runtime libraries for MediaPipe and OpenCV on
+into the venv (online setup), checks Linux runtime libraries for MediaPipe and OpenCV on
 headless machines, then verifies everything with --self-check and a smoke
 run (37-recipe preview, print400 frame, smart-crop with protection).
 
@@ -11,6 +11,7 @@ Usage:
     ./setup.sh                 # full photo features, models, fonts and acceptance libraries
     ./setup.sh --no-acceptance # full photo features, skip colour/OCIO/scikit-image suites
     ./setup.sh --core          # Pillow + NumPy only for grading/framing/LUT, no models or detectors
+    ./setup.sh --offline --wheelhouse /path/to/wheels  # explicit verified local assets and packages
     python3 setup_env.py --help
 """
 
@@ -37,6 +38,103 @@ ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "scripts"))
 import native_runtime
+from detector_runtime import MP_VERSION
+
+# Official old MediaPipe wheels for CPython 3.12. Do not modify their binaries.
+MP_WHEEL_DIGESTS = {
+    "mediapipe-0.10.21-cp312-cp312-manylinux_2_28_x86_64.whl": "956eb1ebc275c629e61b085b2cab89c3a5b9e93bad1bb107348d98dafb5a4bb5",
+    "mediapipe-0.10.21-cp312-cp312-win_amd64.whl": "d07b5e69308411161286ea4e48be2ea3e9ab62745143fcb0cb4acced0517e341",
+    "mediapipe-0.10.21-cp312-cp312-macosx_11_0_x86_64.whl": "96bf0dafa9851c74b1f930090193f23c257ccf4bb1bdebbd2ca3a02397011c0e",
+    "mediapipe-0.10.21-cp312-cp312-macosx_11_0_universal2.whl": "a65508f8c0e28a73f519c8a717f95949b9d5b2fb3bf4a632b181cdb71224d62e",
+}
+OFFLINE = False
+WHEELHOUSE = None
+
+
+def checked_media_wheels(folder: Path) -> None:
+    """Reject a missing, unexpected, or modified detector wheel before pip.
+
+    All matching wheels present are checked; pip still chooses the compatible
+    platform tag. No installation from an unverified MediaPipe artifact.
+    """
+    matches = sorted(w for w in folder.iterdir()
+                     if w.is_file() and w.name.lower().startswith("mediapipe-")
+                     and w.suffix.lower() == ".whl")
+    if not matches:
+        raise SystemExit("Offline wheelhouse lacks a verified MediaPipe 0.10.21 wheel")
+    for wheel in matches:
+        expected = MP_WHEEL_DIGESTS.get(wheel.name)
+        if not expected or sha256(wheel) != expected:
+            raise SystemExit(f"Unverified MediaPipe wheel in offline wheelhouse: {wheel.name}")
+        print("  verified official MediaPipe wheel", wheel.name)
+
+
+def pip_install_cmd(python):
+    cmd = [str(python), "-m", "pip", "install", "--disable-pip-version-check",
+           "--only-binary=:all:"]
+    if OFFLINE:
+        if WHEELHOUSE is None or not WHEELHOUSE.is_dir():
+            raise SystemExit("Offline install requires a readable --wheelhouse directory")
+        cmd.extend(["--no-index", "--find-links", str(WHEELHOUSE)])
+    return cmd
+
+
+def run_pip_install(cmd):
+    """Offline pip gets no inherited indexes, links, constraints or config."""
+    if OFFLINE:
+        env = {key: value for key, value in os.environ.items()
+               if not key.upper().startswith("PIP_")}
+        env["PIP_CONFIG_FILE"] = os.devnull
+        run(cmd, env=env)
+    else:
+        run(cmd)
+
+
+def require_full_runtime(python):
+    """Verify the actual dependency metadata before importing a native SDK."""
+    required = {}
+    for filename in ("requirements.txt", "requirements-full.txt"):
+        for raw in (ROOT / filename).read_text(encoding="utf-8").splitlines():
+            pin, _, marker = raw.partition("#")
+            if marker.strip() == "optional-heif":
+                continue
+            if "==" in pin:
+                key, version = pin.strip().split("==", 1)
+                required[key] = version
+    if required.get("mediapipe") != MP_VERSION:
+        raise SystemExit("MediaPipe requirement and privacy-verified SDK version disagree")
+    code = ("import importlib.metadata as m,json,sys; "
+            "print(json.dumps({n:m.version(n) for n in sys.argv[1:]}))")
+    try:
+        actual = json.loads(subprocess.check_output(
+            [str(python), "-IB", "-c", code, *required], text=True))
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise SystemExit("Full dependency metadata is incomplete; use a fresh verified venv") from exc
+    mismatch = [f"{n}={actual.get(n)!r} (requires {v})"
+                for n, v in required.items() if actual.get(n) != v]
+    if mismatch:
+        raise SystemExit("Full runtime version mismatch: " + ", ".join(mismatch)
+                         + ". Use a fresh verified venv; no silent fallback.")
+    print("Full runtime dependency pins verified")
+
+
+def supported_full_platform(version, arch, os_name, libc, implementation):
+    """Scope supported official MediaPipe wheel IDs to CPython 3.12."""
+    if tuple(version) != (3, 12) or implementation != "CPython":
+        return False
+    arch = arch.lower()
+    if os_name == "Linux":
+        try:
+            abi = tuple(map(int, libc[1].split(".")[:2]))
+        except (ValueError, AttributeError, IndexError):
+            return False
+        return arch == "x86_64" and libc[0] == "glibc" and abi >= (2, 28)
+    if os_name == "Windows":
+        return arch in ("amd64", "x86_64")
+    if os_name == "Darwin":
+        return arch in ("arm64", "x86_64")
+    return False
+
 
 # (filename in <venv>/models, official source URL, sha256)
 MODEL_CONFIG = json.loads((ROOT / "config/models.json").read_text(encoding="utf-8"))
@@ -78,6 +176,8 @@ def sha256(path: Path) -> str:
 
 def fetch(url: str, part: Path, name: str) -> None:
     """Retry a transient transport failure once, never a hash mismatch."""
+    if OFFLINE:
+        raise SystemExit(f"Offline setup refuses to download {name}; supply it in VAN_ASSET_CACHE.")
     request = urllib.request.Request(url, headers={"User-Agent": "van-cinematic-gr-photo setup"})
     for attempt in range(2):
         try:
@@ -110,6 +210,9 @@ def download(url: str, dest: Path, expected: str) -> None:
             print("  local asset", local)
             shutil.copyfile(local, part)
         else:
+            if OFFLINE:
+                raise SystemExit(f"Offline asset missing: {dest.name}. "
+                                 "Supply the verified file in VAN_ASSET_CACHE.")
             print(f"  downloading {dest.name} <- {url}")
             fetch(url, part, dest.name)
         actual = sha256(part)
@@ -262,6 +365,16 @@ def ensure_font(venv: Path, mode: str) -> bool:
     return True
 
 
+def require_core_runtime(python: Path) -> None:
+    """Fail closed on required core features without invoking model inference."""
+    print("Core self-check (no detector models or SDK inference)")
+    try:
+        run([str(python), "-IB", str(ROOT / "scripts" / "core_check.py")])
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit("Core runtime self-check failed; required Pillow/NumPy, CMS or FreeType "
+                         "capability is unavailable. Setup incomplete.") from exc
+
+
 def self_check(python: Path) -> str:
     result = subprocess.run(
         [str(python), str(ROOT / "scripts" / "cinematic_frame.py"), "--self-check"],
@@ -323,7 +436,9 @@ def install_tier(python, requirements):
     binary wheel in the one-click installer (also when resuming an existing venv).
     """
     names = ("requirements.txt","requirements-full.txt","requirements-acceptance.txt")
-    cmd = [str(python), "-m", "pip", "install", "--disable-pip-version-check"]
+    cmd = pip_install_cmd(python)
+    if OFFLINE and requirements.name != "requirements.txt":
+        checked_media_wheels(WHEELHOUSE)
     with tempfile.TemporaryDirectory(prefix="van-photo-requirements-") as folder:
         dest = Path(folder)
         optional = []
@@ -340,9 +455,9 @@ def install_tier(python, requirements):
             (dest/name).write_text("\n".join(keep)+"\n",encoding="utf-8")
         if len(optional)!=1 or requirements.name not in names:
             raise ValueError("missing or ambiguous HEIF requirement")
-        run(cmd+["-r",str(dest/requirements.name)])
+        run_pip_install(cmd+["-r",str(dest/requirements.name)])
     try:
-        run(cmd+["--only-binary=:all:",optional[0]])
+        run_pip_install(cmd+[optional[0]])
         run([str(python),"-IB","-c",
              "import pillow_heif; pillow_heif.register_heif_opener(); print('HEIF/HEIC decoder ready:',pillow_heif.__version__)"])
     except (OSError, subprocess.CalledProcessError) as exc:
@@ -360,6 +475,19 @@ def check_opencv(packages):
         raise SystemExit("Conflicting cv2 wheel(s): " + ", ".join(conflict)
                          + ". Use --venv with a new folder for opencv-contrib-python. "
                            "The existing environment was not changed.")
+
+
+def check_media_version(packages):
+    versions = {}
+    for line in packages.splitlines():
+        name, eq, version = line.partition("==")
+        if eq:
+            versions[name.strip().lower().replace("_", "-")] = version.strip()
+    installed = versions.get("mediapipe")
+    if installed and installed != MP_VERSION:
+        raise SystemExit(f"Target already contains MediaPipe {installed}; "
+                         f"privacy-pinned official version is {MP_VERSION}. "
+                         "Use a new --venv. The existing environment was not changed.")
 
 
 def external_models(venv, depth, matting):
@@ -385,8 +513,9 @@ def external_models(venv, depth, matting):
 def check_target(venv, python, allow_python=False, *, core=False):
     """Inspect the actual target before pip, including an existing venv."""
     probe = ("import json,platform,struct,sys; print(json.dumps([list(sys.version_info[:2]),"
-             "platform.machine(),8*struct.calcsize('P'),sys.prefix,sys.base_prefix]))")
-    version,arch,bits,prefix,base=json.loads(subprocess.check_output(
+             "platform.machine(),8*struct.calcsize('P'),sys.prefix,sys.base_prefix,"
+             "platform.system(),platform.libc_ver(),platform.python_implementation()]))")
+    version,arch,bits,prefix,base,os_name,libc,implementation=json.loads(subprocess.check_output(
         [str(python),"-IB","-c",probe],text=True))
     print("Target",prefix,"Python",version,arch,bits)
     if Path(prefix).resolve()!=venv.resolve() or prefix==base:
@@ -395,12 +524,20 @@ def check_target(venv, python, allow_python=False, *, core=False):
         raise SystemExit("target venv requires Python 3.12")
     if bits!=64:
         raise SystemExit("64-bit Python is required for the supported model environment")
+    if not core and not supported_full_platform(version, arch, os_name, libc, implementation):
+        raise SystemExit("Full privacy-pinned runtime needs CPython 3.12 on Linux x86_64 "
+                         "glibc>=2.28, Windows x64, or macOS x86_64/arm64. "
+                         "--allow-python may be used for untested core only; "
+                         "no incompatible MediaPipe wheel substitution.")
     print("Free MiB",shutil.disk_usage(venv).free//2**20)
     packages = subprocess.check_output(
         [str(python),"-B","-m","pip","list","--disable-pip-version-check","--format=freeze"], text=True)
     print("Target packages", packages)
-    if not core:
-        check_opencv(packages)
+    if core:
+        # Core has no detector, CJK model font or EGL dependency.
+        return
+    check_opencv(packages)
+    check_media_version(packages)
     model_dir = Path(os.environ.get("VAN_MODEL_DIR") or venv/"models")
     print("Effective model directory", model_dir)
     if model_dir.resolve() != (venv/"models").resolve():
@@ -417,6 +554,7 @@ def check_target(venv, python, allow_python=False, *, core=False):
 
 
 def main() -> int:
+    global OFFLINE, WHEELHOUSE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inspect",action="store_true",help="read-only existing target inspection")
     parser.add_argument("--venv", type=Path, default=ROOT / ".venv",
@@ -432,8 +570,23 @@ def main() -> int:
     parser.add_argument("--skip-smoke", action="store_true",
                         help="skip the preview/frame/smart-crop smoke run")
     parser.add_argument("--allow-python", action="store_true",
-                        help="allow a Python other than 3.12 (untested pins)")
+                        help="allow a Python other than 3.12 for untested core installations only")
+    parser.add_argument("--offline", action="store_true",
+                        help="setup uses only verified cached assets and an offline wheelhouse; "
+                             "external native network isolation is still required for a strict privacy audit")
+    parser.add_argument("--wheelhouse", type=Path, default=None,
+                        help="directory of predownloaded official wheels (or VAN_WHEELHOUSE)")
     args = parser.parse_args()
+    OFFLINE = args.offline
+    wheelhouse = args.wheelhouse or os.environ.get("VAN_WHEELHOUSE")
+    WHEELHOUSE = Path(wheelhouse).expanduser().resolve() if wheelhouse else None
+    if OFFLINE and not args.inspect and (WHEELHOUSE is None or not WHEELHOUSE.is_dir()):
+        parser.error("--offline requires --wheelhouse or VAN_WHEELHOUSE")
+    if OFFLINE and args.inspect and args.wheelhouse:
+        print("Offline inspection does not install wheels")
+    if OFFLINE:
+        print("Offline setup: no pip index or asset downloads. "
+              "Run native inference in an OS-level no-egress environment for privacy verification.")
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ.pop("PYTHONPATH", None)
     if not os.environ.get("VAN_MODEL_DIR"):
@@ -460,6 +613,10 @@ def main() -> int:
             parser.error("no interpreter in target")
         check_target(venv,python,args.allow_python,core=args.core)
         run([str(python),"-B","-m","pip","check"])
+        if args.core:
+            require_core_runtime(python)
+        else:
+            require_full_runtime(python)
         verify_luts(python)
         if not args.core:
             sys.path.insert(0,str(ROOT/"scripts"))
@@ -472,8 +629,6 @@ def main() -> int:
                     raise SystemExit("missing or corrupt requested model "+config.MODEL)
             run([str(python),"-B",str(ROOT/"scripts"/"cinematic_frame.py"),"--self-check","--strict",
                  *(["--full-models"] if args.depth and args.matting else [])])
-        else:
-            run([str(python),"-IB","-c","import numpy, PIL.Image"])
         return 0
     if not python.is_file():
         print(f"Creating venv at {venv}")
@@ -497,6 +652,8 @@ def main() -> int:
         requirements = ROOT / "requirements-acceptance.txt"
     print(f"Installing pinned dependencies from {requirements.name}")
     install_tier(python, requirements)
+    if args.core:
+        require_core_runtime(python)
 
     verify_luts(python, rebuild=True)
     font_downloaded = False
@@ -511,7 +668,7 @@ def main() -> int:
             download("https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx",
                      venv/"models"/MODEL,SHA)
         if args.matting:
-            run([str(python),"-m","pip","install","--disable-pip-version-check","onnxruntime==1.22.1"])
+            run_pip_install(pip_install_cmd(python)+["onnxruntime==1.22.1"])
             if not external:
                 import matte_config
                 download("https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
@@ -526,8 +683,12 @@ def main() -> int:
         ensure_linux(venv)
 
     run([str(python),"-m","pip","check"])
-    print("Self-check")
-    report = self_check(python)
+    if not args.core:
+        require_full_runtime(python)
+        print("Self-check")
+        report = self_check(python)
+    else:
+        report = ""  # The dedicated core capability probe already passed.
     if not args.core and "CJK False" in report and os.environ.get("VAN_CJK_FONT"):
         raise SystemExit("VAN_CJK_FONT lacks the preview glyphs. Supply a valid Chinese font or unset it.")
     if not args.core and "CJK False" in report and not font_downloaded and args.font != "never":
@@ -536,7 +697,7 @@ def main() -> int:
         report = self_check(python)
 
     if not args.core:
-        required = ["yolox inference OK","segmentation inference OK","CMS True", "CJK True", "cv2 4.11.0", "mediapipe 1.5.0"]
+        required = ["yolox inference OK","segmentation inference OK","CMS True", "CJK True", "cv2 4.11.0", f"mediapipe {MP_VERSION}"]
         if sys.platform == "linux":
             required.append("EGL/GLES OK")
         required.extend("probe_"+name+" inference OK" for name in ("face","yunet","hand"))

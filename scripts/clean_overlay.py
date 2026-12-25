@@ -1,12 +1,11 @@
 """Prepare a lossless base from a visually identified platform overlay."""
-import argparse
 import json
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
 from photo_input import open_photo
-from colour_io import SRGB_BYTES, working_rgb
+from colour_io import SRGB_BYTES, working_rgb, check_alignment_metadata
 from inspection import inspect_repair
 from photo_config import DEFAULTS
 from safeguards import staged
@@ -24,9 +23,11 @@ def action(kind, keep=False):
 
 def read_mask(path, size):
     with Image.open(path) as item:
-        if (item.format != "PNG" or item.mode != "L" or item.size != size
-                or item.getexif().get(274, 1) != 1 or getattr(item, "n_frames", 1) != 1):
+        if item.format != "PNG" or item.mode != "L" or item.size != size:
             raise ValueError("use a single aligned L PNG in upright coordinates")
+        # PNG L images can carry tRNS: a visually transparent 255-valued
+        # pixel must not silently authorize a repair. Match all other masks.
+        check_alignment_metadata(item)
         return item.copy()
 
 
@@ -139,7 +140,10 @@ def prepare(source, mark, output, protected=None, candidate=None, *, border=0):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
+    # Match frame/merge command failures without changing successful repair
+    # JSON. Automation must be able to recognize a refused repair.
+    from cli import CommandParser
+    p=CommandParser(description=__doc__)
     p.add_argument("source",type=Path)
     p.add_argument("--kind",choices=("platform","nickname","icon","sign","scene","subtitle","none"),
                    default="platform")
