@@ -7,6 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 from PIL import Image
+from photo_input import open_photo
 from colour_io import working_rgb, check_alignment_metadata
 from expansion import read, chain
 from photo_config import FORMATS
@@ -21,7 +22,7 @@ def restore(args, temp, parser):
     t=meta.get("task")
     if not isinstance(t,dict) or t.get("requested_mode") not in ("preview","frame"):
         raise ValueError("requires an automatic expansion task")
-    with Image.open(args.image) as raw:
+    with open_photo(args.image) as raw:
         canvas=working_rgb(raw,parser)
     x=y=0
     for child,original,left,top in chain(canvas,meta,FORMATS):

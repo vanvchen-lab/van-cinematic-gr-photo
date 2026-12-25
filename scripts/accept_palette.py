@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from photo_input import open_photo
 from PIL import Image, ImageOps
 import cinematic_frame as c
 
@@ -15,7 +16,7 @@ def measure(root, baseline=c):
     writer = csv.writer(sys.stdout)
     writer.writerow(['file','recipe','span','rich_span','clip','rich_clip','mae'])
     for path in paths:
-        with Image.open(path) as raw:
+        with open_photo(path) as raw:
             raw.draft('RGB',(160,160))
             im = ImageOps.exif_transpose(raw).convert('RGB')
             im.thumbnail((160,160))

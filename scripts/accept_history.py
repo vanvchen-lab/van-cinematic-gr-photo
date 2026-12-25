@@ -6,6 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from pathlib import Path
+from photo_input import open_photo
 from PIL import Image,ImageOps
 from test_audit import run
 
@@ -15,7 +16,8 @@ def replay(path,fmt):
         d=Path(tmp)
         src=d/'input.png'
         result=d/'result.png'
-        ref=ImageOps.exif_transpose(Image.open(path)).convert('RGB')
+        with open_photo(path) as source:
+            ref=ImageOps.exif_transpose(source).convert('RGB')
         ref=ImageOps.fit(ref,(798,300) if fmt=="xpan" else (270,600))
         side=min(ref.size)
         x,y=[(v-side)//2 for v in ref.size]

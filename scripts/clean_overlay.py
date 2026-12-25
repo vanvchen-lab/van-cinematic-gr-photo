@@ -5,10 +5,12 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
+from photo_input import open_photo
 from colour_io import SRGB_BYTES, working_rgb
 from inspection import inspect_repair
 from photo_config import DEFAULTS
 from safeguards import staged
+from spatial_effects import draft_stroke_windows
 
 
 def action(kind, keep=False):
@@ -39,19 +41,48 @@ def white_strokes(image, regions, protected=None):
         y = crop.convert("L")
         light = np.asarray(y, dtype=np.int16)
         low = np.asarray(y.filter(ImageFilter.MinFilter(21)),dtype=np.int16)
+        spread = np.ptp(rgb,axis=2)
+        bright = (rgb.min(2) >= 155) & (spread < 60)
+        # Keep the fixed-size glyph path, including tiny camera overlays on
+        # large files. Only allow a broader morphology where the reviewed
+        # ROI actually contains a bright interior at least 21px thick.
+        # Entirely flat white shapes and scene text are never authorized by
+        # brightness: this is still a draft restricted to reviewed lettering.
+        wide,join,edge_size,med = draft_stroke_windows(image.width,crop.size)
+        thick_area = None
+        if wide > 21 and min(crop.size) >= 21:
+            # Avoid a larger costly neighborhood over an unreasonably broad
+            # selection. Require a narrower, visually reviewed lettering ROI.
+            if crop.width*crop.height>4_000_000:
+                raise ValueError("lettering rectangle too broad; review individual marks")
+            seeds = Image.fromarray(bright.astype("uint8"))
+            interior = seeds.filter(ImageFilter.MinFilter(21))
+            if interior.getbbox():
+                thick_area = np.asarray(interior.filter(ImageFilter.MaxFilter(wide)))>0
+                enlarged = np.asarray(y.filter(ImageFilter.MinFilter(wide)),dtype=np.int16)
+                low = np.where(thick_area,enlarged,low)
         # Use bright near-neutral seeds. Include antialiased neighbours
         # only where they still stand out against the local background.
-        core = (rgb.min(2) >= 155) & (light-low >= 52) & (np.ptp(rgb,axis=2)<60)
+        core = bright & (light-low >= 52)
         if ((l and core[:,0].any()) or (t and core[0].any())
                 or (r<image.width and core[:,-1].any()) or (b<image.height and core[-1].any())):
             raise ValueError("a bright stroke hits the rectangle edge; review the whole mark and include a margin")
-        near = np.asarray(Image.fromarray(core.astype("uint8")).filter(ImageFilter.MaxFilter(3)))
-        strokes = core | ((near > 0) & (light-low >= 25) & (np.ptp(rgb,axis=2)<76))
+        core_image = Image.fromarray(core.astype("uint8"))
+        near = np.asarray(core_image.filter(ImageFilter.MaxFilter(3)))
+        if thick_area is not None and join>3:
+            near = np.where(thick_area,np.asarray(core_image.filter(ImageFilter.MaxFilter(join))),near)
+        strokes = core | ((near > 0) & (light-low >= 25) & (spread<76))
         # White platform lettering may have a dark keyline. Compare it with
         # its surroundings, without treating a rectangle as authorisation.
-        edge = Image.fromarray(strokes.astype("uint8")).filter(ImageFilter.MaxFilter(5))
+        stroke_image = Image.fromarray(strokes.astype("uint8"))
+        edge = np.asarray(stroke_image.filter(ImageFilter.MaxFilter(5)))
         context = np.asarray(y.filter(ImageFilter.MedianFilter(7)),dtype=np.int16)
-        shadow = (np.asarray(edge)>0) & (light+6<context)
+        if thick_area is not None:
+            if edge_size>5:
+                edge = np.where(thick_area,np.asarray(stroke_image.filter(ImageFilter.MaxFilter(edge_size))),edge)
+            if med>7:
+                context = np.where(thick_area,np.asarray(y.filter(ImageFilter.MedianFilter(med)),dtype=np.int16),context)
+        shadow = (edge>0) & (light+6<context)
         strokes |= shadow
         if not core.any() or strokes.mean() > .64:
             raise ValueError("ambiguous lettering, use a reviewed stroke mask")
@@ -67,7 +98,7 @@ def prepare(source, mark, output, protected=None, candidate=None, *, border=0):
         raise ValueError("use a new lossless PNG for the clean base")
     if output.exists() or output.is_symlink():
         raise ValueError("output exists; keep all original files")
-    with Image.open(source) as raw:
+    with open_photo(source) as raw:
         before = working_rgb(raw)
     footprint = read_mask(mark,before.size)
     people = read_mask(protected,before.size) if protected else None
@@ -132,7 +163,7 @@ def main():
             if (not dest or dest.suffix.lower()!=".png" or dest.exists() or dest.is_symlink()
                     or args.mask or args.candidate):
                 raise ValueError("draft mode requires a separate new PNG only, without --mask or --candidate")
-            with Image.open(args.source) as raw:
+            with open_photo(args.source) as raw:
                 source=working_rgb(raw)
             people=read_mask(args.protected,source.size) if args.protected else None
             draft=white_strokes(source,args.white_roi,people)

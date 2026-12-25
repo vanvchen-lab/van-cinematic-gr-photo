@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
+from photo_input import open_photo
 from PIL import Image
 from test_audit import run
 from accept_finish import EXTRA
@@ -36,7 +37,7 @@ def replay(root,previous=(),sample=None):
                 continue
             with TemporaryDirectory() as tmp:
                 out=Path(tmp)/'out.png'
-                with Image.open(root/file) as raw:
+                with open_photo(root/file) as raw:
                     w,h=raw.size
                     if raw.getexif().get(274,1) in (5,6,7,8):
                         w,h=h,w

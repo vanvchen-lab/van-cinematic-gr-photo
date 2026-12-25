@@ -34,7 +34,11 @@ with patch('matching.person_area',return_value=.45), patch('vision.infer',return
 
 patches = np.uint8([[[52,104,202],[190,128,100],[124,48,154]]])
 # Test historical stages independently before the new palette transform.
-with patch("grading.signature",side_effect=lambda key,rgb,luma,skin,tone,chroma:(tone,chroma)):
+# The new print layer sits after all historical checkpoints below.
+# Isolate it exactly like signature; never relax any historical RGB anchor.
+# The integrated current transform is covered by test_chromatic_print and LUT rebake.
+with patch("grading.signature",side_effect=lambda key,rgb,luma,skin,tone,chroma:(tone,chroma)), \
+     patch("grading.separate_dyes",side_effect=lambda key,rgb,luma,skin,tone,pigment,rich,face=None,return_room=False: (pigment,None) if return_room else pigment):
     for name, index, expected in [
         ('sony_fl',2,[101,32,149]), ('canon_portrait',1,[203,139,110]),
         ('fuji_chrome',0,[43,86,157]), ('fuji_velvia',0,[14,80,213]),

@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 import numpy as np
+from photo_input import open_photo
 from PIL import Image
 
 import cinematic_frame as c
@@ -26,7 +27,7 @@ def main(folder):
     parser = argparse.ArgumentParser()
     axes = {axis: ([], dict(control=0, stripe=0, step=0, shift=0)) for axis in "xy"}
     for path in sorted(folder.glob("in-*.jpg")):
-        with Image.open(path) as src:
+        with open_photo(path) as src:
             original = c.working_rgb(src, parser)
         samples.append(np.asarray(original.resize((32, 32), Image.Resampling.BOX)))
         for axis, (rows, counts) in axes.items():

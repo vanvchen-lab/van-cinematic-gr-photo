@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+from photo_input import open_photo
 from PIL import Image, ImageDraw
 import cinematic_frame as c
 import matching
@@ -36,7 +37,7 @@ def replay(root, out):
         writer = csv.writer(stream)
         writer.writerow("name mode scene recipe detector black0 black1 white0 white1 chroma0 chroma1".split())
         for i,p in enumerate(paths):
-            with Image.open(p) as raw:
+            with open_photo(p) as raw:
                 im = c.working_rgb(raw,argparse.ArgumentParser())
             src,_ = c.compose(im,2.66,"pad",480,.5,.5)
             def stats(im):

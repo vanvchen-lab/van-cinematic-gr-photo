@@ -3,6 +3,7 @@ import numpy as np
 import subject_colour
 from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
+from chromatic_print import separate_dyes
 from stock_response import scene_evidence, scene_response
 from stock_response import negative_range, print_blues, print_context, print_density, print_latitude
 from stock_response import sky_order, dye_limit, backlit_blue, open_daylight, pigment_support, quiet_fields, stock_finish, film_exposure, film_print, smooth as feather
@@ -11,33 +12,51 @@ from colour_response import rich_print, respond, signature, print_light, print_c
 from photo_config import DEFAULTS, QUALITY
 from recipes import BRANDS, COLOUR_FINISH, FINISH, LABELS, LEGACY, MONO, RECIPES, RICH
 from safeguards import BAND_ROWS
+from spatial_effects import (grain_scale_for_size, film_sigmas, film_spatial_compensation,
+                             general_spatial_compensation, detail_radius, clarity_window, median_luma_u8)
 
 
 EFFECT_ROWS = 256
 
 
-def grain_field(width, start, stop, seed, cluster, coarse_steps=(3, 7)):
+def grain_field(width, start, stop, seed, cluster, coarse_steps=(3, 7), *, scale=1.):
     """Unit variance, independent rows of random knots in absolute coordinates."""
     def layer(step):
+        # At small sizes keep a coarse knot visibly wider than one sample.
+        # Fine spacing retains a one-sample floor; coarse spacing retains
+        # enough support for a handset without reverting to old fixed pixels.
+        spacing = max(1.,step*(max(.68,scale) if step>1 else scale))
         def knots(row):
             rng = np.random.default_rng([seed, step, int(row)])
-            return rng.standard_normal((width-1)//step+2, dtype=np.float32)
+            return rng.standard_normal(int(np.floor((width-1)/spacing))+2, dtype=np.float32)
 
         def blend(a, b, t):
             return (a*(1-t)+b*t) / np.sqrt((1-t)**2+t**2)
 
-        if step == 1:
+        if spacing == 1.:
             return np.stack([knots(y)[:width] for y in range(start, stop)])
-        x = np.arange(width)
-        i, dx = x//step, (x%step).astype(np.float32)/step
+        if scale == 1.:
+            # Preserve the original standalone and legacy field at its anchor.
+            x = np.arange(width)
+            i,dx = x//step,(x%step).astype(np.float32)/step
+            grid = np.stack([blend(v[i],v[i+1],dx) for v in
+                             (knots(j) for j in range(start//step,(stop-1)//step+2))])
+            y = np.arange(start,stop)
+            j = y//step-start//step
+            return blend(grid[j],grid[j+1],(y%step).astype(np.float32)[:,None]/step)
+        x = np.arange(width, dtype=np.float64)/spacing
+        i = np.floor(x).astype(np.intp)
+        dx = (x-i).astype(np.float32)
+        first = int(np.floor(start/spacing))
         rows = []
-        for j in range(start//step, (stop-1)//step+2):
+        for j in range(first,int(np.floor((stop-1)/spacing))+2):
             v = knots(j)
             rows.append(blend(v[i], v[i+1], dx))
         grid = np.stack(rows)
-        y = np.arange(start, stop)
-        j = y//step-start//step
-        return blend(grid[j], grid[j+1], (y%step).astype(np.float32)[:,None]/step)
+        y = np.arange(start,stop,dtype=np.float64)/spacing
+        iy = np.floor(y).astype(np.intp)
+        j = iy-first
+        return blend(grid[j],grid[j+1],(y-iy).astype(np.float32)[:,None])
 
     fine = layer(1)
     if not cluster:
@@ -71,18 +90,21 @@ def silver_cloud(width, start, stop, seed, sigma):
     return plane
 
 
-def film_grain_field(width, start, stop, seed, cluster, *, long_edge=None, guard=None, light=None):
+def film_grain_field(width, start, stop, seed, cluster, *, long_edge=None, guard=None, light=None, scale=None):
     """Silver clumps and a restrained dye layer. Keep the historical grid."""
     if long_edge is None:
         coarse = (2,5)
-        neutral = grain_field(width,start,stop,seed+701,cluster,coarse)
+        neutral = grain_field(width,start,stop,seed+701,cluster,coarse,scale=1. if scale is None else scale)
     else:
         # 6000 px (24 MP at 3:2): kernel FWHM ~2.8 and .8 px. The
         # sampling floor keeps clumps distinct at phone resolution. Energy
         # weights are cluster**2 and 1-cluster**2, not linear percentages.
         span = min(1.5, (long_edge/6000.)**.52)
         sigma = .665+.535*span
-        fine = silver_cloud(width,start,stop,seed+701,.255+.095*span)
+        fine_sigma,dye_sigma = .255+.095*span,.49+.22*span
+        if scale is not None:
+            fine_sigma,sigma,dye_sigma = film_sigmas(long_edge,scale)
+        fine = silver_cloud(width,start,stop,seed+701,fine_sigma)
         silver = silver_cloud(width,start,stop,seed,sigma)
         # Soft aggregation in dense regions, without a hard threshold.
         silver = silver+.105*(silver*silver-1.)
@@ -90,12 +112,12 @@ def film_grain_field(width, start, stop, seed, cluster, *, long_edge=None, guard
     if long_edge is None:
         channels = np.stack(
             [grain_field(width,start,stop,seed+709+17*i,
-                         min(.98,cluster*(.92+.04*i)),coarse)
+                         min(.98,cluster*(.92+.04*i)),coarse,scale=1. if scale is None else scale)
              for i in range(3)],axis=2)
     else:
         # Finer isotropic dye clouds, with zero weighted luminance.
         channels = np.stack([silver_cloud(width,start,stop,seed+709+17*i,
-                                          .49+.22*span) for i in range(3)],axis=2)
+                                          dye_sigma) for i in range(3)],axis=2)
     chroma = channels-(channels@np.array([.213,.715,.072],np.float32))[...,None]
     if long_edge is None:
         return neutral[...,None]+.12*chroma
@@ -349,9 +371,11 @@ def grade(
             )
 
         if finish or recipe == "canon_detail":
-            fine = shared("fine", lambda: im.convert("L").filter(ImageFilter.GaussianBlur(.85)))
+            fine_radius = .85 if recipe == "film_grit" or legacy or original_gamut else detail_radius(.85,w)
+            fine = shared(("fine",fine_radius), lambda: im.convert("L").filter(ImageFilter.GaussianBlur(fine_radius)))
         if recipe == "gr_night":
-            smooth_rgb = shared("night_rgb", lambda: im.filter(ImageFilter.GaussianBlur(1)))
+            night_radius = 1. if legacy or original_gamut else detail_radius(1.,w,.75)
+            smooth_rgb = shared(("night_rgb",night_radius), lambda: im.filter(ImageFilter.GaussianBlur(night_radius)))
         if recipe == "hdrtone":
             local = shared("local", lambda: im.convert("L").filter(
                 ImageFilter.GaussianBlur(max(3, min(w, h)/45))))
@@ -397,7 +421,15 @@ def grade(
             landscape = (max(sky,middle),middle)
     if paper:
         settings = film_exposure(light) if current_film else print_light(recipe,light,src)
-    dark = np.clip((110 - np.median(light[::8, ::8])) / 85, 0, 1) if spatial else 0.0
+    if spatial:
+        # Fixed pixel decimation can lock onto periodic textile or building
+        # detail at a particular delivery resolution. Preserve Film Grit
+        # and the explicit historical rendering paths exactly.
+        midpoint = (np.median(light[::8,::8]) if recipe == "film_grit" or legacy or original_gamut
+                    else median_luma_u8(light))
+        dark = np.clip((110-midpoint)/85,0,1)
+    else:
+        dark = 0.0
     rng = np.random.default_rng([seed, 0])
     result = np.empty_like(src)
     x2 = np.linspace(-1, 1, w, dtype=np.float32) ** 2
@@ -742,6 +774,7 @@ def grade(
             allowance = np.maximum(.50,span+.08)
             excess = unit((rendered_span-allowance)/np.maximum(.001,rendered_span))
             chroma *= (1-.65*excess)[...,None]
+        print_room=None
         if current_film:
             gain = RICH[recipe] if rich else None
             tone, chroma = film_print(a,l,skin,tone,chroma,gain,settings if paper else 0.)
@@ -756,7 +789,10 @@ def grade(
                     tone,chroma=rich_print(recipe,a,l,skin,tone,chroma)
                 tone,chroma=stock_finish(recipe,a,l,skin,tone,chroma,rich,night_delta)
                 if rich:
+                    chroma,print_room=separate_dyes(recipe,a,l,skin,tone,chroma,True,face=field,return_room=True)
                     chroma = dye_limit(recipe,a,l,skin,chroma,baseline)
+                else:
+                    chroma=separate_dyes(recipe,a,l,skin,tone,chroma,False,face=field)
                 if recipe=="positive":
                     # Keep olive foliage from crossing into yellow.
                     leaf = feather((green-red)/.07)*feather((green-blue-.04)/.12)
@@ -780,7 +816,8 @@ def grade(
             scale = np.minimum(scale, mapped / np.maximum(usage, 1e-6))
         color = tone[..., None] + chroma * scale[..., None]
         if rich and recipe not in MONO and recipe != "standard":
-            color = limit_palette(recipe,a,l,color)
+            color = (limit_palette(recipe,a,l,color) if print_room is None else
+                     limit_palette(recipe,a,l,color,material_room=print_room))
             if support is not None:
                 color = quiet_fields(a, color, support, recipe)
         if paper and recipe=="sony_fl" and not rich:
@@ -939,7 +976,8 @@ def grade(
             return np.rint(np.clip(a, 0, 1) * 255).astype(np.uint8)
 
         radius = max(3, w / 90)
-        overlap = math.ceil(radius * 3) + 4 if clarity else 0
+        window = 3 if recipe == "film_grit" or legacy or original_gamut else clarity_window(w)
+        overlap = max(math.ceil(radius * 3) + 4,window//2) if clarity else 0
         processed = np.empty_like(result)
         effect_rows = min(strip_rows,EFFECT_ROWS) if strip_rows<192 else EFFECT_ROWS
         for start in range(0, h, effect_rows):
@@ -954,8 +992,8 @@ def grade(
                     return np.asarray(grey.filter(filt))[core].astype(float)
 
                 blur = channel(ImageFilter.GaussianBlur(radius))
-                low = channel(ImageFilter.MinFilter(3))
-                high = channel(ImageFilter.MaxFilter(3))
+                low = channel(ImageFilter.MinFilter(window))
+                high = channel(ImageFilter.MaxFilter(window))
                 y = np.asarray(grey)[core].astype(float)
                 gain = clarity * 0.55 * np.clip(1 - (high - low) / 60, 0, 1)
                 delta = np.clip((y - blur) * gain, low - y, high - y)
@@ -982,6 +1020,7 @@ def grade(
     if spatial and grain_scale:
         # Apply grain once, in strips, after all optical effects.
         result = np.asarray(out).copy()
+        scale = grain_scale_for_size((w,h)) if not (legacy or original_gamut) else None
         for start in range(0, h, strip_rows):
             rows = slice(start, start + strip_rows)
             arr = result[rows].astype(np.float32) / 255
@@ -995,7 +1034,7 @@ def grade(
             if current_film:
                 # Calibrate in display code values. The coarse part survives
                 # downsizing. The last few codes taper only near actual limits.
-                resolution = .835+.165*feather((max(w,h)-360.)/1300.)
+                resolution = film_spatial_compensation(scale)
                 amp = ((.0395-.0230*feather((lum-.264)/.575))*r["grain"]
                        *grain_scale*resolution)
                 if cool_field:
@@ -1006,6 +1045,8 @@ def grade(
                 # Keep the luminance coupling and expose the dye-layer colour
                 # variation without turning skin or foliage into chroma noise.
                 amp *= 1.72
+            if recipe != "film_grit" and scale is not None:
+                amp *= general_spatial_compensation(scale)
             if protect:
                 # Grain should not overwhelm the first few recorded shadow levels.
                 amp *= .12 + .88*unit((lum-.018)/.085)
@@ -1041,16 +1082,17 @@ def grade(
                     head = fallback[rows].astype(np.float32)*(.62/255.)
                 field = film_grain_field(w,start,start+len(arr),seed,r["cluster"],
                                          long_edge=max(w,h) if current_film else None,
-                                         guard=head,light=lum if current_film else None)
+                                         guard=head,light=lum if current_film else None,scale=scale)
             else:
                 field = grain_field(w,start,start+len(arr),seed,
-                                    cluster if finish else r["cluster"])[...,None]
+                                    cluster if finish else r["cluster"],
+                                    scale=1. if scale is None else scale)[...,None]
             arr += field * amp[..., None]
             if recipe not in MONO and recipe != "film_grit":
-                arr += (
-                    rng.standard_normal(arr.shape).astype(np.float32)
-                    * (amp * 0.14)[..., None]
-                )
+                dye = (rng.standard_normal(arr.shape).astype(np.float32) if scale is None else
+                       np.stack([grain_field(w,start,start+len(arr),seed+1801+17*i,0.,scale=scale)
+                                 for i in range(3)],axis=2))
+                arr += dye * (amp * 0.14)[..., None]
             result[rows] = np.rint(unit(arr) * 255).astype(np.uint8)
         out = Image.fromarray(result)
     return out

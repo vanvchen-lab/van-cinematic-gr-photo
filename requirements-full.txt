@@ -1,5 +1,6 @@
 # Full photo features: smart-crop face/hand protection, seam line checks,
 # and YOLOX/YuNet assisted auto recipe matching.
+# Inherits the pinned, optional-at-setup HEIC/HEIF codec from the core tier.
 -r requirements.txt
 mediapipe==1.5.0
 opencv-contrib-python==4.11.0.86

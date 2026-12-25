@@ -15,7 +15,12 @@ from recipes import DISPLAY_LABELS
 
 root = Path(__file__).resolve().parents[1]
 rules = (root / "references/user-rules.md").read_text(encoding="utf-8")
-assert hashlib.sha256(rules.encode()).hexdigest() == "fee531a496efc7d75ce9a0249f6c036b523084a4c3c8e1eea789c4f6467b2bb8"
+# User explicitly added 2026-12-25 HEIF and resolution-aware texture rules.
+# Pin both the original immutable prefix and the complete superseding rules.
+prior_rules, boundary, addition = rules.partition("\n## 2026-12-25 · 用户明确的空间质感规则")
+assert boundary and addition
+assert hashlib.sha256(prior_rules.encode()).hexdigest() == "fee531a496efc7d75ce9a0249f6c036b523084a4c3c8e1eea789c4f6467b2bb8"
+assert hashlib.sha256(rules.encode()).hexdigest() == "617f5ba321329d31db5b3f008fbc19ab88a0ddc68b7e938dbb2ca55fd21579c9"
 for path in [root / "SKILL.md", *(root / "references").glob("*.md")]:
     for link in re.findall(r'\]\(([^ )]+\.md)\)', path.read_text(encoding="utf-8")):
         if "://" not in link:

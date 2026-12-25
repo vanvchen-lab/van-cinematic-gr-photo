@@ -15,6 +15,7 @@ import sys
 from environment import check
 from framing import MAX_BAR_SCALE
 from PIL import Image
+from photo_input import open_photo
 from pathlib import Path
 from photo_config import DEFAULTS, DELIVERY_ROTATE_DEFAULT, FORMATS
 from pipeline import publish
@@ -32,7 +33,7 @@ class CommandParser(argparse.ArgumentParser):
 def _source_orientation(path):
     """Return the displayed orientation after applying the source EXIF tag."""
     try:
-        with Image.open(path) as image:
+        with open_photo(path, header_only=True) as image:
             w,h=image.size
             if image.getexif().get(274) in (5,6,7,8):
                 w,h=h,w

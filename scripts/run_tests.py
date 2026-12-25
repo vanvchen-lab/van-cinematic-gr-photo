@@ -59,7 +59,7 @@ def identity(options):
     inputs.extend(active_snapshots(root))
     inputs.extend(external_assets(options))
     if options.batch:
-        inputs.extend(p for p in options.batch.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png'))
+        inputs.extend(p for p in options.batch.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.heic','.heif','.hif'))
     if options.fixtures:
         inputs.extend(p for p in options.fixtures.iterdir() if p.is_file())
     for exe in sorted(set(filter(None,(Path(sys.executable),options.venv_python)))):
@@ -151,6 +151,7 @@ def main():
     venv = options.venv_python
     suites = [
         ("process",base,"test_process",[]),
+        ("heif-input",base,"test_heif",[]),
         ("optimization",base,"test_optimization",[]),
         ("recovery", base, "test_recovery", []),
         ("evidence",base,"test_evidence",[]),
@@ -161,6 +162,8 @@ def main():
         ("field", base, "test_field", []),
         ("setup", base, "test_setup", []),
         ("stock", base, "test_stock", []),
+        ("chromatic-print", base, "test_chromatic_print", []),
+        ("spatial-resolution", base, "test_spatial_resolution", []),
         ("overlay-portrait", base, "test_overlay_portrait", []),
         ("scene-response", base, "test_scene_response", []),
         ("integrity", base, "test_integrity", []),
@@ -212,7 +215,7 @@ def main():
     if options.level=="quick":
         if options.batch or options.fixtures or options.strict_batch:
             parser.error("quick does not accept batch or fixtures")
-        suites=[row for row in suites if row[0] in ("process","optimization","field","setup","stock","overlay-portrait","scene-response","integrity","sync","generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
+        suites=[row for row in suites if row[0] in ("heif-input","process","optimization","field","setup","stock","chromatic-print","spatial-resolution","overlay-portrait","scene-response","integrity","sync","generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
     if options.level=="release":
         photos=[options.batch/("in-"+k+".jpg") for k in ("ab1","an1","am1","ai1")]
         suites.extend((name+"-real",venv,"accept_"+name,[options.batch]) for name in

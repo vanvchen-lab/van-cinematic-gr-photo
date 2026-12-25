@@ -3,12 +3,13 @@ if not __debug__:
     raise SystemExit("optimized Python disables assertions")
 import sys
 from pathlib import Path
+from photo_input import open_photo
 from PIL import Image,ImageDraw,ImageOps
 from inspection import inspect_repair
 
 
 def check(path):
-    with Image.open(path) as src:
+    with open_photo(path) as src:
         restored=ImageOps.exif_transpose(src).convert("RGB")
     w,h=restored.size
     ink=Image.new("L",(w,h))

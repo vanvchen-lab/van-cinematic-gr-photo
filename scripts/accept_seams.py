@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 import numpy as np
+from photo_input import open_photo
 from PIL import Image, ImageFilter
 
 from cinematic_frame import seams, working_rgb
@@ -74,7 +75,7 @@ if __name__ == "__main__":
     parser.add_argument("y", type=int)
     parser.add_argument("--tool", default=os.getenv("VAN_SSIMULACRA2") or "ssimulacra2")
     args = parser.parse_args()
-    with Image.open(args.image) as raw:
+    with open_photo(args.image) as raw:
         im = working_rgb(raw, parser)
         if not (160 <= args.x <= im.width-160 and 160 <= args.y <= im.height-160):
             parser.error("need 160 px on each side of center")

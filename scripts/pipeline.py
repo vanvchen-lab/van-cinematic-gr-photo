@@ -4,6 +4,7 @@ import numpy as np
 import subject_colour
 import sys
 from PIL import Image
+from photo_input import open_photo
 from colour_io import check_alignment_metadata
 from canvas import merge, outpaint
 from colour_io import SRGB_BYTES, working_rgb
@@ -118,7 +119,7 @@ def publish(args,p):
 
 def render(args, p, dest):
     require_seams = seam_guard(args)
-    with Image.open(args.input) as raw:
+    with open_photo(args.input) as raw:
         budget(raw.size)
         if args.seam_meta or args.previous_meta:
             import json

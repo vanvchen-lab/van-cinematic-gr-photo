@@ -3,6 +3,7 @@ import sys
 import json
 import numpy as np
 from PIL import Image
+from photo_input import open_photo
 from colour_io import SRGB_BYTES, working_rgb
 from photo_config import FORMATS
 from quality import verify
@@ -13,7 +14,7 @@ from seams import check_alignment, seam_guard
 def merge(args, p, dest, im, ratio):
     require_seams = seam_guard(args)
     meta = expansion.read(args.meta)
-    with Image.open(args.generated) as raw:
+    with open_photo(args.generated) as raw:
         generated = working_rgb(raw, p)
     x = validate(
         meta,

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import zipfile
 
+from photo_input import open_photo
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,7 +93,7 @@ def verify_kit(source, assets):
         raise ValueError("published asset differs from active generation")
     if {p.name:hashes[p.name] for p in assets[:-1]}!=meta["files"]:
         raise ValueError("kit file digest mismatch")
-    with Image.open(source) as raw:
+    with open_photo(source) as raw:
         im=working_rgb(raw)
         w,h=im.size
         expected=pixels(im)

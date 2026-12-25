@@ -5,6 +5,7 @@ from statistics import median
 import sys
 
 import argparse
+from photo_input import open_photo
 from PIL import Image
 from cinematic_frame import working_rgb
 import vision
@@ -15,7 +16,7 @@ def main(root):
     counts = Counter()
     retained = []
     for path in sorted(root.glob("in-*.jpg")):
-        with Image.open(path) as src:
+        with open_photo(path) as src:
             image = working_rgb(src, parser)
         report, transposed = {}, {}
         left, top, right, bottom = vision.choose(image, 2, [], report=report)

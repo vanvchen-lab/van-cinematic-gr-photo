@@ -69,6 +69,7 @@ def boundary_flags(canvas,k,space):
 
 def main():
     from cinematic_frame import working_rgb
+    from photo_input import open_photo
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('before',type=Path)
     p.add_argument('after',type=Path)
@@ -76,7 +77,7 @@ def main():
     p.add_argument('--protected',type=Path)
     args=p.parse_args()
     def load(path,photo):
-        with Image.open(path) as raw:
+        with (open_photo(path) if path == args.before else Image.open(path)) as raw:
             if path!=args.before and raw.format!='PNG':
                 p.error("use PNG for repaired photo and masks")
             return working_rgb(raw,p) if photo else raw.copy()

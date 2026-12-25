@@ -75,7 +75,7 @@ def base_density(key, source_span, chroma):
     return chroma*(1-over/np.maximum(.001,span))[...,None]
 
 
-def limit_palette(key, source, luma, graded):
+def limit_palette(key, source, luma, graded, *, material_room=None):
     """Roll off excessive buildup after the stacked R+ colour stages."""
     base, sky, leaf, warm, _, _ = BALANCE[key]
     r, g, b = source.transpose(2, 0, 1)
@@ -83,6 +83,8 @@ def limit_palette(key, source, luma, graded):
     green = smooth((g-r+.02)/.16)*smooth((g-b)/.15)
     red = smooth((r-np.maximum(g,b))/.20)
     limit = base + (sky-base)*blue + (leaf-base)*green + (warm-base)*red
+    if material_room is not None:
+        limit=limit*(1.+material_room)
     span = np.ptp(source, axis=2)
     # Blue in shade and already vivid paint reach excessive density first.
     limit *= (.47 + .53*smooth((luma-.10)/.32))*(1-.45*smooth((span-.40)/.39))
@@ -316,14 +318,39 @@ def with_hints(boxes, hints, size):
     return tuple(found)
 
 
+def _visible_face_boxes(raw, size):
+    """Retain valid geometry verbatim; invalid detector output is not a hit."""
+    import math
+    import sys
+    width, height = size
+    result = []
+    bad = 0
+    for box in raw:
+        try:
+            left, top, right, bottom = box
+            valid = (all(math.isfinite(v) for v in box)
+                     and right > left and bottom > top
+                     and left < width and top < height and right > 0 and bottom > 0)
+        except (TypeError, ValueError, OverflowError):
+            valid = False
+        if valid:
+            result.append(box)
+        else:
+            bad += 1
+    if bad:
+        # Do not log face coordinates or photo identifiers.
+        print(f"WARNING YuNet discarded {bad} invalid face box(es)", file=sys.stderr)
+    return result
+
+
 def find_faces(view):
     """Retry empty YuNet results at a second scale in the same coordinate frame."""
     import vision
     from PIL import ImageStat
-    faces=list(vision.infer(view,"yunet"))
+    faces=_visible_face_boxes(vision.infer(view,"yunet"),view.size)
     if not faces and min(view.size)>=32 and ImageStat.Stat(view.convert("L")).mean[0]<.39*255:
         reverse=view.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-        faces=reflect_boxes(vision.infer(reverse,"yunet"),view.width)
+        faces=reflect_boxes(_visible_face_boxes(vision.infer(reverse,"yunet"),reverse.size),view.width)
     # A side-lit head can fall between detector scales. Preserve every native
     # detection. A second, smaller image costs less than a second full pass.
     # Retry only a missed image, never relax the model score threshold.
@@ -332,7 +359,7 @@ def find_faces(view):
         small = view.resize((round(w*.75), round(h*.75)), Image.Resampling.LANCZOS)
         sx, sy = w / small.width, h / small.height
         try:
-            retry = list(vision.infer(small, "yunet"))
+            retry = _visible_face_boxes(vision.infer(small, "yunet"),small.size)
         except (OSError, RuntimeError, ValueError):
             # A valid first pass is still available. Do not replace it
             # with the detector-unavailable approximation.

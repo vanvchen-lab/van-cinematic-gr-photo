@@ -21,9 +21,15 @@ PY=.venv/bin/python
 ## 能力与故障处理
 
 - 默认模式提供基础与智能流程、验收依赖。`--no-acceptance` 省去仅用于色彩和图像质量验收的附加库，保留照片运行环境。两者均可选装 `--matting` 的 MODNet 和 `--depth` 的 MiDaS。两项均装好才加 `--full-models`。默认环境使用 `--self-check --strict`。
-- `--core` 仅装 Pillow 与 NumPy，可显式 `--classic --rich` 作手动试色与取景，不能代替 Studio 严格主体保护。检测不可用时的像素保护不能定位整张脸、手或饰物。若严格检测失败，请修复环境后再运行。
+- `--core` 安装 Pillow、NumPy 和可选的 pillow-heif 解码器，可显式 `--classic --rich` 作手动试色与取景，不能代替 Studio 严格主体保护。检测不可用时的像素保护不能定位整张脸、手或饰物。若严格检测失败，请修复环境后再运行。
 - `--inspect` 检查已有环境，例如 `PYTHON=python3.12 ./setup.sh --venv .venv --inspect --matting --depth`。先核实目标解释器、`VAN_MODEL_DIR`、`VAN_CJK_FONT` 与模型哈希。外部模型目录按只读处理。中文路径下的 YuNet、YOLOX 使用内存加载。安装器首先尝试系统库，在受支持的 Linux x86_64 环境按需校验、提取缺少的动态库到当前 venv。其他架构或不兼容系统按诊断安装原生库。
 - 画布、蒙版与任务文件由脚本产生。补景需独立图像编辑工具或已生成的背景，须合并复验后才能算成片。
+
+## HEIC / HEIF 直读
+
+三档均包含 `pillow-heif==0.22.0`，保留原有 Pillow 10.2.0 调色环境。按内容识别，即使 iPhone 的 HEIF 扩展名误写成 `.jpg` 也无需转码。默认取主图、按容器/EXIF 方向显示，再沿用 JPEG 同一条 ICC → sRGB 路径；深度、缩略图、增益图不作为另一张照片。未携 ICC 时沿用原来的 RGB 解释，不宣称进行了 HDR 色调映射。仅有重复网格属性导致原生拒绝时，按字节折叠等价定义；不改原件、不解除解码限额。
+
+一键脚本在缺少本平台解码 wheel 时会警告但继续安装 JPEG/PNG 功能；尝试读取 HEIF 会明确报错，不会生成替代图。用 `scripts/cinematic_frame.py --self-check` 查看 HEIF 状态。损坏、超预算、无法识别的格式明确失败。蒙版/深度图仍必须按既有规范提供。
 
 ## 接收方实拍回放
 

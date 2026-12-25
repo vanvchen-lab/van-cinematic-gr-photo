@@ -2,7 +2,7 @@
 
 常用参数：`--fit crop|pad`（裁切填满或加边不裁，pad 的照片比例可能不同于目标画布）、`--focal-y 0.4`（纵向可移动量的 40%）、`--strength 1.0`（调色强度）、`--grain 1.0`（独立颗粒倍率）、`--vignette 1.0`（暗角倍率，随调色强度生效）、`--strip-bars`（先剥已有黑边）。
 
-实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。fresh clone 先在仓库根目录跑 `./setup.sh`（Windows `setup.ps1`）：建 `.venv`、装锁定依赖、下载模型与 CJK 字体、补齐 Linux EGL/GLES，并以 `--self-check` 加冒烟出图验收；`--core` 只装 Pillow+NumPy。解释器优先用仓库 `.venv/bin/python`，其次本机固定 venv，最后才用有 Pillow、NumPy 的 python3。没有环境时先装，不要跳过调色直接交图。
+实测基础环境：Python 3.12.3、Pillow 10.2.0（含 LittleCMS）、NumPy 1.26.4。fresh clone 先在仓库根目录跑 `./setup.sh`（Windows `setup.ps1`）：建 `.venv`、装锁定依赖、下载模型与 CJK 字体、补齐 Linux EGL/GLES，并以 `--self-check` 加冒烟出图验收；`--core` 装 Pillow、NumPy 与可选 pillow-heif；自检会单列 HEIF 状态。解释器优先用仓库 `.venv/bin/python`，其次本机固定 venv，最后才用有 Pillow、NumPy 的 python3。没有环境时先装，不要跳过调色直接交图。
 
 - XPan 与 Univisium 默认向右旋转90°交付，便于手机竖屏全屏观看。`--no-deliver-rotate` 可保留横向文件，`--presentation phone` 仍表示厚黑边手机呈现。Portrait195 与 Portrait20 默认不旋转。不要在默认交付后手动再转。
 
@@ -20,7 +20,7 @@
 - **Sigmoid 色调映射**：亮度分离压缩（darktable filmic/sigmoid 思路），高光滚降不发灰、饱和色不溢色，替代纯 S 曲线。
 - **四路调色**：阴影青（teal）、中间调暖（mid）、高光暖（warm）独立控制，golden/portrait 中间调带琥珀不涨饱和。
 - **Halation**：强高光红橙光晕（胶片基底反射），neon/bleach 最强，招牌灯牌边缘渗红。
-- **颗粒升级**：1、3、7 像素三档混合、随亮度变幅，彩色配方另加 0.14 倍独立通道噪声，接近胶片。
+- **颗粒升级**：参考宽 1590px 的 1、3、7 像素三档混合，当前空间滤镜按实际内容宽度缩放，随亮度变幅，彩色配方另加 0.14 倍独立染料纹理。用 scripts/test_spatial_resolution.py 及 [四宽空间验收](spatial-resolution.md) 验证，已接入 quick/full，legacy/original-gamut 不变。
 - **3D LUT**：`luts/van-<配方>.cube`（33³，`scripts/bake_luts.py` 重烘），供剪辑软件作近似调色，未在剪辑软件实测；颗粒/暗角/halation/天空蒙版是空间操作，烘不进 LUT，视频里另加。
 - **参数蒙版**：天空=上部+蓝>红+中亮度，肤色=红>绿>蓝+中低亮度，植被=绿>蓝红，定义统一在脚本 grade()，调阈值改一处。
 

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 from collections import Counter
+from photo_input import open_photo
 from PIL import Image
 import cinematic_frame as c
 import matching
@@ -99,7 +100,7 @@ def replay(root,checkpoint=None,no_rich=False):
                 row=cache.load(prefix) if cache else None
                 if row is None:
                     if src is None:
-                        with Image.open(root/file) as raw:
+                        with open_photo(root/file) as raw:
                             src=c.working_rgb(raw,argparse.ArgumentParser())
                     row=prefix+measure(src,f,rich=not no_rich)
                     if cache:

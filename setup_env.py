@@ -316,6 +316,40 @@ def verify_luts(python: Path, rebuild: bool = False) -> None:
     run(cmd)
 
 
+def install_tier(python, requirements):
+    """Install the required tier first. Missing HEIF wheels cannot disable JPEG.
+
+    Keep the public -r files usable with pip, but isolate the single optional
+    binary wheel in the one-click installer (also when resuming an existing venv).
+    """
+    names = ("requirements.txt","requirements-full.txt","requirements-acceptance.txt")
+    cmd = [str(python), "-m", "pip", "install", "--disable-pip-version-check"]
+    with tempfile.TemporaryDirectory(prefix="van-photo-requirements-") as folder:
+        dest = Path(folder)
+        optional = []
+        for name in names:
+            keep = []
+            for line in (ROOT/name).read_text(encoding="utf-8").splitlines():
+                pin, _, marker = line.partition("#")
+                if marker.strip()=="optional-heif":
+                    if name!=names[0] or not pin.strip().startswith("pillow-heif=="):
+                        raise ValueError("invalid optional HEIF requirement")
+                    optional.append(pin.strip())
+                else:
+                    keep.append(line)
+            (dest/name).write_text("\n".join(keep)+"\n",encoding="utf-8")
+        if len(optional)!=1 or requirements.name not in names:
+            raise ValueError("missing or ambiguous HEIF requirement")
+        run(cmd+["-r",str(dest/requirements.name)])
+    try:
+        run(cmd+["--only-binary=:all:",optional[0]])
+        run([str(python),"-IB","-c",
+             "import pillow_heif; pillow_heif.register_heif_opener(); print('HEIF/HEIC decoder ready:',pillow_heif.__version__)"])
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"WARNING: HEIF/HEIC unavailable ({exc}); JPEG/PNG remain usable. "
+              f"To enable HEIF, install {optional[0]} in this venv and rerun setup.", file=sys.stderr)
+
+
 def check_opencv(packages):
     """Refuse to overwrite an unrelated wheel in the shared cv2 directory."""
     others = {"opencv-python", "opencv-python-headless", "opencv-contrib-python-headless"}
@@ -390,7 +424,7 @@ def main() -> int:
     parser.add_argument("--matting", action="store_true", help="install the optional secondary MODNet portrait matte")
     parser.add_argument("--depth",action="store_true",help="also install optional MiDaS small for --depth-map auto")
     parser.add_argument("--core", action="store_true",
-                        help="install Pillow + NumPy only for grading/framing/LUT; skip models, font, EGL and acceptance")
+                        help="install the grading core and optional HEIF codec; skip models, font, EGL and acceptance")
     parser.add_argument("--no-acceptance", action="store_true",
                         help="install the full photo runtime and detector models, skipping colour-science/OpenColorIO/scikit-image suites")
     parser.add_argument("--font", choices=("auto", "always", "never"), default="auto",
@@ -462,8 +496,7 @@ def main() -> int:
     else:
         requirements = ROOT / "requirements-acceptance.txt"
     print(f"Installing pinned dependencies from {requirements.name}")
-    run([str(python), "-m", "pip", "install", "--disable-pip-version-check",
-         "-r", str(requirements)])
+    install_tier(python, requirements)
 
     verify_luts(python, rebuild=True)
     font_downloaded = False

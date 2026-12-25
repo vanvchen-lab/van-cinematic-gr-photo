@@ -3,3 +3,5 @@
 # (the official wheels do); check with: python scripts/cinematic_frame.py --self-check
 Pillow==10.2.0
 numpy==1.26.4
+# setup installs the optional HEIF wheel separately; JPEG/PNG do not depend on it.
+pillow-heif==0.22.0  # optional-heif
