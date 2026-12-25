@@ -15,3 +15,5 @@
 [MiDaS 上游](https://github.com/isl-org/MiDaS)与[ONNX 预处理参考](https://github.com/isl-org/MiDaS/blob/master/tf/run_onnx.py)使用 256 方形输入。模型按需下载并核对 SHA-256，不打包权重。
 
 `--depth-compose` 在智能裁切的可行范围内用 MiDaS 相对深度辅助保留前、中、远景。它本身不添加虚化。深度推理等比缩放并去掉填充。手动焦点蒙版也参与裁框保护。
+
+恢复人工深度任务时，给 scripts/resume_grade.py 同时传原始 `--depth-map` 和最终合成图等大的单帧灰度 PNG `--extended-depth`。核对每轮偏移、桌沿及栏杆跨缝透视后传 `--confirm-depth`。程序逐像素核对原区，没有延伸图时暂停。自动估深仍传原焦点蒙版。

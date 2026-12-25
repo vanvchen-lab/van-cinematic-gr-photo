@@ -20,7 +20,7 @@ from photo_config import (
 from preview import preview_sheet, recommend
 from protection import StartExpansion, protected_crop, restored_hints
 from quality import tone_review
-from safeguards import budget, screen_ratio, staged, target, validate
+from safeguards import collecting, flag, inherit_reviews, budget, screen_ratio, staged, target, validate
 from seams import seam_guard
 
 
@@ -79,8 +79,9 @@ def publish(args,p):
             p.error(
                 f"unsafe or existing output: {t} (use --overwrite for regular files)"
             )
+    args.review_reasons = getattr(args,"review_reasons",set())
     try:
-        with staged(targets, args.overwrite) as dest:
+        with collecting(args.review_reasons), staged(targets, args.overwrite) as dest:
             message = render(args, p, dest)
     except StartExpansion:
         try:
@@ -100,13 +101,17 @@ def publish(args,p):
         state = message.rsplit("status=",1)[1]
     if state=="pending_generation":
         print(f"status=outpaint-canvas pending_generation=1 requested={getattr(args,'requested',args.output)}",file=sys.stderr)
-    workflow.event(state, format=args.format, preference_overlap=getattr(args,"preference_overlap",False),
+    if getattr(args,"review",False) and not args.review_reasons:
+        args.review_reasons.add("manual_review")
+    workflow.event(state, format=args.format, screen_size=args.screen_size,
+                   review_reasons=sorted(args.review_reasons),
+                   mask_source=getattr(args,"mask_source",None), preference_overlap=getattr(args,"preference_overlap",False),
                    unverified_history=getattr(args,"unverified_history",False),
                    input_sha256=getattr(args,"input_hash",None), path=str(out_path), files=list(map(str,targets)),
                    recipe=args.recipe if args.mode=="frame" else None,
                    seam_severity=getattr(args,"seam_severity",None),
                    expansion_area=getattr(args,"expansion_area",None),
-                   review=getattr(args,"review",False))
+                   review=bool(args.review_reasons))
     print(message)
     return 0
 
@@ -115,11 +120,15 @@ def render(args, p, dest):
     require_seams = seam_guard(args)
     with Image.open(args.input) as raw:
         budget(raw.size)
+        if args.seam_meta or args.previous_meta:
+            import json
+            inherit_reviews(json.loads(raw.info.get("van_reviews","{}")))
         exif = raw.getexif().get(274, 1)
         im = working_rgb(raw, p)
     if args.mode in ("frame","preview") and not args.seam_meta:
         from corner_hint import corners
         for box in corners(im):
+            flag("possible_watermark")
             print(f"possible_watermark={box} space=exif_corrected review_only=1",file=sys.stderr)
     hint = "landscape" if im.width >= im.height else "portrait"
     if im.height > im.width:
@@ -148,14 +157,17 @@ def render(args, p, dest):
         return merge(args, p, dest, im, ratio)
     if (args.mode in ("frame","preview") and args.classic and
             args.fit=="crop" and not args.smart_crop and not args.seam_meta):
+        flag("classic_unlocked")
         print("WARNING classic crop has no automatic subject locks. "
               "Review faces, hands and edges before delivery.",file=sys.stderr)
     rect = None
     subject_mask = None
     if args.subject_mask is not None and args.mode in ("frame","preview"):
         subject_mask = subject_colour.load_mask(im,args.subject_mask)
+        args.mask_source = subject_mask.info.get("van_mask_source",
+            "auto" if str(args.subject_mask)=="auto" else "manual")
         if subject_mask.info.get("review"):
-            args.review=True
+            flag("subject_mask")
         if args.gray_point or args.colour_point:
             subject_mask=subject_colour.refine(im,subject_mask,args.gray_point,args.colour_point)
         if args.subject_trimap:
@@ -178,13 +190,13 @@ def render(args, p, dest):
         skin_hints=getattr(args,"skin_hints",())
         if getattr(args,"auto_frame",None):
             ratio = FORMATS[args.format]["ratio"]
+    tile_width = args.width
     if args.mode=="preview" and args.studio and not getattr(args,"full_preview",False):
         available=rect[2]-rect[0] if rect else im.width
         if args.width>available:
             p.error("--width would upscale crop")
         if (args.width or available)>440:
-            args.width=440
-            print("preview_trial_width=440",file=sys.stderr)
+            tile_width=440
     if subject_mask is not None:
         subject_mask,_ = compose(subject_mask,ratio,args.fit,args.width,args.focal_y,args.focal_x,rect)
         subject_colour.validate_mask(subject_mask,subject_mask.size)
@@ -226,11 +238,13 @@ def render(args, p, dest):
             drc=args.drc,
             clarity=args.clarity,
             fit=args.fit,
-            width=args.width,
+            width=tile_width, trial_width=args.width,
             grid=args.grid or "thirds",
             preferences=args.preferences, rect=rect, face_hints=face_hints, skin_hints=skin_hints, legacy=args.legacy, original_gamut=args.original_gamut, rich=args.rich, finish=args.finish, depth_map=depth_map, focus_mask=focus_mask, subject_mask=subject_mask, subject_original=args.subject_original, subject_style=args.subject_style,
         )
-        args.review = bool(getattr(args,"review",False) or sheet.info.get("mask_review") or sheet.info.get("tone_review"))
+        for key in ("mask_review","tone_review"):
+            if sheet.info.get(key):
+                flag(key)
         sheet.save(dest, icc_profile=SRGB_BYTES, quality=95, subsampling=0)
         return f"saved={args.output} size={sheet.size} recipes={sheet.info['recipes']}"
     if args.mode == "outpaint-canvas":
@@ -240,6 +254,7 @@ def render(args, p, dest):
     )
     if args.seam_meta:
         m = expansion.read(args.seam_meta)
+        inherit_reviews(m)
         pw, ph = content.size
         if (not isinstance(m, dict) or m.get("canvas") != list(im.size)
                 or m.get("ratio") != ratio or m.get("screen_size") != args.screen_size or args.fit != "crop"
@@ -284,7 +299,7 @@ def render(args, p, dest):
                            clarity=args.clarity,depth_map=depth_map, focus_mask=focus_mask)
         subject_mask = selection.get("mask",subject_mask)
         if subject_mask is not None and subject_mask.info.get("review"):
-            args.review=True
+            flag("subject_mask")
         args.recipe = next(iter(scores))
         args.strength = selection.get("strength",args.strength)
         args.grain = selection.get("grain_scale",args.grain)
@@ -299,7 +314,7 @@ def render(args, p, dest):
         if subject_mask is None:
             subject_mask = subject_colour.load_mask(content,"auto")
             if subject_mask.info.get("review"):
-                args.review=True
+                flag("subject_mask")
         print("selective: neutral background, grade effects bypassed. Use PNG for exact pixels.",file=sys.stderr)
     if args.seam_meta and (focus_mask is not None or depth_map is not None):
         require_seams(content, start, end-start, vertical)
@@ -309,7 +324,7 @@ def render(args, p, dest):
         from protection import print_body_hints
         skin_hints,body_status=print_body_hints(content,selection)
         if not body_status or selection.get("print_hand_unavailable"):
-            args.review=True
+            flag("body_hand_unavailable")
     report = {}
     graded = grade(
         content,
@@ -324,8 +339,9 @@ def render(args, p, dest):
     )
     if body_status is not None:
         report["body_detector_available"]=body_status
-    args.review = tone_review(content, graded, args.recipe, report=report,
-                              bodies=selection.get("review_bodies",())) or getattr(args,"review",False)
+    if tone_review(content, graded, args.recipe, report=report,
+                   bodies=selection.get("review_bodies",())):
+        flag("tone_review")
     content = graded
     del graded
     pw, ph = content.size

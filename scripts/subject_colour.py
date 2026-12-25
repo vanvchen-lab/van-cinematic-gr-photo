@@ -187,6 +187,13 @@ def review_auto(im, mask, faces, style="natural"):
     for face in faces:
         l,t,r,b = [max(0, round(v*thumb.size[i%2]/im.size[i%2])) for i,v in enumerate(face)]
         if (r-l)*(b-t) < .002*thumb.width*thumb.height:
+            x,y,right,bottom = (max(0,round(v)) for v in face)
+            dx,dy = (right-x)//5,(bottom-y)//5
+            if right<=x or bottom<=y:
+                return "small_face_unassessed"
+            native = np.asarray(mask.crop((x+dx,y+dy,right-dx,bottom-dy)))
+            if (native>160).mean() < .75:
+                return "small_face_coverage"
             continue
         dx,dy = (r-l)//5,(b-t)//5
         inner = alpha[t+dy:b-dy,l+dx:r-dx]
@@ -241,7 +248,10 @@ def render(im, mask, *, original=False, style="natural"):
         alpha = np.asarray(mask.crop(box),np.float32)/255
         gray = rgb @ mix
         mid = gray*(1-gray)
-        tone = floor + (white-floor)*gray + ((contrast+curve)*(gray-.5)+4*lift)*mid
+        local_lift = lift
+        if style=="editorial":
+            local_lift -= .014*np.clip((gray-.68)/.22,0,1)
+        tone = floor + (white-floor)*gray + ((contrast+curve)*(gray-.5)+4*local_lift)*mid
         span = np.ptp(rgb,axis=2)
         # A soft shoulder for bright costumes. Keep muted warm tones alive,
         # tapering their saturation in deep shadows and specular reflections.

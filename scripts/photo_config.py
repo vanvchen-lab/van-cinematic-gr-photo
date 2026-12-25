@@ -5,8 +5,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / "config"
 
 
+def unique(pairs):
+    data = dict(pairs)
+    if len(data)!=len(pairs):
+        raise ValueError("duplicate configuration key")
+    return data
+
+
 def load(name):
-    return json.loads((ROOT / (name + ".json")).read_text(encoding="utf-8"))
+    return json.loads((ROOT / (name + ".json")).read_text(encoding="utf-8"), object_pairs_hook=unique)
 
 
 DEFAULTS = load("defaults")
@@ -15,7 +22,9 @@ RICH_PALETTE = DEFAULTS.get("rich_palette", "rich-v3")
 if RICH_PALETTE != "rich-v3":
     raise ValueError("rich_palette must be rich-v3")
 DELIVERY = DEFAULTS["delivery"]
-DELIVERY_ROTATE_DEFAULT = bool(DELIVERY["rotate_default"])
+if type(DELIVERY["rotate_default"]) is not bool or type(DEFAULTS["rich"]) is not bool:
+    raise ValueError("expected boolean delivery and palette settings")
+DELIVERY_ROTATE_DEFAULT = DELIVERY["rotate_default"]
 DELIVERY_ROTATION_DEGREES = int(DELIVERY["rotation_degrees_clockwise"])
 DELIVERY_ROTATE_FORMATS = tuple(DELIVERY["rotate_formats"])
 DELIVERY_NO_ROTATE_FORMATS = tuple(DELIVERY["no_rotate_formats"])

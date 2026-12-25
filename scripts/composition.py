@@ -1,5 +1,4 @@
 """Saliency, protected regions and composition scoring."""
-import math
 import numpy as np
 from PIL import Image, ImageFilter
 from photo_config import COMPOSITION

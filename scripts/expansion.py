@@ -27,7 +27,7 @@ def _unique(pairs):
 
 def read(path):
     if path.stat().st_size>65536:
-        raise ValueError("oversized expansion metadata")
+        raise ValueError("oversized expansion metadata (65536 bytes), reduce strokes or use a mask PNG")
     try:
         data=json.loads(path.read_text(encoding="utf-8"),object_pairs_hook=_unique)
     except RecursionError as exc:

@@ -209,13 +209,14 @@ def preview_sheet(
     clarity=0.0,
     fit="crop",
     width=0,
-    grid="thirds", auto_strength=False,
+    grid="thirds", auto_strength=False, trial_width=None,
     preferences=None, rect=None, face_hints=(), skin_hints=(), legacy=False, original_gamut=False, rich=False, finish=False, focus_mask=None, depth_map=None, subject_mask=None, subject_original=False, subject_style="natural",
 ):
     from PIL import ImageDraw
 
     font, ZH = preview_font()
-    small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
+    evidence_width = width if trial_width is None else trial_width
+    small, box = compose(im, ratio, fit, evidence_width, focal_y, focal_x, rect)
     thumb_w = 440
     thumb_h = round(thumb_w * box[1] / box[0])
     selection = {"preview":True}
@@ -224,6 +225,19 @@ def preview_sheet(
                        rich=rich,finish=finish,legacy=legacy,original_gamut=original_gamut,
                        hdf=hdf,drc=drc,clarity=clarity,depth_map=depth_map, focus_mask=focus_mask)
     subject_mask = selection.get("mask",subject_mask)
+    trial_size = small.size
+    if evidence_width != width:
+        small, box = compose(im, ratio, fit, width, focal_y, focal_x, rect)
+        def tile(mask):
+            return mask.resize(small.size,Image.LANCZOS) if mask is not None else None
+        subject_mask,depth_map,focus_mask = map(tile,(subject_mask,depth_map,focus_mask))
+        sx,sy = small.width/trial_size[0],small.height/trial_size[1]
+        for key in ("review_bodies",):
+            if key in selection:
+                selection[key]=[tuple(round(v*(sx if i%2==0 else sy)) for i,v in enumerate(body))
+                                for body in selection[key]]
+    print(f"preview_trial_size={trial_size} tile_size={small.size} tone_review_target={next(iter(scores))}",
+          file=sys.stderr)
     strength = selection.get("strength",strength)
     grain = selection.get("grain_scale",grain)
     picks=finalists(scores,locked=subject_mask is not None and "mask" not in selection)

@@ -150,6 +150,8 @@ def main():
     base = sys.executable
     venv = options.venv_python
     suites = [
+        ("process",base,"test_process",[]),
+        ("optimization",base,"test_optimization",[]),
         ("recovery", base, "test_recovery", []),
         ("evidence",base,"test_evidence",[]),
         ("roundtrip", base, "test_roundtrip", []),
@@ -210,7 +212,7 @@ def main():
     if options.level=="quick":
         if options.batch or options.fixtures or options.strict_batch:
             parser.error("quick does not accept batch or fixtures")
-        suites=[row for row in suites if row[0] in ("field","setup","stock","overlay-portrait","scene-response","integrity","sync","generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
+        suites=[row for row in suites if row[0] in ("process","optimization","field","setup","stock","overlay-portrait","scene-response","integrity","sync","generalization","colour-balance","evidence","roundtrip","contract","workflow","decision","emulsion","expansion","studio","rules","check")]
     if options.level=="release":
         photos=[options.batch/("in-"+k+".jpg") for k in ("ab1","an1","am1","ai1")]
         suites.extend((name+"-real",venv,"accept_"+name,[options.batch]) for name in

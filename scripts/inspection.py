@@ -11,7 +11,7 @@ def inspect_repair(before,after,mask,protected=None):
         raise ValueError("expected aligned photographs and a binary L mask")
     if protected is not None and (protected.size!=mask.size or protected.mode!='L'):
         raise ValueError("invalid protection mask")
-    marked=changed=outside=0
+    marked=changed=outside=weak=0
     for y in range(0,before.height,192):
         box=(0,y,before.width,min(before.height,y+192))
         area=np.asarray(mask.crop(box))
@@ -22,6 +22,7 @@ def inspect_repair(before,after,mask,protected=None):
             raise ValueError("repair overlaps protected subject")
         delta=np.abs(np.asarray(before.crop(box),np.int16)-np.asarray(after.crop(box))).max(2)
         outside+=int(np.count_nonzero(delta[~region]))
+        weak+=int(np.count_nonzero(delta[region]<=5))
         changed+=int(np.count_nonzero(delta[region]>=3))
         marked+=int(region.sum())
     if outside:
@@ -30,7 +31,13 @@ def inspect_repair(before,after,mask,protected=None):
         raise ValueError("empty or full-frame mark")
     if changed/marked<.90:
         raise ValueError("residual risk: over 10% of marked pixels unchanged or nearly unchanged")
-    return dict(outside=outside,marked=marked,changed=changed,
+    share = marked/(before.width*before.height)
+    warnings = []
+    if share>.10:
+        warnings.append("large_mask")
+    if weak>.90*marked:
+        warnings.append("low_change")
+    return dict(outside=outside,marked=marked,changed=changed,mask_share=share,warnings=warnings,
                 review="Inspect lettering, contours and repaired texture at 100%")
 
 

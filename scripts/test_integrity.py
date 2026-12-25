@@ -229,7 +229,9 @@ class LoaderTest(unittest.TestCase):
             folder = Path(tmp)/"人物 模型"
             folder.mkdir()
             (folder/vision.FILES["yunet"]).write_bytes(b"onnx fixture")
-            with patch.dict(os.environ, VAN_MODEL_DIR=str(folder), TEMP=str(folder)):
+            fixture = [vision.FILES["yunet"], "", hashlib.sha256(b"onnx fixture").hexdigest()]
+            with patch.dict(os.environ, VAN_MODEL_DIR=str(folder), TEMP=str(folder)), \
+                 patch.dict(vision.MODELS, download=[fixture]):
                 result = list(vision.infer(Image.new("RGB", (110, 82)), "yunet"))
         create.assert_called_once_with("onnx", b"onnx fixture", b"", (110, 82), .8)
         self.assertEqual(result, [(3, 7, 23, 28)])

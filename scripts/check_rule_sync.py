@@ -18,6 +18,13 @@ def main() -> int:
     recipes_path = ROOT / "config" / "recipes.json"
     defaults = json.loads(defaults_path.read_text(encoding="utf-8"))
     recipes = json.loads(recipes_path.read_text(encoding="utf-8"))
+    from recipes import PHOTO_RECIPES, RECIPES
+    if len(RECIPES)!=37 or len(PHOTO_RECIPES)!=38 or "selective" not in PHOTO_RECIPES:
+        fail("preview inventory drift")
+    for filename in ("user-rules.md","subject-colour.md","workflow.md"):
+        text = (ROOT/"references"/filename).read_text(encoding="utf-8")
+        if "第 37 款 `selective`" in text or "最多 37 款配方" in text or "39 个槽位" not in text:
+            fail("preview slots drift in "+filename)
     formats = set(defaults.get("formats", {}))
     delivery = defaults.get("delivery")
     if defaults.get("rich") is not True or defaults.get("rich_palette") != "rich-v3":

@@ -13,3 +13,7 @@
 从标准错误解析 `result_json=` 后的 JSON。只有 pending_generation 且画布、蒙版、提示词、元数据齐全时才进入生成。next_canvas 需要继续扩图，ready_for_grade 可进入复验调色。自动扩图保留参数和蒙版校验值。最终合并后执行 `python scripts/resume_grade.py merged.png --meta 最后一轮_meta.json -o final.png`。外部蒙版、深度图、偏好文件沿用原参数再次提供，脚本核对哈希并按各轮偏移还原位置。预览任务可加 `--recipe` 指定已选配方。成片仍需逐边复查。
 
 超预算时先看最终画布、加框尺寸及超限步骤。可在首次构图、后续合并及恢复时均加 `--narrow-bands`，把分带行数从 192 降到 24。仍受 5000 万像素、单边 32768 与内存估算限制。不会自动缩小原图。
+
+联系表无蒙版时为 37 款全局效果、37 个槽位。有蒙版时增加 selective，共 38 款效果，另放原图对照，共 39 个槽位。
+
+扩图的 review_reasons 由任务元数据与合成 PNG 的 van_reviews 文本块传递。各轮直接使用无损输出，外部重存会丢失文本块，须另查每轮 result_json。review 为 true 时逐项复核，completed 只表示处理结束。恢复时 mask_source 为 auto_recomputed 表示重新推断。预览按输出内容尺寸选配，preview_trial_size、tile_size 和 tone_review_target 分别记录选配尺寸、渲染尺寸和质检配方。

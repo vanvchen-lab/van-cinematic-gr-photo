@@ -24,6 +24,10 @@ def merge(args, p, dest, im, ratio):
     )
     if args.screen_size and args.screen_size != meta.get("screen_size"):
         p.error("screen size conflicts with metadata")
+    args.format = meta["format"]
+    args.screen_size = meta.get("screen_size")
+    from safeguards import inherit_reviews
+    inherit_reviews(meta)
     top = meta["paste_y"]
     vertical = generated.height > im.height
     # Reject displaced or unrelated centres before restoring original pixels.
@@ -50,10 +54,13 @@ def merge(args, p, dest, im, ratio):
                     check_alignment(u, v, p, vertical)
     generated.paste(im, (x, top))
     require_seams(generated, top if vertical else x, im.height if vertical else im.width, vertical)
-    generated.save(dest, icc_profile=SRGB_BYTES)
-    verify(dest, im, x, top)
     if meta.get("history"):
         expansion.history(generated,meta,FORMATS,require_seams)
+    from PIL.PngImagePlugin import PngInfo
+    info = PngInfo()
+    info.add_text("van_reviews",json.dumps(dict(review_reasons=sorted(args.review_reasons))))
+    generated.save(dest, icc_profile=SRGB_BYTES, pnginfo=info)
+    verify(dest, im, x, top)
     state="ready_for_grade" if target(generated.size,meta["ratio"])==generated.size else "next_canvas"
     return f"merged={args.output} status={state}"
 
@@ -67,6 +74,7 @@ def show_area(args, size, final, plan):
     args.expansion_area=report
     print("expansion_area="+json.dumps(report),file=sys.stderr)
     if report["expansive"]:
+        args.review_reasons.add("large_expansion")
         args.review=True
         alternative=report.get("alternative")
         peer=(f" {alternative['format']} would add {alternative['added_ratio']:.1%}."
@@ -84,6 +92,9 @@ def outpaint(args, p, dest, im, ratio):
         p.error("source changed before expansion")
     from workflow import preflight, task
     previous = getattr(args,"previous",None)
+    if previous:
+        from safeguards import inherit_reviews
+        inherit_reviews(previous)
     settings = previous.get("task") if previous else getattr(args,"task",None)
     plan = previous.get("plan") if previous else None
     if settings and settings.get("narrow_bands") and not args.narrow_bands:
@@ -151,6 +162,7 @@ def outpaint(args, p, dest, im, ratio):
     prompt_path = out.with_name(out.stem + "_prompt.txt")
     meta_path = out.with_name(out.stem + "_meta.json")
     meta = dict(
+        review_reasons=sorted(args.review_reasons),
         version=2,
         format=args.format,
         final_width=fw,

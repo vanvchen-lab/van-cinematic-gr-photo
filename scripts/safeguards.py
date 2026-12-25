@@ -67,6 +67,33 @@ def screen_ratio(screen, ratio):
     return screen[0]/screen[1]
 
 
+_reviews = ContextVar("review_reasons", default=None)
+
+
+@contextmanager
+def collecting(reasons):
+    token = _reviews.set(reasons)
+    try:
+        yield
+    finally:
+        _reviews.reset(token)
+
+
+def flag(reason):
+    reasons = _reviews.get()
+    if reasons is not None:
+        reasons.add(reason)
+
+
+def inherit_reviews(data):
+    reasons = data.get("review_reasons", [])
+    if not isinstance(reasons,list) or len(reasons)>64 or any(
+            not isinstance(r,str) or not r.isidentifier() or len(r)>64 for r in reasons):
+        raise ValueError("invalid review reasons")
+    for reason in reasons:
+        flag(reason)
+
+
 def validate(meta, im, generated, fmt, formats):
     if not isinstance(meta, dict) or meta.get("format") not in tuple(formats):
         raise ValueError("invalid or legacy metadata; rebuild canvas")
@@ -125,6 +152,8 @@ def validate(meta, im, generated, fmt, formats):
             tile = generated.crop((l, row, r, min(row+128, b)))
             dark += np.count_nonzero(np.asarray(tile).max(2) <= 2)
         fraction = dark / ((r-l)*(b-t))
+        if fraction >= .5:
+            flag("near_black_"+side)
         print(
             "WARNING manual review" if fraction >= 0.5 else "checked",
             side,
@@ -155,7 +184,39 @@ def _file_operation(operation, *args, **kwargs):
 
 
 @contextmanager
+def writer_lock(parent):
+    """Serialize cooperating publishers. Kernel locks expire on process exit."""
+    if os.name == "nt":
+        import msvcrt
+        key = hashlib.sha256(os.path.normcase(str(parent.resolve())).encode()).hexdigest()
+        with (Path(tempfile.gettempdir()) / ("van-"+key+".lock")).open("a+b") as handle:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fd = os.open(parent, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
+@contextmanager
 def staged(targets, overwrite):
+    from contextlib import nullcontext
+    with writer_lock(targets[0].parent) if len(targets)>1 else nullcontext():
+        with _publish(targets, overwrite) as path:
+            yield path
+
+
+@contextmanager
+def _publish(targets, overwrite):
     """Keep a per-generation snapshot for multi-file readers. Last target commits."""
     parent = targets[0].parent
     folder = Path(tempfile.mkdtemp(prefix=".van-stage-", dir=parent))
@@ -177,7 +238,13 @@ def staged(targets, overwrite):
                     for p in paths[:-1]
                 }
                 paths[-1].write_text(json.dumps(manifest, indent=2), encoding="utf-8", newline="\n")
+                if paths[-1].name.endswith("_meta.json"):
+                    from expansion import read
+                    read(paths[-1])
                 shutil.copyfile(paths[-1], snapshot / paths[-1].name)
+                journal = dict(generation=snapshot.name, targets=[p.name for p in targets],
+                               previous=[p.exists() for p in targets])
+                (folder/"recovery.json").write_text(json.dumps(journal), encoding="utf-8")
             for i, (src, dst) in enumerate(zip(paths, targets)):
                 backup = None
                 if overwrite:
@@ -197,6 +264,9 @@ def staged(targets, overwrite):
             errors = []
             for dst, backup in reversed(done):
                 try:
+                    if snapshot and (dst.is_symlink() or
+                                     dst.read_bytes() != (snapshot/dst.name).read_bytes()):
+                        raise OSError("destination changed during publication")
                     if backup:
                         _file_operation(os.replace, backup, dst)
                     else:

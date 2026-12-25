@@ -160,6 +160,8 @@ def protected_crop(args, p, im, ratio, subject_mask):
                 regions=tight
                 args.format,rows=selected,retry
                 args.review=True
+                from safeguards import flag
+                flag("tight_body_fit")
                 print(f"tight_body_fit={body_rect} review=1",file=sys.stderr)
         ratio=FORMATS[args.format]["ratio"]
         print("frame_choice="+json.dumps(dict(selected=args.format,candidates=rows)),file=sys.stderr)
@@ -199,6 +201,9 @@ def protected_crop(args, p, im, ratio, subject_mask):
         args.expansion_source = digest(im)
         raise StartExpansion
     args.review = getattr(args,"review",False) or bool(composition.get("review"))
+    if args.review:
+        from safeguards import flag
+        flag("composition")
     args.face_hints,args.skin_hints=colour_hints(detected,bodies,rect)
     print(f"smart_crop={rect} protected={len(regions)}", file=sys.stderr)
     return rect

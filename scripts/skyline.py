@@ -22,6 +22,8 @@ def crown(im):
     # Keep vertical overlap across small gaps in a roof or a flag.
     hot=(error>34)&clear[:,None]
     hot[round(.65*h):]=False
+    if not hot.any():
+        return None
     from native_runtime import opencv
     cv2 = opencv()
     gap=max(2,round(.018*h))

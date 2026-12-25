@@ -248,7 +248,7 @@ def print_light(key, light, pixels):
     # ground after cropping away the sky. Only relieve existing losses,
     # keeping the black point, bright colour and luminous accents intact.
     weight={"sony_fl":.90,"bluehour":.91,"gr_snap":.52,
-            "vivid":.82,"fuji_velvia":.94}.get(key,0.)
+            "positive":.25,"vivid":.82,"fuji_velvia":.94}.get(key,0.)
     # Tiny lit islands need local colour separation even when over 90%
     # of the frame is nearly black. No change on a uniform dark frame.
     practical=0.
@@ -258,7 +258,7 @@ def print_light(key, light, pixels):
     return (strength,density,mute,night,vivid,support*weight,practical)
 
 
-def print_curve(settings,luma,skin,tone,chroma):
+def print_curve(settings,luma,skin,tone,chroma,eligible=1.):
     strength,density,mute,night,vivid,relief,practical=settings
     # Smoothly separate the lower midtones from reflected light. A deep toe
     # still keeps detail in dark surfaces. Leave high-key and low-key intent.
@@ -275,7 +275,7 @@ def print_curve(settings,luma,skin,tone,chroma):
         # retain scene contrast and leave true shadows and lamps alone.
         drop=np.maximum(0.,.911*luma-tone)
         fade=smooth((luma-.07)/.21)*smooth((.97-luma)/.20)
-        tone += relief*fade*drop*drop/(drop+.025)
+        tone += relief*eligible*fade*drop*drop/(drop+.025)
     # Roll back excess dye in already colourful scenes and let bright
     # surfaces approach paper white without bleaching isolated accents.
     span=np.ptp(chroma,axis=2)

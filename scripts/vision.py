@@ -28,7 +28,12 @@ def model_bytes(path):
     ``Desktop\\照片skill`` while preserving the existing model directory
     contract and hash checks.
     """
-    return path.read_bytes()
+    import hashlib
+    expected = {name: sha for name, _, sha in MODELS["download"]}
+    blob = path.read_bytes()
+    if hashlib.sha256(blob).hexdigest() != expected.get(path.name):
+        raise ValueError("invalid detector model " + path.name)
+    return blob
 
 
 def native():

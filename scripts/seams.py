@@ -43,14 +43,19 @@ def edge_samples(ref, left, right, step):
     return (rows, cols), rx, ry
 
 
+from safeguards import flag
+
+
 def check_alignment(ref, patch, parser, vertical=False):
     if vertical:
         ref, patch = ref.T, patch.T
     if np.array_equal(ref, patch):
         print("alignment_mae=0.000 identical channel")
         if np.ptp(ref) < 12:
+            flag("low_texture")
             print("manual review: low texture", file=sys.stderr)
         return
+    flag("alignment_scale")
     error = np.abs(ref - patch).mean()
     print(f"alignment_mae={error:.3f}")
     if error > QUALITY["max_alignment_mae"]:
@@ -76,6 +81,7 @@ def check_alignment(ref, patch, parser, vertical=False):
         left, right = max(lo, 1), min(hi, w - 1)
         top = 1
         if right <= left or h <= 2 * top:
+            flag("small_region")
             print(f"alignment={label} manual review: small region", file=sys.stderr)
             continue
         step = max(1, (right - left) // 1024)
@@ -85,6 +91,7 @@ def check_alignment(ref, patch, parser, vertical=False):
         if not ry_ok:
             ry = 0
         if samples is None:
+            flag("low_texture")
             print(f"alignment={label} manual review: low texture", file=sys.stderr)
             continue
         y, x = samples
@@ -141,6 +148,7 @@ def check_alignment(ref, patch, parser, vertical=False):
                 f"shifted {label} dy={dy} dx={dx} edge_mae={baseline:.2f}->{value:.2f}"
             )
         if baseline > 12:
+            flag("uncertain_structure")
             print(
                 f"alignment={label} manual review: uncertain structure", file=sys.stderr
             )
@@ -670,6 +678,7 @@ def seam_guard(job):
     def check(*args, **kwargs):
         severity = require_seams(*args, **kwargs)
         if severity == "minor":
+            flag("minor_seam")
             job.review = True
         if getattr(job, "seam_severity", None) != "minor":
             job.seam_severity = severity

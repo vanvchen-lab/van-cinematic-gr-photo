@@ -581,3 +581,34 @@ def quiet_fields(source, developed, coverage, key):
     factor = {"positive":.88, "gr_snap":1., "vivid":.64, "gr_night":.45}[key]
     amount = factor*usable*density*np.maximum(air*.145*blue, leaf*.180*turf)
     return developed+amount[...,None]*(level[...,None]-developed)
+
+
+def dye_limit(key, source, y, skin, chroma, baseline):
+    """Limit new density along the chroma ray, once per pixel."""
+    if key in ("bluehour","neon","gr_night","cinema_green","cinema_yellow","flash"):
+        return chroma
+    r,g,b = source.transpose(2,0,1)
+    span = np.ptp(chroma,axis=2)
+    light = smooth((y-.12)/.18)*smooth((.94-y)/.20)*(1-skin)
+    # Pre-boost span estimates ordinary density without a second stock pass.
+    excess = .30*smooth((baseline-.25)/.20)*np.maximum(0.,span-baseline-.08)
+    if key in ("canon_land","fuji_velvia"):
+        leaf = smooth((g-r)/.08)*smooth((g-b-.04)/.12)
+        rate = .35 if key=="canon_land" else .25
+        local = rate*np.maximum(0.,span-np.ptp(source,axis=2)-20/255)
+        excess += leaf*(local-excess)
+    return chroma*(1-light*excess/np.maximum(.001,span))[...,None]
+
+
+def sky_order(source, color, guide, height):
+    """Restore only lost blue separation in a contiguous upper blue field."""
+    r,g,b = source.transpose(2,0,1)
+    rr,gg,bb = guide.transpose(2,0,1)
+    field = smooth((.65-height)/.20)*smooth((bb-gg-3)/10)*smooth((gg-rr-4)/12)
+    field *= smooth((b-g-.012)/.04)*smooth((g-r-.015)/.045)
+    gap = color[...,2]-color[...,1]
+    lost = np.maximum(0.,.65*(b-g)-gap)
+    mix = field*np.minimum(.45,lost/np.maximum(.001,b-g-gap))
+    delta = source-color
+    delta -= (.213*delta[...,0]+.715*delta[...,1]+.072*delta[...,2])[...,None]
+    return color+mix[...,None]*delta

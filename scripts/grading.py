@@ -5,7 +5,7 @@ from PIL import Image, ImageFilter, ImageOps
 from emulsion import develop
 from stock_response import scene_evidence, scene_response
 from stock_response import negative_range, print_blues, print_context, print_density, print_latitude
-from stock_response import backlit_blue, open_daylight, pigment_support, quiet_fields, stock_finish, film_exposure, film_print, smooth as feather
+from stock_response import sky_order, dye_limit, backlit_blue, open_daylight, pigment_support, quiet_fields, stock_finish, film_exposure, film_print, smooth as feather
 from colour_balance import face_boxes, face_field, limit_palette, protect_face, skin_field, subject_field, with_hints
 from colour_response import rich_print, respond, signature, print_light, print_curve
 from photo_config import DEFAULTS, QUALITY
@@ -404,7 +404,7 @@ def grade(
     y2 = np.linspace(-1, 1, h, dtype=np.float32) ** 2
     unit = lambda z: np.clip(z, 0, 1)
     dusk = recipe in ("bluehour", "golden")
-    if spatial and (dusk or recipe == "positive"):
+    if spatial and (dusk or recipe in ("positive","sony_fl")):
         guide = shared(
             "guide", lambda: im.filter(ImageFilter.GaussianBlur(max(2, w / 160)))
         )
@@ -486,6 +486,13 @@ def grade(
             * (1 - 0.88 * cool)
         )
         gold *= 1 - 0.85 * white
+        if not (legacy or original_gamut):
+            if recipe == "portrait":
+                background = (1-skin)*(1-white)
+                shadow *= 1+.10*background
+                gold *= 1-background*feather((.69-l)/.14)
+            elif recipe == "golden":
+                gold *= 1-neutral*(1-unit((l-.36)/.37)/np.maximum(.001,unit((l-.27)/.46)))
         if recipe == "film_grit":
             shadow *= film_colour_gate
             gold *= film_colour_gate
@@ -598,7 +605,8 @@ def grade(
                 if recipe not in ("canon_detail","gr_mist","gr_night","fuji_eterna","sony_in"):
                     tone = unit(tone + texture*band*residual*(1-skin)/255)
             if recipe == "canon_portrait":
-                tone = unit(tone + .15*skin*l*(1-l))
+                lift = .15 if legacy or original_gamut else .15-.07*feather((l-.70)/.22)
+                tone = unit(tone + lift*skin*l*(1-l))
             if recipe in ("canon_detail", "fuji_reala", "canon_land"):
                 tone = unit(tone / (1-.10*olive-.05*cool))
         if protect:
@@ -699,6 +707,8 @@ def grade(
             chroma += tint(4*l*(1-l)*(1-.8*skin)*wb_gate, (amber, -magenta, -amber))
         if finish:
             red_gain, leaf_turn, blue_turn, skin_return = COLOUR_FINISH[recipe]
+            if recipe=="sony_fl" and not rich:
+                leaf_turn, blue_turn = -.010, .012
             value = unit((l-.07)/.21)*unit((.96-l)/.24)
             strength_map = value*(1-neutral)*(1-skin)
             original = a-l[...,None]
@@ -715,6 +725,7 @@ def grade(
         if recipe == "standard":
             tone, chroma = l, a-l[..., None]
         if rich and not current_film and recipe not in MONO and recipe != "standard":
+            baseline = np.ptp(chroma,axis=2)
             span = a.max(2) - a.min(2)
             weight = unit((span-.04)/.12) * unit((.72-span)/.32)
             weight *= unit((l-.15)/.18) * unit((.90-l)/.18) * (1-skin)
@@ -739,10 +750,18 @@ def grade(
             if recipe not in MONO:
                 tone,chroma=signature(recipe,a,l,skin,tone,chroma)
                 if paper:
-                    tone,chroma=print_curve(settings,l,skin,tone,chroma)
+                    tone,chroma=print_curve(settings,l,skin,tone,chroma,
+                        (1-skin)*(1-cool)*feather((l-.19)/.15) if recipe=="positive" else 1.)
                 if rich:
                     tone,chroma=rich_print(recipe,a,l,skin,tone,chroma)
                 tone,chroma=stock_finish(recipe,a,l,skin,tone,chroma,rich,night_delta)
+                if rich:
+                    chroma = dye_limit(recipe,a,l,skin,chroma,baseline)
+                if recipe=="positive":
+                    # Keep olive foliage from crossing into yellow.
+                    leaf = feather((green-red)/.07)*feather((green-blue-.04)/.12)
+                    deficit = np.maximum(0.,8/255-chroma[...,1]+chroma[...,0])
+                    chroma += tint(leaf*deficit,(-.715,.213,0.))
         # Scale all channels together at gamut boundaries to preserve hue.
         scale = np.minimum(
             1,
@@ -764,6 +783,8 @@ def grade(
             color = limit_palette(recipe,a,l,color)
             if support is not None:
                 color = quiet_fields(a, color, support, recipe)
+        if paper and recipe=="sony_fl" and not rich:
+            color = sky_order(a,color,guide[rows].astype(np.float32),height[rows])
         if spatial and current_film:
             source = point[rows].astype(np.float32)
             glow = np.maximum(0.,bloom[rows]-source)/255.
@@ -800,9 +821,12 @@ def grade(
             fall = 1.-np.exp2(-stops/2.4)
             color *= (1.-fall*feather((y-.075)/.13))[...,None]
         elif spatial and recipe != "standard":
+            falloff = .42 if recipe=="flash" else .21
+            if paper and recipe=="positive":
+                falloff -= .09*feather((l-190/255)/.16)*feather((1-color.max(2))/.20)
             color *= (
                 1
-                - (0.42 if recipe == "flash" else 0.21)
+                - falloff
                 * vignette
                 * edge
                 * (1 - 0.75 * protection)

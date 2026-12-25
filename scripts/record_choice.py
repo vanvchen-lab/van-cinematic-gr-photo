@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from preferences import choices
 from recipes import PHOTO_RECIPES
-from safeguards import staged
+from safeguards import staged, writer_lock
 from workflow import decision
 
 
@@ -41,16 +41,17 @@ def record(image, log, output, confirmed=None, rejected=None):
         if rejected or len(d['top3'])!=3 or d["top3"][0]!=d["recipe"]:
             raise ValueError("need an automatic top three prediction")
         row.update(top3=d['top3'],prediction=True)
-    rows=choices(output) if output.exists() else []
-    if any(bool(r.get("prediction"))!=bool(row.get("prediction")) for r in rows):
-        raise ValueError("store choices and predictions separately")
-    if any(r.get("sha256")==key for r in rows):
-        raise ValueError("already recorded this image")
-    payload=json.dumps([*rows,row],ensure_ascii=False,indent=2)
-    if len(payload.encode("utf-8"))>1_000_000:
-        raise ValueError("start a new dataset")
-    with staged([output],output.exists()) as temp:
-        temp.write_text(payload,encoding="utf-8")
+    with writer_lock(output.parent):
+        rows=choices(output) if output.exists() else []
+        if any(bool(r.get("prediction"))!=bool(row.get("prediction")) for r in rows):
+            raise ValueError("store choices and predictions separately")
+        if any(r.get("sha256")==key for r in rows):
+            raise ValueError("already recorded this image")
+        payload=json.dumps([*rows,row],ensure_ascii=False,indent=2)
+        if len(payload.encode("utf-8"))>1_000_000:
+            raise ValueError("start a new dataset")
+        with staged([output],output.exists()) as temp:
+            temp.write_text(payload,encoding="utf-8")
     return row
 
 

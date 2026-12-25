@@ -69,6 +69,7 @@ class Process(unittest.TestCase):
                 for flag,expected in [((),440),(("--full-preview",),900)]:
                     run(src,Path(root)/f"{expected}.png","--mode","preview","--width",900,*flag)
                     self.assertEqual(preview.call_args.kwargs["width"],expected)
+                    self.assertEqual(preview.call_args.kwargs["trial_width"],900)
 
     def test_empty_body_cache(self):
         from preview import recommend

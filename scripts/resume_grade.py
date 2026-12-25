@@ -1,7 +1,7 @@
 """Replay a verified expansion job. No paths or commands are executed from metadata."""
 import argparse
 import hashlib
-import json
+from PIL.PngImagePlugin import PngInfo
 import subprocess
 import sys
 import tempfile
@@ -49,6 +49,10 @@ def restore(args, temp, parser):
             argv.append("--"+key.replace("_","-"))
     if meta.get("screen_size"):
         argv.append("--screen-size="+"x".join(map(str,meta["screen_size"])))
+    extended = getattr(args,"extended_depth",None)
+    if extended and (not t.get("depth_map") or t["depth_map"]=="auto" or
+                     extended.resolve()==args.output.resolve()):
+        raise ValueError("extended depth needs an original manual map and separate output")
     supplied={}
     for key in (*MASKS,"preferences"):
         source=getattr(args,key)
@@ -85,6 +89,7 @@ def restore(args, temp, parser):
             continue
         if key=="subject_mask":
             mask=subject_colour.load_mask(original,source)
+            review = bool(mask.info.get("review"))
             if t.get("gray_point") or t.get("colour_point"):
                 mask=subject_colour.refine(original,mask,t["gray_point"],t["colour_point"])
             if "subject_trimap" in supplied:
@@ -95,10 +100,26 @@ def restore(args, temp, parser):
                     raise ValueError("invalid original "+key)
                 check_alignment_metadata(raw)
                 mask=raw.copy()
-        full=Image.new("L",canvas.size)
-        full.paste(mask,(x,y))
+        info = PngInfo()
+        if key=="depth_map":
+            if not extended or not args.confirm_depth:
+                raise ValueError("supply --extended-depth and --confirm-depth after checking perspective")
+            with Image.open(extended) as raw:
+                check_alignment_metadata(raw)
+                if raw.format!="PNG" or raw.mode!="L" or raw.size!=canvas.size:
+                    raise ValueError("expected full canvas L PNG depth")
+                full=raw.copy()
+            if full.crop((x,y,x+mask.width,y+mask.height)).tobytes()!=mask.tobytes():
+                raise ValueError("changed original depth")
+        else:
+            full=Image.new("L",canvas.size)
+            full.paste(mask,(x,y))
+            if key=="subject_mask":
+                info.add_text("van_mask_source","auto_recomputed" if source=="auto" else "manual")
+                if review or mask.info.get("review"):
+                    info.add_text("review","1")
         dest=temp/(key+".png")
-        full.save(dest)
+        full.save(dest,pnginfo=info)
         argv.extend([flag,str(dest)])
     return argv
 
@@ -111,6 +132,8 @@ def main():
     parser.add_argument("--recipe",help="override the recommended recipe after user selection")
     for key in (*MASKS,"preferences"):
         parser.add_argument("--"+key.replace("_","-"),type=Path)
+    parser.add_argument("--extended-depth",type=Path)
+    parser.add_argument("--confirm-depth",action="store_true")
     parser.add_argument("--narrow-bands",action="store_true")
     args=parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:

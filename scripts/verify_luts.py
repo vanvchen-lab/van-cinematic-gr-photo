@@ -6,6 +6,8 @@ from pathlib import Path
 import os
 import re
 import shutil
+from safeguards import writer_lock
+from contextlib import nullcontext
 import tempfile
 import zipfile
 from unittest.mock import patch
@@ -36,40 +38,35 @@ def rebuild_missing(folder):
     modify the flat files. Staging + rename keeps the rebuild atomic.
     """
     _member(folder,directory=True)
-    manifest = _member(folder/'manifest.json').read_bytes()
-    data = json.loads(manifest.decode('utf-8'), object_pairs_hook=_unique)
-    generation = data.get('generation') if isinstance(data,dict) else None
-    if not isinstance(generation,str) or not re.fullmatch(r'\.generation-[a-zA-Z0-9_-]+',generation):
-        raise ValueError('invalid LUT generation')
-    active = folder/generation
-    if active.exists() or active.is_symlink():
-        return False
-    files = data.get('files')
-    if not isinstance(files,dict) or len(files)!=37:
-        raise ValueError('invalid LUT inventory for rebuild')
-    for name,digest in files.items():
-        if Path(name).name!=name or not name.endswith('.cube'):
-            raise ValueError('invalid LUT file name '+str(name))
-        blob = _member(folder/name).read_bytes()
-        if hashlib.sha256(blob).hexdigest()!=digest:
-            raise ValueError('refusing rebuild, content mismatch '+name)
-    staging = folder/('.rebuild-'+generation)
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir()
-    try:
-        for name in files:
-            shutil.copyfile(folder/name, staging/name)
-        (staging/'manifest.json').write_bytes(manifest)
-        os.rename(staging, active)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
+    with writer_lock(folder):
+        verify(folder, flat=True)
+        manifest = (folder/'manifest.json').read_bytes()
+        data = json.loads(manifest)
+        generation = data['generation']
+        files = data['files']
+        active = folder/generation
+        if active.exists() or active.is_symlink():
+            verify(folder)
+            return False
+        staging = Path(tempfile.mkdtemp(prefix='.rebuild-',dir=folder))
+        try:
+            for name in files:
+                shutil.copyfile(folder/name, staging/name)
+            (staging/'manifest.json').write_bytes(manifest)
+            verify(folder, snapshot=staging)
+            if (folder/'manifest.json').read_bytes()!=manifest:
+                raise ValueError('manifest changed during rebuild')
+            os.rename(staging, active)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
     print(json.dumps(dict(folder=str(folder),rebuilt=generation,files=len(files))))
     return True
 
 
-def verify(folder,expected=None,*,distribution=False,rebuild=False):
+def verify(folder,expected=None,*,distribution=False,rebuild=False,flat=False,snapshot=None):
+    if rebuild:
+        rebuild_missing(folder)
     _member(folder,directory=True)
     manifest = _member(folder/'manifest.json').read_bytes()
     if b'\r' in manifest or manifest.startswith(b'\xef\xbb\xbf'):
@@ -81,9 +78,7 @@ def verify(folder,expected=None,*,distribution=False,rebuild=False):
     generation = data['generation']
     if not isinstance(generation,str) or not re.fullmatch(r'\.generation-[a-zA-Z0-9_-]+',generation):
         raise ValueError('invalid LUT generation')
-    if rebuild:
-        rebuild_missing(folder)
-    active = _member(folder/generation,directory=True)
+    active = folder if flat else _member(snapshot or folder/generation,directory=True)
     if _member(active/'manifest.json').read_bytes()!=manifest:
         raise ValueError('manifest snapshot mismatch')
     rich = folder.name == 'rich'
@@ -100,7 +95,7 @@ def verify(folder,expected=None,*,distribution=False,rebuild=False):
         if json.dumps(data['profiles'][name],sort_keys=True)!=json.dumps(profile,sort_keys=True):
             raise ValueError('profile mismatch '+name)
     entries = files | {'manifest.json'}
-    if {p.name for p in active.iterdir()} != entries:
+    if not flat and {p.name for p in active.iterdir()} != entries:
         raise ValueError('invalid active snapshot inventory')
     if distribution:
         # A development tree may have history. A release must contain only
@@ -125,6 +120,8 @@ def verify(folder,expected=None,*,distribution=False,rebuild=False):
             if new[key]!=data[key]:
                 raise ValueError('rebake mismatch '+key)
     inactive=sorted(p.name for p in folder.glob('.generation-*') if p!=active and p.is_dir())
+    if flat or snapshot is not None:
+        return inactive
     print(json.dumps(dict(folder=str(folder),active=generation,verified=len(files),
                           rebaked=bool(expected),inactive=inactive)))
     return [folder/name for name in inactive]
@@ -163,7 +160,7 @@ def main():
     args=parser.parse_args()
     folders=[]
     live=bake_luts.OUT
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() if args.rebake else nullcontext() as tmp:
         for rich in (False,True):
             sub='rich' if rich else ''
             if args.rebake:
